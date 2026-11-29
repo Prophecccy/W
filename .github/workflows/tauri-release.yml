@@ -80,9 +80,10 @@ jobs:
           VITE_GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.VITE_GOOGLE_DESKTOP_CLIENT_ID }}
           TAURI_GOOGLE_CLIENT_SECRET: ${{ secrets.TAURI_GOOGLE_CLIENT_SECRET }}
         with:
-          tagName: ${{ github.event.inputs.version || github.ref_name }}
+          tagName: "${{ github.event.inputs.version || github.ref_name }}"
           releaseName: "W Desktop ${{ github.event.inputs.version || github.ref_name }}"
-          releaseBody: ${{ github.event.inputs.changelog || 'W — Beta v1.1.1 Release: 5-tier Local Whisper dictation with background recording and live cancellation, Daily Note 4 AM rollover hardening with active date badge, readable Settings typography with floating Save Changes bar, and Google Drive OAuth fixes.' }}
+          releaseBody: |
+            ${{ github.event.inputs.changelog || 'W — Beta v1.1.1 Release: 5-tier Local Whisper dictation with background recording and live cancellation, Daily Note 4 AM rollover hardening with active date badge, readable Settings typography with floating Save Changes bar, and Google Drive OAuth fixes.' }}
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true
