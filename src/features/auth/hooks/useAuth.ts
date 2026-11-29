@@ -71,15 +71,22 @@ export function useAuth() {
         setIsDriveSessionExpired(true);
       }
     };
+    const handleSessionValid = () => {
+      setIsDriveSessionExpired(false);
+    };
 
     window.addEventListener("w:gdrive-linked", handleLinked);
     window.addEventListener("w:gdrive-unlinked", handleUnlinked);
     window.addEventListener("w:gdrive-session-expired", handleSessionExpired);
+    window.addEventListener("w:gdrive-session-valid", handleSessionValid);
+    window.addEventListener("w:data-synced", handleSessionValid);
 
     return () => {
       window.removeEventListener("w:gdrive-linked", handleLinked);
       window.removeEventListener("w:gdrive-unlinked", handleUnlinked);
       window.removeEventListener("w:gdrive-session-expired", handleSessionExpired);
+      window.removeEventListener("w:gdrive-session-valid", handleSessionValid);
+      window.removeEventListener("w:data-synced", handleSessionValid);
     };
   }, []);
 

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import fs from "fs";
 import path from "path";
-import { DailyNote } from "./DailyNote";
+import { DailyNote, formatDailyNoteDateLabel } from "./DailyNote";
 import { formatTranscribedText } from "../../services/transcriptionService";
 import { testGroqApiKey } from "../../services/groqTranscription";
 
@@ -24,8 +24,8 @@ describe("DailyNote component & character limits", () => {
     expect(content).toContain("{note.length} / {MAX_CHARS}");
 
     // Verify dictation integration
-    expect(content).toContain("useAudioRecorder");
-    expect(content).toContain("transcribeAudio");
+    expect(content).toContain("useDictationStore");
+    expect(content).toContain("stopAndTranscribe");
     expect(content).toContain("daily-note-dictation");
   });
 
@@ -54,5 +54,33 @@ describe("DailyNote component & character limits", () => {
     const invalidResult = await testGroqApiKey("invalid_key");
     expect(invalidResult.valid).toBe(false);
     expect(invalidResult.error).toBe("Invalid API key.");
+  });
+
+  it("formats logical note date badge cleanly without UTC off-by-one shifts", () => {
+    expect(formatDailyNoteDateLabel("2026-11-29")).toBe("NOV 29");
+    expect(formatDailyNoteDateLabel("2026-01-01")).toBe("JAN 1");
+    expect(formatDailyNoteDateLabel("invalid-date")).toBe("invalid-date");
+  });
+
+  it("isolates DailyNote instances per logical day and wires focus/visibility rollover checks", () => {
+    const dashboardPath = path.resolve(__dirname, "../../../dashboard/components/DashboardPage.tsx");
+    const mobileDashboardPath = path.resolve(__dirname, "../../../../mobile/views/MobileDashboard.tsx");
+    const hookPath = path.resolve(__dirname, "../../../../shared/hooks/useLogicalToday.ts");
+    const dailyNotePath = path.resolve(__dirname, "./DailyNote.tsx");
+
+    const dashboardContent = fs.readFileSync(dashboardPath, "utf-8");
+    const mobileContent = fs.readFileSync(mobileDashboardPath, "utf-8");
+    const hookContent = fs.readFileSync(hookPath, "utf-8");
+    const dailyNoteContent = fs.readFileSync(dailyNotePath, "utf-8");
+
+    expect(dashboardContent).toContain("key={today}");
+    expect(dashboardContent).toContain("log?.date === today");
+    expect(mobileContent).toContain("key={today}");
+    expect(mobileContent).toContain("log?.date === today");
+    expect(hookContent).toContain('addEventListener("focus", checkRollover)');
+    expect(hookContent).toContain('addEventListener("visibilitychange", handleVisibilityChange)');
+    expect(dailyNoteContent).toContain("{dateLabel}");
+    expect(dailyNoteContent).toContain("cancelTranscription");
+    expect(dailyNoteContent).toContain("isRecording || isTranscribing");
   });
 });

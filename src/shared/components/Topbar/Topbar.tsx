@@ -72,12 +72,16 @@ export function Topbar({
     window.addEventListener("w:gdrive-session-expired", handleExpired);
     window.addEventListener("w:gdrive-linked", handleLinked);
     window.addEventListener("w:gdrive-unlinked", handleUnlinked);
+    window.addEventListener("w:gdrive-session-valid", handleLinked);
+    window.addEventListener("w:data-synced", handleLinked);
 
     return () => {
       active = false;
       window.removeEventListener("w:gdrive-session-expired", handleExpired);
       window.removeEventListener("w:gdrive-linked", handleLinked);
       window.removeEventListener("w:gdrive-unlinked", handleUnlinked);
+      window.removeEventListener("w:gdrive-session-valid", handleLinked);
+      window.removeEventListener("w:data-synced", handleLinked);
     };
   }, []);
 
@@ -98,7 +102,15 @@ export function Topbar({
         );
       }
     } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
       console.error("[Topbar] Re-authentication failed:", err);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent("w:toast", {
+            detail: `[ RE-LINK FAILED: ${errMsg} ]`,
+          })
+        );
+      }
     } finally {
       setIsReauthing(false);
     }

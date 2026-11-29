@@ -2,15 +2,15 @@ import { useState, useEffect, useRef, useContext, ChangeEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { Mic, Square, Loader2, Sparkles, Cpu } from "lucide-react";
 import { saveLocalNote, getLocalNoteRecord } from "../../../logs/services/localLogService";
-import { getToday } from "../../../../shared/utils/dateUtils";
+import { useLogicalToday } from "../../../../shared/hooks/useLogicalToday";
 import { useToast } from "../../../../shared/components/Toast/Toast";
 import { useAuthContext } from "../../../auth/context";
 import { UserStoreContext } from "../../../../shared/stores/userStore";
 import { GDriveLockout } from "../../../lockdown/components/GDriveLockout";
 import { GoogleDriveIcon } from "../../../../shared/components/GoogleDriveIcon/GoogleDriveIcon";
 import { useSpotlightBorder } from "../../../../shared/hooks/useSpotlightBorder";
-import { useAudioRecorder } from "../../hooks/useAudioRecorder";
-import { transcribeAudio, formatTranscribedText, TranscriptionMode } from "../../services/transcriptionService";
+import { TranscriptionMode } from "../../services/transcriptionService";
+import { useDictationStore } from "../../stores/dictationStore";
 import { loadLocalGroqKey } from "../../../../shared/utils/localSecretStorage";
 import "./DailyNote.css";
 
@@ -23,9 +23,20 @@ interface DailyNoteProps {
 const MAX_CHARS = 20000;
 const DEBOUNCE_MS = 500;
 
+export function formatDailyNoteDateLabel(dateStr: string): string {
+  const parts = dateStr.split("-").map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return dateStr;
+  const [year, month, day] = parts;
+  const parsed = new Date(year, month - 1, day);
+  if (Number.isNaN(parsed.getTime())) return dateStr;
+  return parsed.toLocaleString("en-US", { month: "short", day: "numeric" }).toUpperCase();
+}
+
 export function DailyNote({ initialNote, dailyResetTime, date }: DailyNoteProps) {
   const { isDriveLinked } = useAuthContext();
-  const today = date || getToday(undefined, dailyResetTime);
+  const logicalToday = useLogicalToday(dailyResetTime, !date);
+  const today = date || logicalToday;
+  const dateLabel = formatDailyNoteDateLabel(today);
   const activeDateRef = useRef(today);
 
   const [note, setNote] = useState(initialNote);
@@ -48,6 +59,7 @@ export function DailyNote({ initialNote, dailyResetTime, date }: DailyNoteProps)
   const { user } = useAuthContext();
   const userStore = useContext(UserStoreContext);
   const preferredVoiceMode: TranscriptionMode = userStore?.userDoc?.settings?.voiceTranscriptionMode || "local";
+  const preferredLocalModel = userStore?.userDoc?.settings?.localWhisperModel || "base";
   const [groqApiKey, setGroqApiKey] = useState(userStore?.userDoc?.settings?.groqApiKey || "");
 
   useEffect(() => {
@@ -63,8 +75,6 @@ export function DailyNote({ initialNote, dailyResetTime, date }: DailyNoteProps)
   }, [user?.uid]);
 
   const [activeVoiceMode, setActiveVoiceMode] = useState<TranscriptionMode>(preferredVoiceMode);
-  const [isTranscribing, setIsTranscribing] = useState(false);
-  const [transcriptionStatus, setTranscriptionStatus] = useState("");
 
   useEffect(() => {
     if (userStore?.userDoc?.settings?.voiceTranscriptionMode) {
@@ -75,70 +85,34 @@ export function DailyNote({ initialNote, dailyResetTime, date }: DailyNoteProps)
   const {
     isRecording,
     durationSec,
-    startRecording,
-    stopRecording,
-    cancelRecording,
+    isTranscribing,
+    transcriptionStatus,
     isSupported: isMicSupported,
-  } = useAudioRecorder();
+    startRecording,
+    stopAndTranscribe,
+    cancelRecording,
+    cancelTranscription,
+  } = useDictationStore();
 
   const handleToggleDictation = async () => {
     if (isTranscribing) return;
 
     if (isRecording) {
-      const audioBlob = await stopRecording();
-      if (!audioBlob || durationSec < 1) {
-        showToast("[ AUDIO TOO SHORT ]");
-        return;
-      }
-
-      setIsTranscribing(true);
-      setTranscriptionStatus("TRANSCRIBING...");
-
-      try {
-        const result = await transcribeAudio({
-          audioBlob,
-          mode: activeVoiceMode,
-          groqApiKey,
-          onProgress: (p) => {
-            if (p.message) {
-              setTranscriptionStatus(p.message.toUpperCase());
-            }
-          },
-        });
-
-        if (result.text && result.text.trim()) {
-          const formatted = formatTranscribedText(result.text, latestNoteRef.current.length, MAX_CHARS);
-          const currentText = latestNoteRef.current;
-          let updatedText = currentText;
-          if (currentText && currentText.trim()) {
-            updatedText = currentText.endsWith("\n") || currentText.endsWith(" ")
-              ? `${currentText}${formatted}`
-              : `${currentText}\n${formatted}`;
-          } else {
-            updatedText = formatted;
-          }
-
-          if (updatedText.length > MAX_CHARS) {
-            updatedText = updatedText.slice(0, MAX_CHARS);
-          }
-
-          lastLocalEditTimeRef.current = Date.now();
-          setNote(updatedText);
-          latestNoteRef.current = updatedText;
-          hasUnsavedChangesRef.current = true;
-          saveNote(updatedText);
-          showToast(`[ DICTATION APPENDED (${result.source.toUpperCase()}) ]`);
-        } else {
-          showToast("[ NO SPEECH DETECTED ]");
+      if (hasUnsavedChangesRef.current) {
+        if (debounceTimer.current) {
+          clearTimeout(debounceTimer.current);
+          debounceTimer.current = null;
         }
-      } catch (err: unknown) {
-        console.error("Dictation error:", err);
-        const errMsg = err instanceof Error ? err.message : String(err);
-        showToast(`[ DICTATION ERROR: ${errMsg} ]`);
-      } finally {
-        setIsTranscribing(false);
-        setTranscriptionStatus("");
+        await saveNote(latestNoteRef.current);
       }
+
+      await stopAndTranscribe({
+        fallbackDate: today,
+        mode: activeVoiceMode,
+        localModelTier: preferredLocalModel,
+        groqApiKey,
+        maxChars: MAX_CHARS,
+      });
     } else {
       if (!isMicSupported) {
         showToast("[ MICROPHONE NOT SUPPORTED ]");
@@ -148,10 +122,7 @@ export function DailyNote({ initialNote, dailyResetTime, date }: DailyNoteProps)
         showToast("[ CONFIGURE GROQ API KEY IN SETTINGS ]");
         return;
       }
-      const success = await startRecording();
-      if (success) {
-        showToast("[ RECORDING: SPEAK YOUR THOUGHTS ]");
-      }
+      await startRecording(today);
     }
   };
 
@@ -166,29 +137,60 @@ export function DailyNote({ initialNote, dailyResetTime, date }: DailyNoteProps)
     showToast(`[ DICTATION MODE: ${nextMode.toUpperCase()} ]`);
   };
 
-  // Load note directly from IndexedDB on boot/date change to avoid relying on stale props
+  // Unified boot & date-rollover loader so initial load and day rollover never race
   useEffect(() => {
     let active = true;
-    async function loadActiveNote() {
+    const isRollover = activeDateRef.current !== today;
+    const oldDate = activeDateRef.current;
+    activeDateRef.current = today;
+
+    let pendingRolloverContent: string | null = null;
+    if (isRollover) {
+      isLoadedRef.current = false;
+      if (debounceTimer.current) {
+        clearTimeout(debounceTimer.current);
+        debounceTimer.current = null;
+      }
+      if (hasUnsavedChangesRef.current) {
+        pendingRolloverContent = latestNoteRef.current;
+        hasUnsavedChangesRef.current = false;
+      }
+      setNote("");
+      latestNoteRef.current = "";
+      setIsSaving(false);
+    }
+
+    async function loadOrRollover() {
+      if (isRollover && pendingRolloverContent !== null) {
+        try {
+          await saveLocalNote(oldDate, pendingRolloverContent);
+        } catch (err) {
+          console.error(`Failed to save note for old date ${oldDate} during rollover:`, err);
+        }
+      }
+
       try {
         const record = await getLocalNoteRecord(today);
         if (!active) return;
-        if (record && typeof record.notes === "string") {
+        isLoadedRef.current = true;
+
+        if (record && typeof record.notes === "string" && !hasUnsavedChangesRef.current) {
           setNote(record.notes);
           latestNoteRef.current = record.notes;
-          isLoadedRef.current = true;
-        } else if (initialNote && !isLoadedRef.current) {
+        } else if (!isRollover && initialNote && !hasUnsavedChangesRef.current) {
           setNote(initialNote);
           latestNoteRef.current = initialNote;
         }
       } catch (e) {
-        if (initialNote && !isLoadedRef.current) {
+        if (!active) return;
+        if (!isRollover && initialNote && !isLoadedRef.current && !hasUnsavedChangesRef.current) {
           setNote(initialNote);
           latestNoteRef.current = initialNote;
         }
       }
     }
-    loadActiveNote();
+
+    loadOrRollover();
     return () => { active = false; };
   }, [today]);
 
@@ -299,53 +301,29 @@ export function DailyNote({ initialNote, dailyResetTime, date }: DailyNoteProps)
       }
     };
 
+    const handleDictationAppended = (e: Event) => {
+      const detail = (e as CustomEvent<{ date?: string; notes?: string }>).detail;
+      if (detail?.date === today && typeof detail.notes === "string") {
+        lastLocalEditTimeRef.current = Date.now();
+        hasUnsavedChangesRef.current = false;
+        setNote(detail.notes);
+        latestNoteRef.current = detail.notes;
+      }
+    };
+
     window.addEventListener("w:note-saved", handleSaved);
     window.addEventListener("w:note-synced", handleSynced);
+    window.addEventListener("w:dictation-appended", handleDictationAppended);
     window.addEventListener("online", handleOnlineStatus);
     window.addEventListener("offline", handleOnlineStatus);
 
     return () => {
       window.removeEventListener("w:note-saved", handleSaved);
       window.removeEventListener("w:note-synced", handleSynced);
+      window.removeEventListener("w:dictation-appended", handleDictationAppended);
       window.removeEventListener("online", handleOnlineStatus);
       window.removeEventListener("offline", handleOnlineStatus);
     };
-  }, [today]);
-
-  // Handle timezone date rollover dynamically in the UI
-  useEffect(() => {
-    if (activeDateRef.current === today) return;
-
-    const oldDate = activeDateRef.current;
-    activeDateRef.current = today;
-
-    async function processRollover() {
-      if (hasUnsavedChangesRef.current) {
-        if (debounceTimer.current) {
-          clearTimeout(debounceTimer.current);
-          debounceTimer.current = null;
-        }
-        try {
-          await saveLocalNote(oldDate, latestNoteRef.current);
-          hasUnsavedChangesRef.current = false;
-        } catch (err) {
-          console.error(`Failed to save note for old date ${oldDate} during rollover:`, err);
-        }
-      }
-
-      try {
-        const record = await getLocalNoteRecord(today);
-        const newContent = record ? record.notes : "";
-        setNote(newContent);
-        latestNoteRef.current = newContent;
-        hasUnsavedChangesRef.current = false;
-        setIsSaving(false);
-      } catch (err) {
-        console.error("Failed to load note for new date during rollover:", err);
-      }
-    }
-
-    processRollover();
   }, [today]);
 
   // Flush unsaved notes on component unmount to prevent data loss on page navigation
@@ -436,7 +414,9 @@ export function DailyNote({ initialNote, dailyResetTime, date }: DailyNoteProps)
     >
       <div className="daily-note-header">
         <div className="daily-note-header__title-row">
-          <span className="t-label daily-note-title">[ DAILY NOTE ]</span>
+          <span className="t-label daily-note-title">
+            [ DAILY NOTE <span className="daily-note-date">· {dateLabel}</span> ]
+          </span>
           <button 
             type="button"
             className="daily-note-archive-btn daily-note-archive-btn--mobile t-meta"
@@ -496,12 +476,13 @@ export function DailyNote({ initialNote, dailyResetTime, date }: DailyNoteProps)
               </button>
             )}
 
-            {isRecording && (
+            {(isRecording || isTranscribing) && (
               <button
                 type="button"
                 className="daily-note-cancel-btn t-meta"
-                onClick={cancelRecording}
-                title="Cancel recording"
+                onClick={isRecording ? cancelRecording : cancelTranscription}
+                title={isRecording ? "Cancel recording" : "Cancel transcription"}
+                aria-label={isRecording ? "Cancel recording" : "Cancel transcription"}
               >
                 [ ✕ ]
               </button>

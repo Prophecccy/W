@@ -12,7 +12,7 @@ import { getLocalNote } from "../../features/logs/services/localLogService";
 import { getTodos, completeTodo, deleteTodo } from "../../features/todos/services/todoService";
 import { isHabitScheduledToday, isHabitResting } from "../../features/habits/utils/scheduleEngine";
 import { HabitDetail } from "../../features/habits/components/HabitDetail/HabitDetail";
-import { getToday } from "../../shared/utils/dateUtils";
+import { useLogicalToday } from "../../shared/hooks/useLogicalToday";
 import { User } from "../../shared/types";
 import { useTimeLeft } from "../../features/dashboard/hooks/useTimeLeft";
 import { isTauri, confirmDialog } from "../../shared/utils/tauri";
@@ -36,24 +36,12 @@ export function MobileDashboard({ userDoc }: MobileDashboardProps) {
   const [refreshTrigger, setRefreshTrigger] = useState(0);
   const [mobileTab, setMobileTab] = useState<"all" | "habits" | "limiters" | "todos">("all");
 
-  const [today, setToday] = useState(() => getToday(undefined, userDoc?.settings?.dailyResetTime));
+  const today = useLogicalToday(userDoc?.settings?.dailyResetTime);
 
   const timeLeft = useTimeLeft(
     userDoc?.settings?.wakeUpTime || "07:00",
     userDoc?.settings?.bedTime || "23:00"
   );
-
-  useEffect(() => {
-    const dailyResetTime = userDoc?.settings?.dailyResetTime;
-    setToday(getToday(undefined, dailyResetTime));
-
-    const interval = setInterval(() => {
-      const freshToday = getToday(undefined, dailyResetTime);
-      setToday((prev) => (prev !== freshToday ? freshToday : prev));
-    }, 10000);
-
-    return () => clearInterval(interval);
-  }, [userDoc?.settings?.dailyResetTime]);
 
   useEffect(() => {
     let active = true;
@@ -108,6 +96,7 @@ export function MobileDashboard({ userDoc }: MobileDashboardProps) {
 
   useEffect(() => {
     let active = true;
+    setLog((prev) => (prev && prev.date !== today ? null : prev));
     async function loadData() {
       try {
         const [fetchedHabits, fetchedLog, fetchedTodos, fetchedGroups, localNote] = await Promise.all([
@@ -467,7 +456,12 @@ export function MobileDashboard({ userDoc }: MobileDashboardProps) {
 
         {/* DAILY LOGBOOK NOTE */}
         <section className="mobile-section mobile-section--note">
-          <DailyNote initialNote={log?.notes ?? ""} dailyResetTime={userDoc?.settings?.dailyResetTime} date={today} />
+          <DailyNote
+            key={today}
+            initialNote={log?.date === today ? (log.notes ?? "") : ""}
+            dailyResetTime={userDoc?.settings?.dailyResetTime}
+            date={today}
+          />
         </section>
       </div>
 

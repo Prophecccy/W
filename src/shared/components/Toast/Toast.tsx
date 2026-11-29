@@ -57,6 +57,17 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  useEffect(() => {
+    const handleWindowToast = (e: Event) => {
+      const detail = (e as CustomEvent<string>).detail;
+      if (typeof detail === "string" && detail.trim()) {
+        showToast(detail);
+      }
+    };
+    window.addEventListener("w:toast", handleWindowToast);
+    return () => window.removeEventListener("w:toast", handleWindowToast);
+  }, [showToast]);
+
   // Manage individual toast timers when not hovered
   useEffect(() => {
     if (isHovered) {

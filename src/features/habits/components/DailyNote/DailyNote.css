@@ -38,6 +38,10 @@
   letter-spacing: 0.5px;
 }
 
+.daily-note-date {
+  color: var(--text-muted);
+}
+
 .daily-note-meta {
   display: flex;
   gap: 16px;
@@ -153,16 +157,21 @@
 
 .daily-note-cancel-btn {
   background: transparent;
-  border: none;
-  color: var(--text-muted);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 4px;
+  color: var(--text-secondary);
   cursor: pointer;
-  padding: 2px 4px;
+  padding: 2px 6px;
   font-family: var(--font-mono);
   font-size: 11px;
+  flex-shrink: 0;
+  transition: all var(--transition-fast);
 }
 
 .daily-note-cancel-btn:hover {
   color: var(--strike-red);
+  border-color: rgba(239, 68, 68, 0.4);
+  background: rgba(239, 68, 68, 0.1);
 }
 
 .spin-icon {

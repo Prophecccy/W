@@ -4,18 +4,21 @@
  */
 
 import { sanitizeText } from "../../../shared/utils/security";
+import { throwIfAborted } from "./transcriptionAbort";
 
 export interface GroqTranscriptionOptions {
   apiKey: string;
   language?: string;
   prompt?: string;
+  signal?: AbortSignal;
 }
 
 export async function transcribeWithGroq(
   audioBlob: Blob,
   options: GroqTranscriptionOptions
 ): Promise<string> {
-  const { apiKey, language, prompt } = options;
+  const { apiKey, language, prompt, signal } = options;
+  throwIfAborted(signal);
 
   if (!apiKey || !apiKey.trim()) {
     throw new Error("Groq API key is missing. Add your key in Settings -> Data & System.");
@@ -46,6 +49,7 @@ export async function transcribeWithGroq(
       Authorization: `Bearer ${apiKey.trim()}`,
     },
     body: formData,
+    signal,
   });
 
   if (!response.ok) {

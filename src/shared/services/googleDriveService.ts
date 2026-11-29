@@ -296,6 +296,12 @@ function isValidTokenString(token: unknown): boolean {
   return t.length >= 10 && t.length <= 4096 && /^[A-Za-z0-9\-_.~+/=]+$/.test(t);
 }
 
+function emitSessionValid(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("w:gdrive-session-valid"));
+  }
+}
+
 /**
  * Retrieves a valid, unexpired access token. Automatically refreshes it if needed.
  */
@@ -307,6 +313,7 @@ export async function getValidAccessToken(): Promise<string | null> {
   // Web/Mobile: keep refresh tokens strictly in HttpOnly cookies; hold short-lived access token in memory only
   if (!isTauri()) {
     if (webMemoryAccessToken && isValidTokenString(webMemoryAccessToken) && webMemoryExpiresAt > Date.now() + 60000) {
+      emitSessionValid();
       return webMemoryAccessToken;
     }
 
@@ -325,6 +332,7 @@ export async function getValidAccessToken(): Promise<string | null> {
           const bffData = await bffRes.json();
           if (bffData?.accessToken && isValidTokenString(bffData.accessToken)) {
             setWebMemoryToken(bffData.accessToken, bffData.expiresIn || 3600);
+            emitSessionValid();
             return bffData.accessToken;
           }
         } else if (bffRes.status === 401) {
@@ -354,6 +362,7 @@ export async function getValidAccessToken(): Promise<string | null> {
 
   // If token is valid and structurally sound for at least 60 seconds, return it immediately
   if (accessToken && isValidTokenString(accessToken) && expiresAt > Date.now() + 60000) {
+    emitSessionValid();
     return accessToken;
   }
 
@@ -394,7 +403,7 @@ export async function getValidAccessToken(): Promise<string | null> {
     } catch (err) {
       const errText = err instanceof Error ? err.message : String(err);
       console.error("[GDrive Service] Native token refresh failed:", errText);
-      if (errText.includes("invalid_grant")) {
+      if (errText.includes("invalid_grant") || errText.includes("invalid_client")) {
         if (typeof window !== "undefined") {
           window.dispatchEvent(new CustomEvent("w:gdrive-session-expired"));
         }
@@ -411,6 +420,7 @@ export async function getValidAccessToken(): Promise<string | null> {
     const newExpiresIn = data.expires_in || 3600;
 
     await saveOAuthTokens(newAccessToken, data.refresh_token || refreshToken, newExpiresIn);
+    emitSessionValid();
 
     console.info("[GDrive Service] Access token refreshed successfully.");
     return newAccessToken;

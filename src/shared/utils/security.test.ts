@@ -209,7 +209,19 @@ describe("Secrets Management - Static Secret Scanning", () => {
     const parsed = JSON.parse(content);
     expect(parsed.app.security.csp).toBeDefined();
     expect(parsed.app.security.csp).toContain("default-src 'self'");
+    expect(parsed.app.security.csp).toContain("script-src 'self' 'wasm-unsafe-eval'");
+    expect(parsed.app.security.csp).not.toContain("blob:");
     expect(parsed.app.security.csp).toContain("https://accounts.google.com");
+    expect(parsed.app.security.csp).toContain("https://*.hf.co");
+
+    const vercelPath = path.resolve(__dirname, "../../../vercel.json");
+    const vercelConf = JSON.parse(fs.readFileSync(vercelPath, "utf-8"));
+    const cspHeader = vercelConf.headers
+      ?.flatMap((entry: { headers?: Array<{ key: string; value: string }> }) => entry.headers || [])
+      ?.find((h: { key: string; value: string }) => h.key === "Content-Security-Policy")?.value;
+    expect(cspHeader).toBeDefined();
+    expect(cspHeader).toContain("script-src 'self' 'wasm-unsafe-eval'");
+    expect(cspHeader).toContain("https://*.hf.co");
   });
 
   it("verifies src-tauri/Cargo.toml configures native binary obfuscation and symbol stripping", () => {
@@ -788,6 +800,8 @@ describe("OWASP Hardening Regression Suite", () => {
     expect(whisperLocal).toContain("ALLOWED_LOCAL_WHISPER_MODELS");
     expect(whisperLocal).toContain('TRUSTED_HF_REMOTE_HOST = "https://huggingface.co/"');
     expect(whisperLocal).toContain("env.allowLocalModels = false");
+    expect(whisperLocal).toContain("env.useWasmCache = false");
+    expect(whisperLocal).toContain("ort-wasm-simd-threaded.asyncify.wasm?url");
 
     const ciWorkflow = fs.readFileSync(
       path.resolve(__dirname, "../../../.github/workflows/ci.yml"),

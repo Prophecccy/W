@@ -48,9 +48,9 @@ export function useAudioRecorder(): AudioRecorderState {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           channelCount: 1,
-          sampleRate: 16000,
-          echoCancellation: true,
+          echoCancellation: false,
           noiseSuppression: true,
+          autoGainControl: true,
         },
       });
       streamRef.current = stream;
@@ -71,8 +71,8 @@ export function useAudioRecorder(): AudioRecorderState {
       }
 
       const recorder = mimeType
-        ? new MediaRecorder(stream, { mimeType })
-        : new MediaRecorder(stream);
+        ? new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 128000 })
+        : new MediaRecorder(stream, { audioBitsPerSecond: 128000 });
 
       audioChunksRef.current = [];
       recorder.ondataavailable = (event) => {

@@ -6,8 +6,9 @@ import { Download, Database, FileJson, FileSpreadsheet, Trash2, RefreshCcw, Uplo
 import { resetUserData, deleteUserAccountAndData } from "../../auth/services/userService";
 import { useAuthContext } from "../../auth/context";
 import { signOut } from "../../auth/services/authService";
-import { Settings } from "../../../shared/types";
+import { Settings, LocalWhisperModelTier } from "../../../shared/types";
 import { testGroqApiKey } from "../../habits/services/groqTranscription";
+import { LOCAL_WHISPER_MODELS } from "../../habits/services/whisperLocal";
 import { UserStoreContext } from "../../../shared/stores/userStore";
 import { loadLocalGroqKey, saveLocalGroqKey } from "../../../shared/utils/localSecretStorage";
 
@@ -31,6 +32,7 @@ export function DataSection({ settings, onUpdate }: DataSectionProps = {}) {
 
   // States for voice settings
   const voiceMode = activeSettings?.voiceTranscriptionMode || "local";
+  const localWhisperModel: LocalWhisperModelTier = activeSettings?.localWhisperModel || "base";
   const [groqKeyInput, setGroqKeyInput] = useState("");
   const [showKey, setShowKey] = useState(false);
   const [isTestingKey, setIsTestingKey] = useState(false);
@@ -380,16 +382,42 @@ export function DataSection({ settings, onUpdate }: DataSectionProps = {}) {
                     <span>{isTestingKey ? "..." : "[ TEST KEY ]"}</span>
                   </button>
                 </div>
-                <p className="t-meta" style={{ color: "var(--text-muted)", fontSize: "11px" }}>
+                <p className="t-meta" style={{ color: "var(--text-muted)" }}>
                   Groq uses Whisper Large v3. Your key is stored locally in your encrypted profile and never shared.
                 </p>
               </div>
             </div>
           ) : (
-            <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid rgba(255,255,255,0.05)" }}>
-              <p className="t-meta" style={{ color: "var(--text-muted)", fontSize: "11px" }}>
-                [ 100% PRIVATE &amp; OFFLINE ]: Audio is processed directly in your browser/app using quantized Whisper Tiny. No audio data ever leaves your device. First run downloads ~40MB model weights into local browser cache.
-              </p>
+            <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid rgba(255,255,255,0.05)" }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <label className="t-meta" style={{ color: "var(--text-secondary)" }}>
+                  LOCAL WHISPER MODEL TIER
+                </label>
+                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                  {(Object.keys(LOCAL_WHISPER_MODELS) as LocalWhisperModelTier[]).map((tier) => {
+                    const meta = LOCAL_WHISPER_MODELS[tier];
+                    const isSelected = localWhisperModel === tier;
+                    return (
+                      <button
+                        key={tier}
+                        type="button"
+                        className="settings-btn"
+                        style={{
+                          backgroundColor: isSelected ? "rgba(var(--accent-rgb, 91, 141, 239), 0.15)" : "transparent",
+                          borderColor: isSelected ? "var(--accent)" : "rgba(255, 255, 255, 0.12)",
+                          color: isSelected ? "var(--accent)" : "var(--text-secondary)",
+                        }}
+                        onClick={() => handleSettingsUpdate({ localWhisperModel: tier })}
+                      >
+                        <span>[ {meta.label} ]</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="t-meta" style={{ color: "var(--text-muted)" }}>
+                  [ 100% PRIVATE &amp; OFFLINE ]: {LOCAL_WHISPER_MODELS[localWhisperModel].description} Weights ({LOCAL_WHISPER_MODELS[localWhisperModel].sizeLabel}) are cached locally on first run; audio never leaves your device.
+                </p>
+              </div>
             </div>
           )}
         </div>

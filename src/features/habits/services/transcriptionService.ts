@@ -6,13 +6,17 @@
 
 import { transcribeWithGroq } from "./groqTranscription";
 import { transcribeWithLocalWhisper, LocalTranscriptionProgress } from "./whisperLocal";
+import { LocalWhisperModelTier } from "../../../shared/types";
+export { TranscriptionCancelledError, isTranscriptionCancelledError } from "./transcriptionAbort";
 
 export type TranscriptionMode = "local" | "groq";
 
 export interface TranscribeRequest {
   audioBlob: Blob;
   mode: TranscriptionMode;
+  localModelTier?: LocalWhisperModelTier;
   groqApiKey?: string;
+  signal?: AbortSignal;
   onProgress?: (progress: LocalTranscriptionProgress) => void;
 }
 
@@ -44,17 +48,17 @@ export function formatTranscribedText(rawText: string, currentNoteLength: number
  * Transcribes an audio recording using the requested mode.
  */
 export async function transcribeAudio(request: TranscribeRequest): Promise<TranscribeResult> {
-  const { audioBlob, mode, groqApiKey, onProgress } = request;
+  const { audioBlob, mode, localModelTier, groqApiKey, signal, onProgress } = request;
 
   if (mode === "groq") {
     if (!groqApiKey || !groqApiKey.trim()) {
       throw new Error("Groq API key not found. Add your key in Settings or switch to Local mode.");
     }
-    const text = await transcribeWithGroq(audioBlob, { apiKey: groqApiKey });
+    const text = await transcribeWithGroq(audioBlob, { apiKey: groqApiKey, signal });
     return { text, source: "groq" };
   }
 
   // Local on-device mode
-  const text = await transcribeWithLocalWhisper(audioBlob, onProgress);
+  const text = await transcribeWithLocalWhisper(audioBlob, onProgress, localModelTier, signal);
   return { text, source: "local" };
 }

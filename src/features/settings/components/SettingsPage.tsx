@@ -58,6 +58,7 @@ const DEFAULT_SETTINGS: Settings = {
   emptyTubeText: "DEPLETED",
   strikeSystemEnabled: true,
   voiceTranscriptionMode: "local",
+  localWhisperModel: "base",
   groqApiKey: "",
 };
 
@@ -385,7 +386,7 @@ export function SettingsPage() {
 
       {/* Floating Action Bar */}
       {isDirty && (
-        <div className="settings-action-bar animate-pulse">
+        <div className="settings-action-bar">
           <div className="settings-action-bar__info">
             <span className="t-meta">[ UNSAVED CHANGES DETECTED ]</span>
           </div>
@@ -395,7 +396,7 @@ export function SettingsPage() {
               DISCARD
             </button>
             <button className="btn-action btn-action--primary" onClick={handleSave}>
-              <Save size={14} />
+              <Save size={16} />
               SAVE CHANGES
             </button>
           </div>

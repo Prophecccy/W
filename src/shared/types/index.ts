@@ -17,8 +17,11 @@ export interface Settings {
   emptyTubeText: string;
   strikeSystemEnabled?: boolean;
   voiceTranscriptionMode?: "local" | "groq";
+  localWhisperModel?: LocalWhisperModelTier;
   groqApiKey?: string;
 }
+
+export type LocalWhisperModelTier = "tiny" | "base" | "distil-small" | "small" | "turbo";
 
 export interface Aesthetics {
   widget: { dimIntensity: number; blurIntensity?: number; accentColor: string; cropX?: number; cropY?: number };

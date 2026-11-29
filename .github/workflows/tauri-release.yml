@@ -1,21 +1,25 @@
 name: Release Desktop App
 
 on:
+  push:
+    tags:
+      - 'Beta.v.*'
   workflow_dispatch:
     inputs:
       version:
-        description: 'Git release tag (e.g. Beta.v.1.1) — the semver for the updater comes from tauri.conf.json, not this tag'
+        description: 'Git release tag (e.g. Beta.v.1.1.1) — the semver for the updater comes from tauri.conf.json, not this tag'
         required: true
-        default: 'Beta.v.1.1'
+        default: 'Beta.v.1.1.1'
       changelog:
         description: 'Release changelog / description'
         required: true
         default: |
-          W — Beta v1.1 Release
+          W — Beta v1.1.1 Release
 
-          - Hardened Desktop, Web/Mobile, BFF API, and CI/Release pipelines across OWASP Top 10 & API Top 10 controls.
-          - Per-window least-privilege Tauri v2 capabilities, DPAPI vault with TLS 1.2+ zero-redirect token exchange, and rotating security audit logging.
-          - Rotated Tauri updater signing key and hardened Google OAuth PKCE + BFF HttpOnly cookie session flow.
+          - Added 5-tier on-device Whisper dictation (Tiny, Base, Distil-Small, Small, Large-v3-Turbo) with self-hosted WASM runtime and Hugging Face CSP fixes.
+          - Added persistent background dictation across route navigation plus live `[ ✕ ]` cancellation for ongoing transcriptions and weight downloads.
+          - Hardened Daily Note 4 AM rollover isolation (`useLogicalToday`, per-day `key`) and added active logical date badge (`[ DAILY NOTE · DATE ]`).
+          - Improved Settings page typography readability and added a floating `SAVE CHANGES` action bar, alongside Google Drive OAuth error surfacing and native token exchange fixes.
 
 jobs:
   release:
@@ -76,9 +80,9 @@ jobs:
           VITE_GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.VITE_GOOGLE_DESKTOP_CLIENT_ID }}
           TAURI_GOOGLE_CLIENT_SECRET: ${{ secrets.TAURI_GOOGLE_CLIENT_SECRET }}
         with:
-          tagName: ${{ github.event.inputs.version }}
-          releaseName: "W Desktop ${{ github.event.inputs.version }}"
-          releaseBody: ${{ github.event.inputs.changelog }}
+          tagName: ${{ github.event.inputs.version || github.ref_name }}
+          releaseName: "W Desktop ${{ github.event.inputs.version || github.ref_name }}"
+          releaseBody: ${{ github.event.inputs.changelog || 'W — Beta v1.1.1 Release: 5-tier Local Whisper dictation with background recording and live cancellation, Daily Note 4 AM rollover hardening with active date badge, readable Settings typography with floating Save Changes bar, and Google Drive OAuth fixes.' }}
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true

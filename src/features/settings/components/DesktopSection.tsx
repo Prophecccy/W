@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { Monitor, RefreshCw, Download, Move, ArrowDownCircle, Power } from "lucide-react";
 import { isTauri, openExternalLink } from "../../../shared/utils/tauri";
+import { formatAppVersion } from "../../../shared/utils/version";
 import { resetWidgetPosition } from "../../widget/services/widgetPositionStore";
 import { useToast } from "../../../shared/components/Toast/Toast";
 import { useUpdateManager } from "../../updater/hooks/useUpdateManager";
@@ -20,8 +21,8 @@ export function DesktopSection() {
     if (inTauri) {
       // Dynamically read real app version from Tauri
       import('@tauri-apps/api/app').then(({ getVersion }) =>
-        getVersion().then(v => setAppVersion(`Alpha.v.${v.replace(/-.*$/, '').replace(/\.0$/, '')}`))
-      ).catch(() => setAppVersion('Alpha'));
+        getVersion().then(v => setAppVersion(formatAppVersion(v)))
+      ).catch(() => setAppVersion(formatAppVersion(__APP_VERSION__)));
 
       // Check actual autostart state from the plugin
       import('@tauri-apps/plugin-autostart').then(({ isEnabled }) => {

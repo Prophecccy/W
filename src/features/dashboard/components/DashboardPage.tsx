@@ -13,7 +13,7 @@ import { getLocalNote } from '../../logs/services/localLogService';
 import { getTodos, completeTodo, completeNumberedTodoFull, incrementNumberedTodo, deleteTodo } from '../../todos/services/todoService';
 import { isHabitScheduledToday, isHabitResting } from '../../habits/utils/scheduleEngine';
 import { HabitDetail } from '../../habits/components/HabitDetail/HabitDetail';
-import { getToday } from '../../../shared/utils/dateUtils';
+import { useLogicalToday } from '../../../shared/hooks/useLogicalToday';
 import { User } from '../../../shared/types';
 import { SleepTube } from './SleepTube';
 import { isTauri, confirmDialog } from '../../../shared/utils/tauri';
@@ -46,26 +46,8 @@ export function DashboardPage() {
   const [selectedHabitId, setSelectedHabitId] = useState<string | null>(null);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
   const [mobileTab, setMobileTab] = useState<'all' | 'habits' | 'limiters' | 'todos'>('all');
-  
-  const [today, setToday] = useState(() => getToday(undefined, userDoc?.settings?.dailyResetTime));
 
-  useEffect(() => {
-    const dailyResetTime = userDoc?.settings?.dailyResetTime;
-    setToday(getToday(undefined, dailyResetTime));
-
-    const interval = setInterval(() => {
-      const freshToday = getToday(undefined, dailyResetTime);
-      setToday(prev => {
-        if (prev !== freshToday) {
-          console.log(`[Dashboard Date Rollover] Rolled over from ${prev} to ${freshToday}`);
-          return freshToday;
-        }
-        return prev;
-      });
-    }, 10000);
-
-    return () => clearInterval(interval);
-  }, [userDoc?.settings?.dailyResetTime]);
+  const today = useLogicalToday(userDoc?.settings?.dailyResetTime);
 
   useEffect(() => {
     let active = true;
@@ -126,6 +108,7 @@ export function DashboardPage() {
 
   useEffect(() => {
     let active = true;
+    setLog(prev => (prev && prev.date !== today ? null : prev));
     async function loadData() {
       try {
         const [fetchedHabits, fetchedLog, fetchedTodos, fetchedGroups, localNote] = await Promise.all([
@@ -704,7 +687,12 @@ export function DashboardPage() {
       </div>
 
       <div className="dashboard-page__footer">
-        <DailyNote initialNote={log?.notes || ''} dailyResetTime={userDoc?.settings?.dailyResetTime} date={today} />
+        <DailyNote
+          key={today}
+          initialNote={log?.date === today ? (log.notes || '') : ''}
+          dailyResetTime={userDoc?.settings?.dailyResetTime}
+          date={today}
+        />
       </div>
 
       <AnimatePresence>

@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { FlameIcon } from "../FlameIcon/FlameIcon";
 import { isTauri, isMobileWeb } from "../../utils/tauri";
+import { formatAppVersion } from "../../utils/version";
 import { useAuthContext } from "../../../features/auth/context";
 import { GoogleDriveIcon } from "../GoogleDriveIcon/GoogleDriveIcon";
 import "./Sidebar.css";
@@ -52,23 +53,12 @@ export function Sidebar({
   const [appVersion, setAppVersion] = useState('...');
 
   useEffect(() => {
-    const formatBetaVersion = (raw: string) => {
-      const clean = raw.replace(/-.*$/, '');
-      if (clean === '2.0.0' || clean === '2.0') {
-        return 'Beta.v.1.0';
-      }
-      if (clean.startsWith('2.0.')) {
-        return `Beta.v.1.${clean.slice(4)}`;
-      }
-      return `Beta.v.${clean.replace(/\.0$/, '')}`;
-    };
-
     if (isTauri()) {
       import('@tauri-apps/api/app').then(({ getVersion }) =>
-        getVersion().then(v => setAppVersion(formatBetaVersion(v)))
-      ).catch(() => setAppVersion('Beta.v.1.0'));
+        getVersion().then(v => setAppVersion(formatAppVersion(v)))
+      ).catch(() => setAppVersion(formatAppVersion(__APP_VERSION__)));
     } else {
-      setAppVersion(formatBetaVersion(__APP_VERSION__));
+      setAppVersion(formatAppVersion(__APP_VERSION__));
     }
   }, []);
   const isWarning = strikeCount >= 3;
