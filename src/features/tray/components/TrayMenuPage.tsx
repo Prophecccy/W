@@ -57,8 +57,8 @@ function MenuItem({ icon, label, pill, pillVariant = "neutral", isDanger = false
 }
 
 export function TrayMenuPage() {
-  const [isMenuVisible, setIsMenuVisible] = useState(
-    () => typeof window !== "undefined" && typeof document !== "undefined"
+  const [isMenuVisible, setIsMenuVisible] = useState(() =>
+    typeof document !== "undefined" ? document.hasFocus() : false
   );
   const [trayState, setTrayState] = useState<TrayState>({
     widget_visible: false,

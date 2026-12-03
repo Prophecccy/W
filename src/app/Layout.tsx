@@ -526,35 +526,6 @@ function LayoutInner() {
       }
     }
 
-    async function hasActiveStickyNotes(): Promise<boolean> {
-      try {
-        const cachedRaw = localStorage.getItem("w_sticky_positions");
-        if (cachedRaw) {
-          const parsed = JSON.parse(cachedRaw) as Record<string, unknown>;
-          if (parsed && Object.keys(parsed).length > 0) {
-            return true;
-          }
-        }
-      } catch {
-        /* ignore cache parse error */
-      }
-
-      if (!user) return false;
-      try {
-        const { getDocs } = await import("../shared/config/firebase");
-        const snap = await getDocs(query(collection(db, "users", user.uid, "todos"), where("status", "==", "active")));
-        return snap.docs.some((d: any) => Boolean(d.data()?.stickyPosition));
-      } catch {
-        return false;
-      }
-    }
-
-    async function launchStickyIfNeeded() {
-      if (await hasActiveStickyNotes()) {
-        await launchStickyOverlay();
-      }
-    }
-
     async function launchWidget() {
       try {
         const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
@@ -616,7 +587,7 @@ function LayoutInner() {
       }
     }
 
-    launchStickyIfNeeded();
+    launchStickyOverlay();
     launchWidget();
 
     // Listen to scale changes to handle monitor connection/disconnection

@@ -24,6 +24,9 @@ static LAST_BOTTOM_PIN_MS: AtomicU64 = AtomicU64::new(0);
 /// Used by the Focused handler to detect if a drag is in progress.
 pub static LAST_MOVE_EVENT_MS: AtomicU64 = AtomicU64::new(0);
 
+/// Tracks when tray-menu was last shown so Explorer taskbar focus transitions don't immediately hide it.
+static LAST_TRAY_OPEN_MS: AtomicU64 = AtomicU64::new(0);
+
 #[cfg(target_os = "windows")]
 pub fn get_hidden_owner() -> isize {
     *HIDDEN_OWNER_HWND.get_or_init(|| {
@@ -133,19 +136,6 @@ pub fn trim_app_working_sets_delayed(delay_ms: u64) {
     });
 }
 
-fn schedule_tray_menu_destroy(app: &tauri::AppHandle) {
-    let handle = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(350));
-        if let Some(win) = handle.get_webview_window("tray-menu") {
-            if !win.is_visible().unwrap_or(false) {
-                let _ = win.destroy();
-                trim_app_working_sets_delayed(150);
-            }
-        }
-    });
-}
-
 pub(crate) fn require_window_label(
     window: &tauri::WebviewWindow,
     allowed: &[&str],
@@ -216,7 +206,7 @@ fn tray_show_main(
     if let Some(win) = app.get_webview_window("tray-menu") {
         let _ = win.hide();
     }
-    schedule_tray_menu_destroy(&app);
+    trim_app_working_sets_delayed(250);
     if let Some(main_window) = app.get_webview_window("main") {
         let _ = app.emit_to("main", "window-visibility", true);
         let _ = main_window.unminimize();
@@ -248,7 +238,6 @@ fn tray_toggle_widget(
         if win.is_visible().unwrap_or(false) {
             let _ = win.hide();
             new_state = false;
-            trim_app_working_sets_delayed(250);
         } else {
             let _ = win.show();
             let _ = workerw::pin_widget_bottom_inner(&app);
@@ -259,7 +248,7 @@ fn tray_toggle_widget(
     if let Some(win) = app.get_webview_window("tray-menu") {
         let _ = win.hide();
     }
-    schedule_tray_menu_destroy(&app);
+    trim_app_working_sets_delayed(250);
     Ok(new_state)
 }
 
@@ -272,8 +261,6 @@ fn tray_toggle_sticky(
     let new_state = if let Some(win) = app.get_webview_window("sticky-overlay") {
         if win.is_visible().unwrap_or(false) {
             let _ = win.hide();
-            let _ = win.destroy();
-            trim_app_working_sets_delayed(250);
             false
         } else {
             let _ = win.show();
@@ -288,7 +275,7 @@ fn tray_toggle_sticky(
     if let Some(win) = app.get_webview_window("tray-menu") {
         let _ = win.hide();
     }
-    schedule_tray_menu_destroy(&app);
+    trim_app_working_sets_delayed(250);
     Ok(new_state)
 }
 
@@ -302,7 +289,7 @@ fn tray_hide_menu(
     if let Some(win) = app.get_webview_window("tray-menu") {
         let _ = win.hide();
     }
-    schedule_tray_menu_destroy(&app);
+    trim_app_working_sets_delayed(250);
     Ok(())
 }
 
@@ -316,7 +303,6 @@ fn tray_quit_app(
     if let Some(win) = app.get_webview_window("tray-menu") {
         let _ = win.hide();
     }
-    schedule_tray_menu_destroy(&app);
     let _ = app.emit("w_quit_requested", ());
     let app_clone = app.clone();
     std::thread::spawn(move || {
@@ -530,7 +516,7 @@ pub fn run() {
                                 if tray_win.is_visible().unwrap_or(false) {
                                     let _ = tray_win.emit("tray-menu-visibility", false);
                                     let _ = tray_win.hide();
-                                    schedule_tray_menu_destroy(&app);
+                                    trim_app_working_sets_delayed(250);
                                     return;
                                 }
                             }
@@ -587,27 +573,7 @@ pub fn run() {
                             }
 
                             if let Some(tray_win) = app.get_webview_window("tray-menu") {
-                                let _ = tray_win.set_position(Position::Physical(PhysicalPosition { x: target_x, y: target_y }));
-                                let _ = tray_win.emit("tray-menu-visibility", true);
-                                let _ = tray_win.show();
-                                let _ = tray_win.set_focus();
-                            } else if let Ok(tray_win) = tauri::WebviewWindowBuilder::new(
-                                app,
-                                "tray-menu",
-                                tauri::WebviewUrl::App("/tray-menu".into()),
-                            )
-                            .title("W Tray")
-                            .decorations(false)
-                            .transparent(true)
-                            .shadow(false)
-                            .inner_size(250.0, 215.0)
-                            .visible(false)
-                            .skip_taskbar(true)
-                            .always_on_top(true)
-                            .focused(true)
-                            .resizable(false)
-                            .build()
-                            {
+                                LAST_TRAY_OPEN_MS.store(now_ms(), Ordering::Relaxed);
                                 let _ = tray_win.set_position(Position::Physical(PhysicalPosition { x: target_x, y: target_y }));
                                 let _ = tray_win.emit("tray-menu-visibility", true);
                                 let _ = tray_win.show();
@@ -661,13 +627,15 @@ pub fn run() {
         .on_window_event(|window, event| {
             let label = window.label().to_string();
 
-            // Auto-dismiss and tear down tray menu popup when it loses focus (click outside)
+            // Auto-dismiss tray menu popup when it loses focus (with brief grace window for taskbar click-release)
             if label == "tray-menu" {
                 if let tauri::WindowEvent::Focused(focused) = event {
-                    let _ = window.emit("tray-menu-visibility", *focused);
-                    if !focused {
+                    if *focused {
+                        let _ = window.emit("tray-menu-visibility", true);
+                    } else if now_ms().saturating_sub(LAST_TRAY_OPEN_MS.load(Ordering::Relaxed)) >= 300 {
+                        let _ = window.emit("tray-menu-visibility", false);
                         let _ = window.hide();
-                        schedule_tray_menu_destroy(&window.app_handle());
+                        trim_app_working_sets_delayed(250);
                     }
                 }
             }
