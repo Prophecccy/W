@@ -1,22 +1,22 @@
-import { ReactNode } from "react";
+import { ComponentType, ReactNode, Suspense, lazy } from "react";
 import { createBrowserRouter, Navigate } from "react-router-dom";
-import { Layout } from "./Layout";
-import { DashboardPage } from "../features/dashboard/components/DashboardPage";
-import { HabitsPage } from "../features/habits/components/HabitsPage";
-import { TodosPage } from "../features/todos/components/TodosPage";
-import { AnalyticsPage } from "../features/analytics/components/AnalyticsPage";
-import { SettingsPage } from "../features/settings/components/SettingsPage";
-import { LockdownPage } from "../features/lockdown/components/LockdownPage";
-import { LoginPage } from "../features/auth/components/LoginPage";
 import { AuthGuard } from "../features/auth/components/AuthGuard";
-import { StickyCanvas } from "../features/sticky-notes/components/StickyCanvas";
-import { WidgetApp } from "../features/widget/components/WidgetApp";
-import { LogbookPage } from "../features/logs/components/LogbookPage";
-import { BlockOverlay } from "../features/lockdown/components/BlockOverlay";
-import { TodoCreatorPage } from "../features/todos/components/TodoCreatorPage";
-import { ManualPage } from "../features/manual";
-import { TrayMenuPage } from "../features/tray/components/TrayMenuPage";
 import { isTauri } from "../shared/utils/tauri";
+
+function lazyElement<T extends Record<string, unknown>>(
+  loader: () => Promise<T>,
+  exportName: keyof T
+) {
+  const LazyComponent = lazy(async () => {
+    const mod = await loader();
+    return { default: mod[exportName] as ComponentType<Record<string, never>> };
+  });
+  return (
+    <Suspense fallback={null}>
+      <LazyComponent />
+    </Suspense>
+  );
+}
 
 /**
  * Prevents web/mobile browsers from navigating to desktop-only Tauri sub-window routes.
@@ -31,7 +31,7 @@ function DesktopOnlyGuard({ children }: { children: ReactNode }) {
 export const router = createBrowserRouter([
   {
     path: "/login",
-    element: <LoginPage />,
+    element: lazyElement(() => import("../features/auth/components/LoginPage"), "LoginPage"),
   },
   {
     path: "/oauth-complete",
@@ -42,7 +42,7 @@ export const router = createBrowserRouter([
     element: (
       <DesktopOnlyGuard>
         <AuthGuard>
-          <StickyCanvas />
+          {lazyElement(() => import("../features/sticky-notes/components/StickyCanvas"), "StickyCanvas")}
         </AuthGuard>
       </DesktopOnlyGuard>
     ),
@@ -52,7 +52,7 @@ export const router = createBrowserRouter([
     element: (
       <DesktopOnlyGuard>
         <AuthGuard>
-          <WidgetApp />
+          {lazyElement(() => import("../features/widget/components/WidgetApp"), "WidgetApp")}
         </AuthGuard>
       </DesktopOnlyGuard>
     ),
@@ -61,7 +61,7 @@ export const router = createBrowserRouter([
     path: "/block-overlay",
     element: (
       <DesktopOnlyGuard>
-        <BlockOverlay />
+        {lazyElement(() => import("../features/lockdown/components/BlockOverlay"), "BlockOverlay")}
       </DesktopOnlyGuard>
     ),
   },
@@ -69,7 +69,7 @@ export const router = createBrowserRouter([
     path: "/tray-menu",
     element: (
       <DesktopOnlyGuard>
-        <TrayMenuPage />
+        {lazyElement(() => import("../features/tray/components/TrayMenuPage"), "TrayMenuPage")}
       </DesktopOnlyGuard>
     ),
   },
@@ -78,7 +78,7 @@ export const router = createBrowserRouter([
     element: (
       <DesktopOnlyGuard>
         <AuthGuard>
-          <TodoCreatorPage />
+          {lazyElement(() => import("../features/todos/components/TodoCreatorPage"), "TodoCreatorPage")}
         </AuthGuard>
       </DesktopOnlyGuard>
     ),
@@ -87,41 +87,41 @@ export const router = createBrowserRouter([
     path: "/",
     element: (
       <AuthGuard>
-        <Layout />
+        {lazyElement(() => import("./Layout"), "Layout")}
       </AuthGuard>
     ),
     children: [
       {
         index: true,
-        element: <DashboardPage />,
+        element: lazyElement(() => import("../features/dashboard/components/DashboardPage"), "DashboardPage"),
       },
       {
         path: "habits",
-        element: <HabitsPage />,
+        element: lazyElement(() => import("../features/habits/components/HabitsPage"), "HabitsPage"),
       },
       {
         path: "todos",
-        element: <TodosPage />,
+        element: lazyElement(() => import("../features/todos/components/TodosPage"), "TodosPage"),
       },
       {
         path: "analytics",
-        element: <AnalyticsPage />,
+        element: lazyElement(() => import("../features/analytics/components/AnalyticsPage"), "AnalyticsPage"),
       },
       {
         path: "logbook",
-        element: <LogbookPage />,
+        element: lazyElement(() => import("../features/logs/components/LogbookPage"), "LogbookPage"),
       },
       {
         path: "settings",
-        element: <SettingsPage />,
+        element: lazyElement(() => import("../features/settings/components/SettingsPage"), "SettingsPage"),
       },
       {
         path: "lockdown",
-        element: <LockdownPage />,
+        element: lazyElement(() => import("../features/lockdown/components/LockdownPage"), "LockdownPage"),
       },
       {
         path: "manual",
-        element: <ManualPage />,
+        element: lazyElement(() => import("../features/manual"), "ManualPage"),
       },
     ],
   },

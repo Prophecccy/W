@@ -128,14 +128,27 @@ export function useWidgetData(): WidgetData {
 
     setupTauriListeners();
 
-    // 4. Background heartbeat: Reconcile with IndexedDB every 2.5 seconds (zero network overhead)
+    // 4. Background heartbeat: Reconcile with IndexedDB every 2.5 seconds (zero network overhead, paused when hidden)
     const reconciliationInterval = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
       reconcileLocalState();
     }, 2500);
+
+    const handleVisibilityReconcile = () => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        reconcileLocalState();
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibilityReconcile);
+    }
 
     return () => {
       active = false;
       clearInterval(reconciliationInterval);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibilityReconcile);
+      }
       if (typeof window !== "undefined") {
         window.removeEventListener("w:data-synced", handleSyncEvent);
       }

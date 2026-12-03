@@ -33,10 +33,21 @@
   box-sizing: border-box;
 }
 
-/* Dynamic Moving RGB Rail */
+/* Dynamic Moving RGB Rail (GPU-composited transform sweep inside overflow-hidden rail) */
 .tray-menu-rail {
+  position: relative;
   height: 2px;
   width: 100%;
+  flex-shrink: 0;
+  overflow: hidden;
+  box-shadow: 0 0 8px rgba(91, 141, 239, 0.4);
+}
+
+.tray-menu-rail::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 200%;
   background: linear-gradient(
     90deg,
     #E85D75 0%,
@@ -45,18 +56,16 @@
     #E85D75 75%,
     #5B8DEF 100%
   );
-  background-size: 200% 100%;
+  will-change: transform;
   animation: rgb-rail-flow 3s linear infinite;
-  flex-shrink: 0;
-  box-shadow: 0 0 8px rgba(91, 141, 239, 0.4);
 }
 
 @keyframes rgb-rail-flow {
   0% {
-    background-position: 0% 0%;
+    transform: translate3d(0, 0, 0);
   }
   100% {
-    background-position: 200% 0%;
+    transform: translate3d(-50%, 0, 0);
   }
 }
 

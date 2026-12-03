@@ -57,10 +57,13 @@ function MenuItem({ icon, label, pill, pillVariant = "neutral", isDanger = false
 }
 
 export function TrayMenuPage() {
+  const [isMenuVisible, setIsMenuVisible] = useState(() =>
+    typeof document !== "undefined" ? document.hasFocus() : false
+  );
   const [trayState, setTrayState] = useState<TrayState>({
     widget_visible: false,
     sticky_visible: false,
-    version: "1.8.5",
+    version: "2.0.2",
   });
 
   const fetchStatus = useCallback(async () => {
@@ -71,31 +74,68 @@ export function TrayMenuPage() {
   }, []);
 
   useEffect(() => {
-    fetchStatus();
+    let active = true;
+    let unlistenVisibility: (() => void) | undefined;
 
-    // Re-check state whenever this window gains focus
-    const handleFocus = () => {
+    if (typeof document !== "undefined" && document.hasFocus()) {
       fetchStatus();
+    }
+
+    if (isTauri()) {
+      import("@tauri-apps/api/event")
+        .then(({ listen }) =>
+          listen<boolean>("tray-menu-visibility", (event) => {
+            if (!active) return;
+            const visible = Boolean(event.payload);
+            setIsMenuVisible(visible);
+            if (visible) {
+              fetchStatus();
+            }
+          })
+        )
+        .then((unsub) => {
+          if (active) {
+            unlistenVisibility = unsub;
+          } else {
+            unsub();
+          }
+        })
+        .catch(() => {});
+    }
+
+    const handleFocus = () => {
+      setIsMenuVisible(true);
+      fetchStatus();
+    };
+
+    const handleBlur = () => {
+      setIsMenuVisible(false);
     };
 
     // Close on Escape key
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         playSubtleThud();
+        setIsMenuVisible(false);
         safeInvoke("tray_hide_menu");
       }
     };
 
     window.addEventListener("focus", handleFocus);
+    window.addEventListener("blur", handleBlur);
     window.addEventListener("keydown", handleKeyDown);
     return () => {
+      active = false;
+      if (unlistenVisibility) unlistenVisibility();
       window.removeEventListener("focus", handleFocus);
+      window.removeEventListener("blur", handleBlur);
       window.removeEventListener("keydown", handleKeyDown);
     };
   }, [fetchStatus]);
 
   const handleShowMain = () => {
     playMechanicalClick();
+    setIsMenuVisible(false);
     safeInvoke("tray_show_main");
   };
 
@@ -103,6 +143,7 @@ export function TrayMenuPage() {
     playMechanicalClick();
     const newVisible = !trayState.widget_visible;
     setTrayState(prev => ({ ...prev, widget_visible: newVisible }));
+    setIsMenuVisible(false);
     await safeInvoke("tray_toggle_widget");
   };
 
@@ -110,13 +151,20 @@ export function TrayMenuPage() {
     playMechanicalClick();
     const newVisible = !trayState.sticky_visible;
     setTrayState(prev => ({ ...prev, sticky_visible: newVisible }));
+    setIsMenuVisible(false);
     await safeInvoke("tray_toggle_sticky");
   };
 
   const handleQuit = () => {
     playSubtleThud();
+    setIsMenuVisible(false);
     safeInvoke("tray_quit_app");
   };
+
+  // Unmount frosted glass + animated rail while hidden so background WebView2 consumes ~0 CPU/GPU
+  if (!isMenuVisible) {
+    return null;
+  }
 
   return (
     <div className="tray-menu-wrapper">

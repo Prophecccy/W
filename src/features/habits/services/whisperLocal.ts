@@ -65,6 +65,44 @@ let cachedPipeline: any = null;
 let cachedModelId: string | null = null;
 let isPipelineLoading = false;
 let inFlightPipelineLoad: Promise<void> | null = null;
+let idleDisposeTimer: ReturnType<typeof setTimeout> | null = null;
+
+export const LOCAL_WHISPER_IDLE_DISPOSE_MS = 5 * 60_000;
+
+function clearPipelineIdleTimer(): void {
+  if (idleDisposeTimer !== null && typeof globalThis.clearTimeout === "function") {
+    globalThis.clearTimeout(idleDisposeTimer);
+    idleDisposeTimer = null;
+  }
+}
+
+export async function disposeCachedWhisperPipeline(): Promise<void> {
+  clearPipelineIdleTimer();
+  const pipelineToDispose = cachedPipeline;
+  cachedPipeline = null;
+  cachedModelId = null;
+  if (pipelineToDispose && typeof pipelineToDispose.dispose === "function") {
+    try {
+      await Promise.resolve(pipelineToDispose.dispose());
+    } catch {
+      /* ignore disposal failures */
+    }
+  }
+}
+
+function schedulePipelineIdleDisposal(): void {
+  clearPipelineIdleTimer();
+  if (!cachedPipeline || typeof globalThis.setTimeout !== "function") return;
+  idleDisposeTimer = globalThis.setTimeout(() => {
+    idleDisposeTimer = null;
+    if (!isPipelineLoading && !inFlightPipelineLoad) {
+      void disposeCachedWhisperPipeline();
+    }
+  }, LOCAL_WHISPER_IDLE_DISPOSE_MS);
+  if (idleDisposeTimer && typeof (idleDisposeTimer as { unref?: () => void }).unref === "function") {
+    (idleDisposeTimer as { unref: () => void }).unref();
+  }
+}
 
 /**
  * Resamples and converts an audio Blob to a 16kHz mono Float32Array.
@@ -217,6 +255,7 @@ export async function transcribeWithLocalWhisper(
   signal?: AbortSignal
 ): Promise<string> {
   throwIfAborted(signal);
+  clearPipelineIdleTimer();
   onProgress?.({ status: "loading-runtime", message: "Initializing AI runtime..." });
 
   const modelMeta = LOCAL_WHISPER_MODELS[modelTier] ?? LOCAL_WHISPER_MODELS.base;
@@ -396,5 +435,7 @@ export async function transcribeWithLocalWhisper(
     }
     const msg = err instanceof Error ? err.message : String(err);
     throw new Error(`Local transcription processing error: ${msg}`);
+  } finally {
+    schedulePipelineIdleDisposal();
   }
 }

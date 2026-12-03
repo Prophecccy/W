@@ -127,10 +127,12 @@ fn tray_show_main(
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     require_window_label(&window, &["tray-menu"])?;
+    let _ = app.emit_to("tray-menu", "tray-menu-visibility", false);
     if let Some(win) = app.get_webview_window("tray-menu") {
         let _ = win.hide();
     }
     if let Some(main_window) = app.get_webview_window("main") {
+        let _ = app.emit_to("main", "window-visibility", true);
         let _ = main_window.unminimize();
         let _ = main_window.show();
         let _ = main_window.set_focus();
@@ -166,6 +168,7 @@ fn tray_toggle_widget(
             new_state = true;
         }
     }
+    let _ = app.emit_to("tray-menu", "tray-menu-visibility", false);
     if let Some(win) = app.get_webview_window("tray-menu") {
         let _ = win.hide();
     }
@@ -189,6 +192,7 @@ fn tray_toggle_sticky(
             new_state = true;
         }
     }
+    let _ = app.emit_to("tray-menu", "tray-menu-visibility", false);
     if let Some(win) = app.get_webview_window("tray-menu") {
         let _ = win.hide();
     }
@@ -201,6 +205,7 @@ fn tray_hide_menu(
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     require_window_label(&window, &["tray-menu"])?;
+    let _ = app.emit_to("tray-menu", "tray-menu-visibility", false);
     if let Some(win) = app.get_webview_window("tray-menu") {
         let _ = win.hide();
     }
@@ -213,6 +218,7 @@ fn tray_quit_app(
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     require_window_label(&window, &["tray-menu"])?;
+    let _ = app.emit_to("tray-menu", "tray-menu-visibility", false);
     if let Some(win) = app.get_webview_window("tray-menu") {
         let _ = win.hide();
     }
@@ -311,6 +317,7 @@ pub fn run() {
             println!("[W RUN] Single instance trigger. Args: {:?}, Cwd: {:?}", args, cwd);
             if let Some(main_window) = app.get_webview_window("main") {
                 println!("[W RUN] Showing main window due to single instance trigger.");
+                let _ = main_window.emit("window-visibility", true);
                 let _ = main_window.unminimize();
                 let _ = main_window.show();
                 let _ = main_window.set_focus();
@@ -411,6 +418,7 @@ pub fn run() {
                         } => {
                             let app = tray.app_handle();
                             if let Some(win) = app.get_webview_window("main") {
+                                let _ = win.emit("window-visibility", true);
                                 let _ = win.unminimize();
                                 let _ = win.show();
                                 let _ = win.set_focus();
@@ -425,6 +433,7 @@ pub fn run() {
                             let app = tray.app_handle();
                             if let Some(tray_win) = app.get_webview_window("tray-menu") {
                                 if tray_win.is_visible().unwrap_or(false) {
+                                    let _ = tray_win.emit("tray-menu-visibility", false);
                                     let _ = tray_win.hide();
                                     return;
                                 }
@@ -467,6 +476,7 @@ pub fn run() {
                                 }
 
                                 let _ = tray_win.set_position(Position::Physical(PhysicalPosition { x: target_x, y: target_y }));
+                                let _ = tray_win.emit("tray-menu-visibility", true);
                                 let _ = tray_win.show();
                                 let _ = tray_win.set_focus();
                             }
@@ -518,6 +528,7 @@ pub fn run() {
             // Auto-dismiss tray menu popup when it loses focus (click outside)
             if label == "tray-menu" {
                 if let tauri::WindowEvent::Focused(focused) = event {
+                    let _ = window.emit("tray-menu-visibility", *focused);
                     if !focused {
                         let _ = window.hide();
                     }
@@ -528,6 +539,9 @@ pub fn run() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if label == "main" || label == "widget" {
                     if !ALLOW_CLOSE.load(Ordering::SeqCst) {
+                        if label == "main" {
+                            let _ = window.emit("window-visibility", false);
+                        }
                         let _ = window.hide();
                         api.prevent_close();
                     }

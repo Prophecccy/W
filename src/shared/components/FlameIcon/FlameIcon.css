@@ -21,22 +21,28 @@
 }
 
 /* ─── TIER 2 (7-29) ─── */
-/* Base accent, subtle flicker */
+/* Base accent, subtle flicker on hover only */
 .flame-tier-2 .flame-svg-outer {
   color: var(--accent);
 }
-.flame-tier-2:not(.low-graphics) .flame-svg-outer {
+.flame-tier-2:not(.low-graphics):hover .flame-svg-outer,
+.habit-card:hover .flame-tier-2:not(.low-graphics) .flame-svg-outer,
+.widget-habit-card:hover .flame-tier-2:not(.low-graphics) .flame-svg-outer {
   animation: flame-flicker 3s infinite alternate ease-in-out;
 }
 
 /* ─── TIER 3 (30-59) ─── */
-/* Inner core enabled from React, slightly brighter base, stronger flicker */
+/* Inner core enabled from React, slightly brighter base, stronger flicker on hover */
 .flame-tier-3 .flame-svg-outer {
   color: var(--accent);
 }
 .flame-tier-3:not(.low-graphics) .flame-svg-outer {
-  animation: flame-flicker 2s infinite alternate ease-in-out;
   filter: drop-shadow(0 0 4px rgba(255, 255, 255, 0.2));
+}
+.flame-tier-3:not(.low-graphics):hover .flame-svg-outer,
+.habit-card:hover .flame-tier-3:not(.low-graphics) .flame-svg-outer,
+.widget-habit-card:hover .flame-tier-3:not(.low-graphics) .flame-svg-outer {
+  animation: flame-flicker 2s infinite alternate ease-in-out;
 }
 
 /* ─── TIER 4 (60-99) ─── */
@@ -45,8 +51,12 @@
   color: var(--accent);
 }
 .flame-tier-4:not(.low-graphics) .flame-svg-outer {
-  animation: flame-flicker 1.5s infinite alternate ease-in-out;
   filter: drop-shadow(0 0 6px var(--accent));
+}
+.flame-tier-4:not(.low-graphics):hover .flame-svg-outer,
+.habit-card:hover .flame-tier-4:not(.low-graphics) .flame-svg-outer,
+.widget-habit-card:hover .flame-tier-4:not(.low-graphics) .flame-svg-outer {
+  animation: flame-flicker 1.5s infinite alternate ease-in-out;
 }
 
 /* ─── TIER 5 (100-199) ─── */
@@ -55,8 +65,12 @@
   color: #FFD700;
 }
 .flame-tier-5:not(.low-graphics) .flame-svg-outer {
-  animation: flame-flicker-gold 1.5s infinite alternate ease-in-out;
   filter: drop-shadow(0 0 8px #FFD700) drop-shadow(0 0 12px var(--accent));
+}
+.flame-tier-5:not(.low-graphics):hover .flame-svg-outer,
+.habit-card:hover .flame-tier-5:not(.low-graphics) .flame-svg-outer,
+.widget-habit-card:hover .flame-tier-5:not(.low-graphics) .flame-svg-outer {
+  animation: flame-flicker-gold 1.5s infinite alternate ease-in-out;
 }
 
 /* ─── TIER 6 (200-364) ─── */
@@ -65,8 +79,12 @@
   color: #FFA500;
 }
 .flame-tier-6:not(.low-graphics) .flame-svg-outer {
-  animation: flame-flicker-intense 1s infinite alternate ease-in-out;
   filter: drop-shadow(0 0 12px #FF4500) drop-shadow(0 4px 18px var(--accent));
+}
+.flame-tier-6:not(.low-graphics):hover .flame-svg-outer,
+.habit-card:hover .flame-tier-6:not(.low-graphics) .flame-svg-outer,
+.widget-habit-card:hover .flame-tier-6:not(.low-graphics) .flame-svg-outer {
+  animation: flame-flicker-intense 1s infinite alternate ease-in-out;
 }
 
 .flame-tier-6:not(.low-graphics)::after {
@@ -79,6 +97,10 @@
   height: 12px;
   background: linear-gradient(to bottom, #FF4500, transparent);
   filter: blur(2px);
+}
+.flame-tier-6:not(.low-graphics):hover::after,
+.habit-card:hover .flame-tier-6:not(.low-graphics)::after,
+.widget-habit-card:hover .flame-tier-6:not(.low-graphics)::after {
   animation: ember-trail 2s infinite linear;
 }
 
@@ -88,8 +110,12 @@
   color: #FFFFFF;
 }
 .flame-tier-7:not(.low-graphics) .flame-svg-outer {
-  animation: flame-flicker-peak 1.2s infinite alternate ease-in-out;
   filter: drop-shadow(0 0 10px #00FFFF) drop-shadow(0 0 20px #FF00FF) drop-shadow(0 0 30px var(--accent));
+}
+.flame-tier-7:not(.low-graphics):hover .flame-svg-outer,
+.habit-card:hover .flame-tier-7:not(.low-graphics) .flame-svg-outer,
+.widget-habit-card:hover .flame-tier-7:not(.low-graphics) .flame-svg-outer {
+  animation: flame-flicker-peak 1.2s infinite alternate ease-in-out;
 }
 
 /* ─── Particles (Tier 4+) ─── */
@@ -109,10 +135,18 @@
   border-radius: 50%;
   opacity: 0;
 }
-.flame-tier-4 .particle, 
-.flame-tier-5 .particle,
-.flame-tier-6 .particle,
-.flame-tier-7 .particle {
+.flame-tier-4:not(.low-graphics):hover .particle,
+.flame-tier-5:not(.low-graphics):hover .particle,
+.flame-tier-6:not(.low-graphics):hover .particle,
+.flame-tier-7:not(.low-graphics):hover .particle,
+.habit-card:hover .flame-tier-4 .particle,
+.habit-card:hover .flame-tier-5 .particle,
+.habit-card:hover .flame-tier-6 .particle,
+.habit-card:hover .flame-tier-7 .particle,
+.widget-habit-card:hover .flame-tier-4 .particle,
+.widget-habit-card:hover .flame-tier-5 .particle,
+.widget-habit-card:hover .flame-tier-6 .particle,
+.widget-habit-card:hover .flame-tier-7 .particle {
   animation: particle-rise 2s infinite ease-in;
 }
 

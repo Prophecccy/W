@@ -23,14 +23,14 @@ export function BlockOverlay() {
 
   useEffect(() => {
     let active = true;
-    let unsubPromise: Promise<() => void> | null = null;
+    let unsubs: Array<() => void> = [];
 
     async function setup() {
       try {
         const { listen } = await import("@tauri-apps/api/event");
-        if (!active) return () => {};
+        if (!active) return;
 
-        const unsub = await listen<BlockInfo>("lockdown-block", (event) => {
+        const unsubBlock = await listen<BlockInfo>("lockdown-block", (event) => {
           if (!active) return;
           // Cooldown guard: suppress block events within 2500ms of closing a tab
           if (Date.now() - lastCloseTimeRef.current < 2500) {
@@ -45,18 +45,38 @@ export function BlockOverlay() {
           });
           setClosing(false);
         });
-        return unsub;
+
+        const clearBlock = () => {
+          if (!active) return;
+          setBlockInfo(null);
+          setClosing(false);
+        };
+
+        const unsubUnblock = await listen("lockdown-unblock", clearBlock);
+        const unsubExpired = await listen("lockdown-expired", clearBlock);
+
+        if (active) {
+          unsubs = [unsubBlock, unsubUnblock, unsubExpired];
+        } else {
+          unsubBlock();
+          unsubUnblock();
+          unsubExpired();
+        }
       } catch {
-        return () => {};
+        // Not running in Tauri event context
       }
     }
 
-    unsubPromise = setup();
+    setup();
     return () => {
       active = false;
-      if (unsubPromise) {
-        unsubPromise.then((unsub) => unsub()).catch(() => {});
-      }
+      unsubs.forEach((unsub) => {
+        try {
+          unsub();
+        } catch {
+          /* ignore listener cleanup error */
+        }
+      });
     };
   }, []);
 
@@ -98,17 +118,19 @@ export function BlockOverlay() {
     }
   }, [blockInfo, closing]);
 
+  if (!blockInfo) {
+    return null;
+  }
+
   return (
     <div className="block-overlay">
       <div className="block-overlay__content">
         <LockdownLogo isActive={true} size={80} className="block-overlay__icon" />
         <h1 className="block-overlay__title">[ ACCESS DENIED ]</h1>
         <p className="block-overlay__subtitle">FOCUS PROTOCOL ACTIVE</p>
-        {blockInfo && (
-          <div className="block-overlay__app-name">
-            {blockInfo.matched_rule.toUpperCase().replace(".EXE", "")}
-          </div>
-        )}
+        <div className="block-overlay__app-name">
+          {blockInfo.matched_rule.toUpperCase().replace(".EXE", "")}
+        </div>
 
         <button
           className="block-overlay__close-btn"
@@ -116,7 +138,7 @@ export function BlockOverlay() {
           disabled={closing}
         >
           <X size={16} />
-          {closing ? "CLOSING..." : blockInfo?.is_browser ? "CLOSE TAB" : "CLOSE APP"}
+          {closing ? "CLOSING..." : blockInfo.is_browser ? "CLOSE TAB" : "CLOSE APP"}
         </button>
       </div>
     </div>

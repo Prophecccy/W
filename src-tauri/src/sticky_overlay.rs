@@ -147,6 +147,11 @@ fn start_polling(app_handle: tauri::AppHandle) {
         };
 
         while RUNNING.load(Ordering::SeqCst) && POLLING_GENERATION.load(Ordering::SeqCst) == gen {
+            if !win.is_visible().unwrap_or(false) {
+                thread::sleep(Duration::from_millis(250));
+                continue;
+            }
+
             let mut pt = POINT::default();
             let got_pos = unsafe { GetCursorPos(&mut pt).is_ok() };
 

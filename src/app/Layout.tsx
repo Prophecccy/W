@@ -72,6 +72,54 @@ function LayoutInner() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isNavDrawerOpen]);
 
+  // Pause background animations while main window is hidden in tray or minimized
+  useEffect(() => {
+    let active = true;
+    let unlistenVis: (() => void) | undefined;
+
+    const applyHiddenState = (hidden: boolean) => {
+      if (hidden) {
+        document.body.classList.add("window-hidden");
+      } else {
+        document.body.classList.remove("window-hidden");
+      }
+    };
+
+    const syncFromDocument = () => {
+      applyHiddenState(document.hidden);
+    };
+
+    document.addEventListener("visibilitychange", syncFromDocument);
+
+    if ((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) {
+      Promise.all([
+        import("@tauri-apps/api/window"),
+        import("@tauri-apps/api/event"),
+      ])
+        .then(async ([{ getCurrentWindow }, { listen }]) => {
+          if (!active) return;
+          const visible = await getCurrentWindow().isVisible().catch(() => true);
+          if (active) applyHiddenState(!visible || document.hidden);
+          const unsub = await listen<boolean>("window-visibility", (event) => {
+            if (active) applyHiddenState(!event.payload);
+          });
+          if (active) {
+            unlistenVis = unsub;
+          } else {
+            unsub();
+          }
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      active = false;
+      document.removeEventListener("visibilitychange", syncFromDocument);
+      document.body.classList.remove("window-hidden");
+      if (unlistenVis) unlistenVis();
+    };
+  }, []);
+
   // Freeze / WelcomeBack state
   const [frozenSince, setFrozenSince] = useState<string | null>(null);
   const [gapResult, setGapResult] = useState<GapProcessorResult | null>(null);

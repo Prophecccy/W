@@ -211,4 +211,31 @@ describe("whisperLocal", () => {
 
     expect(await transcribeWithLocalWhisper(blob, undefined, "tiny")).toBe("recovered");
   });
+
+  it("disposes cached Whisper pipeline after idle timeout and reloads cleanly on next run", async () => {
+    vi.useFakeTimers();
+    const disposeMock = vi.fn(async () => undefined);
+    const asrRun = Object.assign(
+      vi.fn(async () => ({ text: "idle check" })),
+      { dispose: disposeMock }
+    );
+    pipelineMock.mockResolvedValue(asrRun);
+
+    const {
+      transcribeWithLocalWhisper,
+      LOCAL_WHISPER_IDLE_DISPOSE_MS,
+    } = await import("./whisperLocal");
+    const blob = { arrayBuffer: async () => new ArrayBuffer(8) } as unknown as Blob;
+
+    await transcribeWithLocalWhisper(blob, undefined, "base");
+    expect(pipelineMock).toHaveBeenCalledTimes(1);
+    expect(disposeMock).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(LOCAL_WHISPER_IDLE_DISPOSE_MS);
+    expect(disposeMock).toHaveBeenCalledTimes(1);
+
+    await transcribeWithLocalWhisper(blob, undefined, "base");
+    expect(pipelineMock).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
 });

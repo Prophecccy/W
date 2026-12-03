@@ -69,10 +69,12 @@
 }
 .level-tier-6 .level-badge__shimmer {
   position: absolute;
-  top: 0; left: -100%;
+  top: 0; left: 0;
   width: 50%; height: 100%;
   background: linear-gradient(90deg, transparent, rgba(255,255,255,0.4), transparent);
-  animation: shimmer 2s infinite;
+  transform: translate3d(-100%, 0, 0);
+  opacity: 0;
+  pointer-events: none;
 }
 
 /* Lv7: Float and intense glow */
@@ -83,10 +85,23 @@
 }
 .level-tier-7 .level-badge__shimmer {
   position: absolute;
-  top: 0; left: -100%;
+  top: 0; left: 0;
   width: 50%; height: 100%;
   background: linear-gradient(90deg, transparent, rgba(255,255,255,0.6), transparent);
-  animation: shimmer 1.5s infinite;
+  transform: translate3d(-100%, 0, 0);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.level-tier-6:hover .level-badge__shimmer,
+.habit-card:hover .level-tier-6 .level-badge__shimmer {
+  opacity: 1;
+  animation: shimmer 1.6s ease-out infinite;
+}
+.level-tier-7:hover .level-badge__shimmer,
+.habit-card:hover .level-tier-7 .level-badge__shimmer {
+  opacity: 1;
+  animation: shimmer 1.2s ease-out infinite;
 }
 
 /* Lv8: Gradient Background */
@@ -98,12 +113,11 @@
   font-weight: bold;
 }
 
-/* Lv9: Premium Glassmorphism */
+/* Lv9: Premium Translucent Finish */
 .level-tier-9 {
   color: #FFF;
-  background: linear-gradient(135deg, rgba(255,255,255,0.1), rgba(255,255,255,0));
+  background: linear-gradient(135deg, rgba(255,255,255,0.14), rgba(255,255,255,0.04));
   border: 1px solid rgba(255, 255, 255, 0.8);
-  backdrop-filter: blur(10px);
   box-shadow: 0 8px 32px 0 rgba(255, 255, 255, 0.2);
 }
 
@@ -111,8 +125,6 @@
 .level-tier-10 {
   color: #000;
   background: linear-gradient(45deg, #FFD700, #FFA500, var(--accent), #FFD700);
-  background-size: 300% 300%;
-  animation: gradient-shift 3s ease infinite;
   border: 1px solid #FFF;
   box-shadow: 0 0 20px var(--accent), inset 0 0 10px rgba(255,255,255,0.8);
   font-weight: bold;
@@ -133,11 +145,6 @@
 }
 
 @keyframes shimmer {
-  100% { left: 200%; }
-}
-
-@keyframes gradient-shift {
-  0% { background-position: 0% 50%; }
-  50% { background-position: 100% 50%; }
-  100% { background-position: 0% 50%; }
+  0% { transform: translate3d(-100%, 0, 0); }
+  100% { transform: translate3d(300%, 0, 0); }
 }

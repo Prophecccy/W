@@ -55,6 +55,10 @@ graph TD
       2. **Active Transition Polling**: After sending `Ctrl + W`, `close_blocked_tab` polls the foreground window title for up to 800ms until it transitions away from the blocked rule before lifting the suppression.
       3. **Frontend Cooldown Guard**: `BlockOverlay.tsx` sets `closing = true` on the first click (disabling button double-clicks), clears local block info, and drops any inbound block events within 2.5 seconds of tab closure.
     - **Browser Process Guard**: `kill_blocked_process` explicitly validates that browser processes are never terminated unless an explicit `.exe` rule (e.g. `chrome.exe`) is present in the active blocklist, eliminating catastrophic browser closure on website blocks.
+  - **Idle Resource & GPU/CPU Optimization Architecture**:
+    - **Visibility-Gated Overlays**: `BlockOverlay.tsx` returns `null` when no block is active, and `TrayMenuPage.tsx` returns `null` when `tray-menu-visibility` is `false` / unfocused, preventing hidden `backdrop-filter` and infinite CSS animations from spinning in background WebView2 processes.
+    - **Window-Hidden Animation Pause**: `src-tauri/src/lib.rs` emits `"window-visibility"` on `main` hide/show, toggling `body.window-hidden` in `Layout.tsx` (`animation-play-state: paused !important` in `src/index.css`). `sticky_overlay.rs` throttles hit-test polling to `250 ms` when hidden.
+    - **Compositor-Safe UI & Isolated Widget Clock**: Infinite `box-shadow` / `filter: drop-shadow` / `background-position` loops are avoided at rest (hover-only shimmers/flames using GPU-composited `transform`), `<WidgetClock />` isolates 1s clock ticks from the `WidgetApp` tree, `routes.tsx` code-splits all routes via `React.lazy`, and `whisperLocal.ts` disposes `cachedPipeline` after 5 minutes of inactivity.
 
 ### 2. [ Frontend_Specialist ]
 * **Role**: Governs the user interface, typography hierarchy, aesthetic consistency, responsive layouts, motion profiles, and interaction design.

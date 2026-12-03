@@ -336,3 +336,10 @@ button:active:not(.btn-action) {
   }
 }
 
+/* Pause CSS animations while a Tauri window is hidden/minimized to tray */
+body.window-hidden *,
+body.window-hidden *::before,
+body.window-hidden *::after {
+  animation-play-state: paused !important;
+}
+

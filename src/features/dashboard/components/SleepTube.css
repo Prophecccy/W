@@ -60,9 +60,8 @@
   );
   position: relative;
   transition: height 0.8s var(--ease-out-expo), width 0.8s var(--ease-out-expo), background-color 0.5s ease;
-  box-shadow: 0 0 14px var(--accent);
+  box-shadow: 0 0 12px var(--accent);
   border-radius: 2px;
-  animation: fuel-glow-pulse 4s ease-in-out infinite alternate;
   overflow: visible;
 }
 
@@ -80,7 +79,7 @@
   border-radius: inherit;
 }
 
-/* Living liquid meniscus wave */
+/* Crisp static meniscus surface (avoids continuous 60 FPS GPU box-shadow repaints) */
 .sleep-tube__meniscus {
   position: absolute;
   top: 0;
@@ -88,30 +87,9 @@
   right: -1px;
   height: 3px;
   background: rgba(255, 255, 255, 0.95);
-  box-shadow: 0 0 8px #ffffff, 0 0 16px var(--accent);
+  box-shadow: 0 0 8px #ffffff, 0 0 14px var(--accent);
   border-radius: 2px 2px 0 0;
   z-index: 2;
-  animation: meniscus-breathe 3s ease-in-out infinite alternate;
-}
-
-@keyframes meniscus-breathe {
-  0% {
-    opacity: 0.8;
-    box-shadow: 0 0 6px #ffffff, 0 0 12px var(--accent);
-  }
-  100% {
-    opacity: 1;
-    box-shadow: 0 0 10px #ffffff, 0 0 22px var(--accent);
-  }
-}
-
-@keyframes fuel-glow-pulse {
-  0% {
-    box-shadow: 0 0 8px var(--accent);
-  }
-  100% {
-    box-shadow: 0 0 16px var(--accent), 0 0 4px rgba(255, 255, 255, 0.5);
-  }
 }
 
 .sleep-tube__fill.is-sleeping {

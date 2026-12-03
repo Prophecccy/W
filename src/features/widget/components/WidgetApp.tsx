@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
+import { memo, useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import { useWidgetData } from '../hooks/useWidgetData';
 import { StatsDeck } from './StatsDeck/StatsDeck';
 import { WidgetHabitList } from './HabitList/WidgetHabitList';
@@ -36,6 +36,42 @@ async function safeInvoke(cmd: string, args?: any) {
   }
 }
 
+function formatWidgetTime(): string {
+  const now = new Date();
+  const hrs = String(now.getHours()).padStart(2, '0');
+  const mins = String(now.getMinutes()).padStart(2, '0');
+  const secs = String(now.getSeconds()).padStart(2, '0');
+  return `${hrs}:${mins}:${secs}`;
+}
+
+/** Isolates 1Hz clock ticks so the rest of WidgetApp never re-renders every second. */
+const WidgetClock = memo(function WidgetClock() {
+  const [timeString, setTimeString] = useState(formatWidgetTime);
+
+  useEffect(() => {
+    const syncTime = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      setTimeString(formatWidgetTime());
+    };
+    const handleVisibility = () => {
+      if (document.hidden) {
+        document.body.classList.add('window-hidden');
+      } else {
+        document.body.classList.remove('window-hidden');
+        setTimeString(formatWidgetTime());
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    const timer = setInterval(syncTime, 1000);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, []);
+
+  return <span className="widget-app__clock t-data">{timeString}</span>;
+});
+
 export function WidgetApp() {
   const {
     today,
@@ -62,26 +98,13 @@ export function WidgetApp() {
   const isLocked = strikeSystemEnabled && strikeCount >= 5;
   const isFrozen = userDoc?.freeze?.active === true;
 
-  // ─── Real-Time Clock ─────────────────────────────────────
-  const [timeString, setTimeString] = useState('');
+  // ─── Audio Unlock & Window State ─────────────────────────
   const [isPositionInitialized, setIsPositionInitialized] = useState(false);
   const userManualHeightRef = useRef<number | null>(null);
   const isAutoResizingRef = useRef(false);
 
-
-
   useEffect(() => {
-    const updateClock = () => {
-      const now = new Date();
-      const hrs = String(now.getHours()).padStart(2, '0');
-      const mins = String(now.getMinutes()).padStart(2, '0');
-      const secs = String(now.getSeconds()).padStart(2, '0');
-      setTimeString(`${hrs}:${mins}:${secs}`);
-    };
     initAudioOnUserGesture();
-    updateClock();
-    const timer = setInterval(updateClock, 1000);
-    return () => clearInterval(timer);
   }, []);
 
   // ─── Background Lockdown Scheduler ─────────────────────────
@@ -776,7 +799,7 @@ export function WidgetApp() {
           </div>
 
           <div className="widget-app__clock-container">
-            <span className="widget-app__clock t-data">{timeString}</span>
+            <WidgetClock />
           </div>
         </div>
       </div>
