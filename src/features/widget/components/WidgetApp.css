@@ -165,7 +165,6 @@
   font-weight: 700;
   letter-spacing: 6px;
   color: var(--accent);
-  text-shadow: 0 0 16px var(--accent), var(--text-shadow-glow);
   font-variant-numeric: tabular-nums;
   text-align: center;
   width: 100%;
