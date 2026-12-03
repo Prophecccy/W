@@ -172,4 +172,23 @@ describe("calculateStreak - specific_days", () => {
     // Streak is 1 because 2026-04-09 broke it
     expect(calculateStreak(habit, logs)).toBe(1);
   });
+
+  it("caps streak evaluation at endpoint endDate so completed fixed-term habits keep their earned streak", () => {
+    vi.setSystemTime(new Date("2026-12-12T12:00:00"));
+
+    const habit = makeHabit({
+      period: "daily",
+      daysOfWeek: [],
+      startDate: "2026-12-03",
+      duration: { type: "endpoint", endDate: "2026-12-09" },
+    });
+
+    const logs: HabitLog[] = [
+      makeLog("2026-12-07", true),
+      makeLog("2026-12-08", true),
+      makeLog("2026-12-09", true),
+    ];
+
+    expect(calculateStreak(habit, logs)).toBe(3);
+  });
 });

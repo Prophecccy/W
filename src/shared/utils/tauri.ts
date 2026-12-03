@@ -82,3 +82,29 @@ export async function confirmDialog(message: string): Promise<boolean> {
   return window.confirm(message);
 }
 
+/**
+ * Races an async IPC or disk operation against a timeout so stalled
+ * native calls cannot leave callers stuck in perpetual loading states.
+ */
+export function withTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  label = "operation"
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`[Timeout] ${label} exceeded ${ms}ms`));
+    }, ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+

@@ -1,10 +1,10 @@
 // ─── useLockdown Hook ────────────────────────────────────────────
-// Listens for `lockdown-block` / `lockdown-unblock` events from Rust.
-// Positions the block-overlay Tauri window over banned apps.
-// NO strikes, NO notifications — purely a visual/physical block.
+// Listens for `lockdown-block` / `lockdown-unblock` / `lockdown-expired` events from Rust
+// through a single ref-counted coordinator so Layout + LockdownPage never duplicate listeners or timers.
 
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useAuthContext } from "../../auth/context";
+import { db, doc, onSnapshot } from "../../../shared/config/firebase";
 import {
   getLockdownState,
   activateLockdown,
@@ -12,13 +12,20 @@ import {
   resumeLockdownIfActive,
   updateSchedules,
   syncActiveLockdownState,
+  getActiveSchedules,
 } from "../services/lockdownService";
 import { LockdownState, DEFAULT_LOCKDOWN_STATE, LockdownSchedule } from "../types";
 import { isTauri } from "../../../shared/utils/tauri";
 
+interface UseLockdownOptions {
+  /** Set false in Layout shell so 1Hz timer ticks don't re-render the entire app every second. */
+  trackTimer?: boolean;
+}
+
 interface UseLockdownReturn {
   state: LockdownState;
   isActive: boolean;
+  isScheduleActive: boolean;
   timeRemaining: number | null;
   activate: (blocklist: string[], duration: number | null) => Promise<void>;
   deactivate: () => Promise<void>;
@@ -28,8 +35,145 @@ interface UseLockdownReturn {
   saveSchedules: (schedules: LockdownSchedule[]) => Promise<void>;
 }
 
-export function useLockdown(): UseLockdownReturn {
+// ─── Shared Singleton Native Coordinator ──────────────────────────
+// Ensures only ONE set of Tauri event listeners and ONE 15s sync interval run for the active user.
+
+let coordinatorUid: string | null = null;
+let coordinatorRefs = 0;
+let coordinatorCleanup: (() => void) | null = null;
+let overlayOpQueue: Promise<void> = Promise.resolve();
+
+function startCoordinator(uid: string): () => void {
+  if (coordinatorUid === uid && coordinatorCleanup) {
+    coordinatorRefs += 1;
+    return () => releaseCoordinator(uid);
+  }
+
+  if (coordinatorCleanup) {
+    coordinatorCleanup();
+    coordinatorCleanup = null;
+  }
+
+  coordinatorUid = uid;
+  coordinatorRefs = 1;
+
+  let active = true;
+  const cleanups: Array<() => void> = [];
+
+  resumeLockdownIfActive(uid).catch(console.error);
+  const syncInterval = setInterval(() => {
+    syncActiveLockdownState(uid).catch(console.error);
+  }, 15_000);
+  cleanups.push(() => clearInterval(syncInterval));
+
+  if (isTauri()) {
+    (async () => {
+      try {
+        const [{ listen }, { WebviewWindow }, { PhysicalPosition, PhysicalSize }] = await Promise.all([
+          import("@tauri-apps/api/event"),
+          import("@tauri-apps/api/webviewWindow"),
+          import("@tauri-apps/api/dpi"),
+        ]);
+
+        if (!active) return;
+
+        const queueOverlayOp = (fn: () => Promise<void>) => {
+          overlayOpQueue = overlayOpQueue
+            .then(async () => {
+              if (!active) return;
+              await fn();
+            })
+            .catch((err) => {
+              console.error("[lockdown] Overlay op error:", err);
+            });
+        };
+
+        const unsubBlock = await listen<{
+          app_title: string;
+          matched_rule: string;
+          pid: number;
+          hwnd?: number;
+          is_browser?: boolean;
+          x: number;
+          y: number;
+          width: number;
+          height: number;
+        }>("lockdown-block", (event) => {
+          if (!active) return;
+          const { x, y, width, height } = event.payload;
+          queueOverlayOp(async () => {
+            const overlay = await WebviewWindow.getByLabel("block-overlay");
+            if (!overlay) {
+              console.error("[lockdown] block-overlay window missing");
+              return;
+            }
+            const safeW = Math.max(200, width);
+            const safeH = Math.max(100, height);
+            await overlay.setPosition(new PhysicalPosition(x, y));
+            await overlay.setSize(new PhysicalSize(safeW, safeH));
+            await overlay.show();
+            await overlay.setFocus();
+          });
+        });
+
+        const unsubUnblock = await listen("lockdown-unblock", () => {
+          if (!active) return;
+          queueOverlayOp(async () => {
+            const overlay = await WebviewWindow.getByLabel("block-overlay");
+            if (overlay) {
+              await overlay.hide();
+            }
+          });
+        });
+
+        const unsubExpired = await listen("lockdown-expired", () => {
+          if (!active) return;
+          console.log("[lockdown] Received expired event from Rust. Deactivating.");
+          deactivateLockdown(uid).catch(console.error);
+        });
+
+        if (active) {
+          cleanups.push(unsubBlock, unsubUnblock, unsubExpired);
+        } else {
+          unsubBlock();
+          unsubUnblock();
+          unsubExpired();
+        }
+      } catch (err) {
+        console.error("[lockdown] Failed to setup listeners:", err);
+      }
+    })();
+  }
+
+  coordinatorCleanup = () => {
+    active = false;
+    while (cleanups.length > 0) {
+      const fn = cleanups.pop();
+      try {
+        fn?.();
+      } catch {
+        /* ignore cleanup errors */
+      }
+    }
+    coordinatorUid = null;
+    coordinatorCleanup = null;
+  };
+
+  return () => releaseCoordinator(uid);
+}
+
+function releaseCoordinator(uid: string): void {
+  if (coordinatorUid !== uid) return;
+  coordinatorRefs = Math.max(0, coordinatorRefs - 1);
+  if (coordinatorRefs === 0 && coordinatorCleanup) {
+    coordinatorCleanup();
+  }
+}
+
+export function useLockdown(options?: UseLockdownOptions): UseLockdownReturn {
+  const trackTimer = options?.trackTimer ?? true;
   const { user } = useAuthContext();
+  const userId = user?.uid ?? null;
   const [state, setState] = useState<LockdownState>({ ...DEFAULT_LOCKDOWN_STATE });
   const [timeRemaining, setTimeRemaining] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
@@ -43,22 +187,53 @@ export function useLockdown(): UseLockdownReturn {
     };
   }, []);
 
-  // ── Load state on mount ────────────────────────────────────────
+  // ── Reactive DB listener on user.lockdown ──────────────────────
+  useEffect(() => {
+    if (!userId) {
+      setState({ ...DEFAULT_LOCKDOWN_STATE });
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
+    const userRef = doc(db, "users", userId);
+    const unsubscribe = onSnapshot(
+      userRef,
+      (snap) => {
+        if (!isMountedRef.current) return;
+        if (snap.exists()) {
+          const data = snap.data();
+          setState((data?.lockdown ?? { ...DEFAULT_LOCKDOWN_STATE }) as LockdownState);
+        } else {
+          setState({ ...DEFAULT_LOCKDOWN_STATE });
+        }
+        setLoading(false);
+      },
+      () => {
+        if (isMountedRef.current) {
+          setLoading(false);
+        }
+      }
+    );
+
+    return () => unsubscribe();
+  }, [userId]);
+
+  // ── Manual reload helper ───────────────────────────────────────
   const reload = useCallback(async () => {
-    if (!user) return;
+    if (!userId) return;
     try {
-      const lockdownState = await getLockdownState(user.uid);
+      const lockdownState = await getLockdownState(userId);
       if (isMountedRef.current) {
         setState(lockdownState);
         setLoading(false);
       }
     } catch {
-      // User doc may not exist yet
       if (isMountedRef.current) {
         setLoading(false);
       }
     }
-  }, [user]);
+  }, [userId]);
 
   // ── Actions ────────────────────────────────────────────────────
   const activateHandler = useCallback(
@@ -70,143 +245,18 @@ export function useLockdown(): UseLockdownReturn {
   );
 
   const deactivateLockdownHandler = useCallback(async () => {
-    await deactivateLockdown();
+    await deactivateLockdown(userId ?? undefined);
     setTimeRemaining(null);
-
-    // Hide the block overlay when lockdown is deactivated
-    try {
-      const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-      const overlay = await WebviewWindow.getByLabel("block-overlay");
-      if (overlay) {
-        await overlay.hide();
-      }
-    } catch {
-      // Not in Tauri
-    }
-
     await reload();
-  }, [reload]);
+  }, [userId, reload]);
 
+  // ── Attach shared native coordinator ───────────────────────────
   useEffect(() => {
-    if (user) {
-      reload();
-    }
-  }, [user, reload]);
+    if (!userId) return;
+    return startCoordinator(userId);
+  }, [userId]);
 
-  // ── Resume lockdown if it was active before app restart ────────
-  useEffect(() => {
-    if (user) {
-      resumeLockdownIfActive(user.uid).then((resumed) => {
-        if (resumed && isMountedRef.current) reload();
-      });
-
-      // Synchronize schedule states immediately and on a 15-second heartbeat
-      syncActiveLockdownState(user.uid);
-      const syncInterval = setInterval(() => {
-        syncActiveLockdownState(user.uid);
-      }, 15000);
-
-      return () => clearInterval(syncInterval);
-    }
-  }, [user, reload]);
-
-  // ── Listen for block/unblock events from Rust ─────────────────
-  useEffect(() => {
-    let active = true;
-    const cleanups: (() => void)[] = [];
-
-    async function setupListeners() {
-      try {
-        const { listen } = await import("@tauri-apps/api/event");
-        const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-
-        if (!active) return;
-        console.log("[lockdown] Setting up block/unblock/expired listeners...");
-
-        // Helper: get the statically defined block-overlay window
-        async function getOrCreateOverlay(): Promise<InstanceType<typeof WebviewWindow> | null> {
-          return await WebviewWindow.getByLabel("block-overlay");
-        }
-
-        // ── BLOCK: position overlay over the banned window ───────
-        const unsubBlock = await listen<{
-          app_title: string;
-          matched_rule: string;
-          pid: number;
-          hwnd?: number;
-          is_browser?: boolean;
-          x: number;
-          y: number;
-          width: number;
-          height: number;
-        }>("lockdown-block", async (event) => {
-          if (!active) return;
-          const { x, y, width, height } = event.payload;
-          
-          try {
-            console.log("[lockdown] Received block event:", event.payload);
-            const overlay = await getOrCreateOverlay();
-            if (!overlay) {
-              console.error("[lockdown] Failed to get/create overlay");
-              return;
-            }
-
-            const { PhysicalPosition, PhysicalSize } = await import("@tauri-apps/api/dpi");
-
-            // Use physical pixels directly from the OS
-            const safeW = Math.max(200, width);
-            const safeH = Math.max(100, height);
-
-            await overlay.setPosition(new PhysicalPosition(x, y));
-            await overlay.setSize(new PhysicalSize(safeW, safeH));
-            await overlay.show();
-            await overlay.setFocus();
-            console.log("[lockdown] Overlay positioned and shown.");
-          } catch (err: any) {
-            console.error("[lockdown] Failed to position block overlay:", err);
-          }
-        });
-        cleanups.push(unsubBlock);
-
-        // ── UNBLOCK: hide the overlay ───────────────────────────
-        const unsubUnblock = await listen("lockdown-unblock", async () => {
-          if (!active) return;
-          try {
-            const overlay = await WebviewWindow.getByLabel("block-overlay");
-            if (overlay) {
-              await overlay.hide();
-            }
-          } catch (err) {
-            console.error("[lockdown] Failed to hide block overlay:", err);
-          }
-        });
-        cleanups.push(unsubUnblock);
-
-        // ── EXPIRED: handle lockdown timer expiration in Rust ───
-        const unsubExpired = await listen("lockdown-expired", async () => {
-          if (!active) return;
-          console.log("[lockdown] Received expired event from Rust. Deactivating.");
-          await deactivateLockdownHandler();
-        });
-        cleanups.push(unsubExpired);
-
-        if (!active) {
-          cleanups.forEach((unsub) => unsub());
-        } else {
-          console.log("[lockdown] Block/unblock/expired listeners registered");
-        }
-      } catch (err) {
-        console.error("[lockdown] Failed to setup listeners:", err);
-      }
-    }
-
-    setupListeners();
-    return () => {
-      active = false;
-      cleanups.forEach((unsub) => unsub());
-    };
-  }, [deactivateLockdownHandler]);
-  // ── Countdown timer ────────────────────────────────────────────
+  // ── Countdown timer (only when trackTimer is enabled) ──────────
   const remainingSecondsRef = useRef<number | null | undefined>(undefined);
   const currentRemainingRef = useRef<number | null>(null);
   const lastTickRef = useRef<number>(Date.now());
@@ -216,23 +266,29 @@ export function useLockdown(): UseLockdownReturn {
     remainingSecondsRef.current = state.remainingSeconds;
   }, [state.remainingSeconds]);
 
-  // ── Countdown timer ────────────────────────────────────────────
   useEffect(() => {
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
     }
 
-    if (!state.active || !state.duration) {
+    if (!trackTimer || !state.active || !state.duration) {
       setTimeRemaining(null);
       return;
     }
 
-    // Initialize once on mount/lockdown-activation
-    const initialSecs = remainingSecondsRef.current ?? state.remainingSeconds ?? (state.duration * 60);
+    const computeInitial = (): number => {
+      if (state.startedAt && state.duration) {
+        const elapsedSecs = Math.floor((Date.now() - state.startedAt) / 1000);
+        return Math.max(0, state.duration * 60 - elapsedSecs);
+      }
+      return remainingSecondsRef.current ?? state.remainingSeconds ?? state.duration! * 60;
+    };
+
+    const initialSecs = computeInitial();
     setTimeRemaining(initialSecs);
     currentRemainingRef.current = initialSecs;
-    
+
     lastTickRef.current = Date.now();
     lastSaveRef.current = Date.now();
 
@@ -243,14 +299,11 @@ export function useLockdown(): UseLockdownReturn {
 
       if (currentRemainingRef.current === null) return;
 
-      // Clock tampering detection (jump backward or positive jump > 30s while tab is visible)
-      // We increase the threshold from 10s to 30s to allow for browser/system stutters without false penalties.
       const isNegativeJump = diff < -30000;
       const isPositiveJump = diff > 30000;
-      // Jumps greater than 32s are treated as system sleep/suspension
       const isSleepOrSuspension = diff > 32000;
-      
-      const isTampering = isNegativeJump || (isPositiveJump && !isSleepOrSuspension && !document.hidden);
+      const isTampering =
+        isNegativeJump || (isPositiveJump && !isSleepOrSuspension && !document.hidden);
 
       if (isTampering) {
         console.warn("[lockdown] System clock tampering detected!", diff);
@@ -258,33 +311,33 @@ export function useLockdown(): UseLockdownReturn {
         const newSecs = currentRemainingRef.current + penaltySecs;
         currentRemainingRef.current = newSecs;
         setTimeRemaining(newSecs);
-        
+
         window.dispatchEvent(
           new CustomEvent("w:toast", {
-            detail: "⚠️ CLOCK TAMPERING DETECTED: +15 MIN PENANCE APPLIED."
+            detail: "⚠️ CLOCK TAMPERING DETECTED: +15 MIN PENANCE APPLIED.",
           })
         );
-        
-        if (user) {
-          const { doc, updateDoc, db } = await import("../../../shared/config/firebase");
-          await updateDoc(doc(db, "users", user.uid), {
+
+        if (userId) {
+          const { updateDoc } = await import("../../../shared/config/firebase");
+          await updateDoc(doc(db, "users", userId), {
             "lockdown.remainingSeconds": newSecs,
             "lockdown.startedAt": now,
           }).catch(console.error);
         }
 
-        try {
-          const { invoke } = await import("@tauri-apps/api/core");
-          invoke("update_lockdown_remaining", { remainingSecs: newSecs }).catch(console.error);
-        } catch {}
-
+        if (isTauri()) {
+          try {
+            const { invoke } = await import("@tauri-apps/api/core");
+            invoke("update_lockdown_remaining", { remainingSecs: newSecs }).catch(console.error);
+          } catch {}
+        }
         return;
       }
 
-      // Calculate elapsed seconds based on diff
       let elapsedSecs = 1;
       if (isSleepOrSuspension || document.hidden) {
-        elapsedSecs = Math.round(diff / 1000);
+        elapsedSecs = Math.max(1, Math.round(diff / 1000));
       }
 
       const newSecs = Math.max(0, currentRemainingRef.current - elapsedSecs);
@@ -297,18 +350,18 @@ export function useLockdown(): UseLockdownReturn {
           timerRef.current = null;
         }
         if (isTauri()) {
-          console.log("[lockdown] Timer reached 0, but deferring deactivation to Rust.");
+          console.log("[lockdown] Timer reached 0, syncing expiration.");
+          syncActiveLockdownState(userId ?? undefined).catch(console.error);
         } else {
           deactivateLockdownHandler();
         }
         return;
       }
 
-      // Autosave check - runs every 10 seconds (including when hidden)
-      if (now - lastSaveRef.current >= 10000 && user) {
+      if (now - lastSaveRef.current >= 10000 && userId) {
         lastSaveRef.current = now;
-        const { doc, updateDoc, db } = await import("../../../shared/config/firebase");
-        updateDoc(doc(db, "users", user.uid), {
+        const { updateDoc } = await import("../../../shared/config/firebase");
+        updateDoc(doc(db, "users", userId), {
           "lockdown.remainingSeconds": newSecs,
         }).catch(console.error);
       }
@@ -322,16 +375,24 @@ export function useLockdown(): UseLockdownReturn {
         timerRef.current = null;
       }
     };
-  }, [state.active, state.duration, user, deactivateLockdownHandler]);
+  }, [trackTimer, state.active, state.duration, state.startedAt, userId, deactivateLockdownHandler]);
 
-  const saveSchedules = useCallback(async (nextSchedules: LockdownSchedule[]) => {
-    await updateSchedules(nextSchedules);
-    await reload();
-  }, [reload]);
+  const saveSchedules = useCallback(
+    async (nextSchedules: LockdownSchedule[]) => {
+      // Optimistically reflect schedule update immediately in UI while persisting/syncing
+      setState((prev) => ({ ...prev, schedules: nextSchedules }));
+      await updateSchedules(nextSchedules);
+      await reload();
+    },
+    [reload]
+  );
+
+  const isScheduleActive = getActiveSchedules(state.schedules ?? []).length > 0;
 
   return {
     state,
     isActive: state.active,
+    isScheduleActive,
     timeRemaining,
     activate: activateHandler,
     deactivate: deactivateLockdownHandler,

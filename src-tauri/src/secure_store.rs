@@ -122,7 +122,7 @@ pub fn dpapi_unprotect(cipher: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 #[tauri::command]
-pub fn secure_store_set(
+pub async fn secure_store_set(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     key: String,
@@ -132,62 +132,75 @@ pub fn secure_store_set(
     if value.len() > 262_144 {
         return Err("Vault value exceeds maximum allowed size".to_string());
     }
-    let path = vault_file_path(&app, &key)?;
-    let mut plaintext_bytes = value.into_bytes();
-    let encrypted = dpapi_protect(&plaintext_bytes);
-    plaintext_bytes.fill(0);
-    let encrypted = encrypted?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = vault_file_path(&app, &key)?;
+        let mut plaintext_bytes = value.into_bytes();
+        let encrypted = dpapi_protect(&plaintext_bytes);
+        plaintext_bytes.fill(0);
+        let encrypted = encrypted?;
 
-    // Atomic temp-file write + rename inside AppData/.vault to avoid partial vault corruption
-    let temp_path = path.with_extension("dpapi.tmp");
-    fs::write(&temp_path, encrypted).map_err(|e| format!("Failed to persist vault item: {e}"))?;
-    fs::rename(&temp_path, &path).map_err(|e| {
-        let _ = fs::remove_file(&temp_path);
-        format!("Failed to finalize vault item: {e}")
+        // Atomic temp-file write + rename inside AppData/.vault to avoid partial vault corruption
+        let temp_path = path.with_extension("dpapi.tmp");
+        fs::write(&temp_path, encrypted).map_err(|e| format!("Failed to persist vault item: {e}"))?;
+        fs::rename(&temp_path, &path).map_err(|e| {
+            let _ = fs::remove_file(&temp_path);
+            format!("Failed to finalize vault item: {e}")
+        })
     })
+    .await
+    .map_err(|e| format!("Vault write task failed: {e}"))?
 }
 
 #[tauri::command]
-pub fn secure_store_get(
+pub async fn secure_store_get(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     key: String,
 ) -> Result<Option<String>, String> {
     require_main_window(&window)?;
-    let path = vault_file_path(&app, &key)?;
-    if !path.exists() {
-        return Ok(None);
-    }
-    let bytes = fs::read(path).map_err(|e| format!("Failed to read vault item: {e}"))?;
-    let mut plain = dpapi_unprotect(&bytes).map_err(|err| {
-        crate::security_audit::record(
-            Some(&app),
-            "HIGH",
-            "VAULT_DPAPI_UNPROTECT_FAILED",
-            window.label(),
-            &format!("key={}", key),
-        );
-        err
-    })?;
-    let result = String::from_utf8(plain.clone())
-        .map(Some)
-        .map_err(|_| "Corrupted UTF-8 data in vault".to_string());
-    plain.fill(0);
-    result
+    let label = window.label().to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = vault_file_path(&app, &key)?;
+        if !path.exists() {
+            return Ok(None);
+        }
+        let bytes = fs::read(path).map_err(|e| format!("Failed to read vault item: {e}"))?;
+        let mut plain = dpapi_unprotect(&bytes).map_err(|err| {
+            crate::security_audit::record(
+                Some(&app),
+                "HIGH",
+                "VAULT_DPAPI_UNPROTECT_FAILED",
+                &label,
+                &format!("key={}", key),
+            );
+            err
+        })?;
+        let result = String::from_utf8(plain.clone())
+            .map(Some)
+            .map_err(|_| "Corrupted UTF-8 data in vault".to_string());
+        plain.fill(0);
+        result
+    })
+    .await
+    .map_err(|e| format!("Vault read task failed: {e}"))?
 }
 
 #[tauri::command]
-pub fn secure_store_delete(
+pub async fn secure_store_delete(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     key: String,
 ) -> Result<(), String> {
     require_main_window(&window)?;
-    let path = vault_file_path(&app, &key)?;
-    if path.exists() {
-        fs::remove_file(path).map_err(|e| format!("Failed to remove vault item: {e}"))?;
-    }
-    Ok(())
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = vault_file_path(&app, &key)?;
+        if path.exists() {
+            fs::remove_file(path).map_err(|e| format!("Failed to remove vault item: {e}"))?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Vault delete task failed: {e}"))?
 }
 
 fn validate_loopback_redirect_uri(uri: &str) -> Result<(), String> {

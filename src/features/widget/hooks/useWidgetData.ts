@@ -5,7 +5,7 @@ import { Habit, HabitLog } from '../../habits/types';
 import { User } from '../../../shared/types';
 import { getToday, getWeekStart, getPeriodStart, isMultiDayMetric, getTotalInRange } from '../../../shared/utils/dateUtils';
 import { completeHabit as completeHabitLog, uncompleteHabit as uncompleteHabitLog } from '../../habits/services/logService';
-import { isHabitScheduledToday, isHabitResting } from '../../habits/utils/scheduleEngine';
+import { isHabitScheduledToday, isHabitResting, isHabitWithinActiveWindow } from '../../habits/utils/scheduleEngine';
 import { isTauri } from '../../../shared/utils/tauri';
 import { calculateGlobalStreak } from '../../habits/utils/streakEngine';
 
@@ -185,7 +185,7 @@ export function useWidgetData(): WidgetData {
     const unsub = onSnapshot(q, (snap) => {
       const data = snap.docs.map((d: any) => ({ id: d.id, ...d.data() } as Habit));
       data.sort((a: any, b: any) => a.order - b.order);
-      const activeData = data.filter((h: any) => (!h.startDate || h.startDate <= today));
+      const activeData = data.filter((h: any) => isHabitWithinActiveWindow(h, today));
       setHabits(activeData);
       setHabitsLoading(false);
     }, (err) => {

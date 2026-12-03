@@ -1094,6 +1094,7 @@ export async function pullAndMergeFromGoogleDrive(force = false): Promise<boolea
       return false;
     }
 
+    const freshLocalUserDoc = await idbGet(`w_doc_users/${uid}`);
     const localGroups = await idbGet(`w_col_users/${uid}/groups`) || {};
     const localHabits = await idbGet(`w_col_users/${uid}/habits`) || {};
     const localLogs = await idbGet(`w_col_users/${uid}/logs`) || {};
@@ -1101,13 +1102,13 @@ export async function pullAndMergeFromGoogleDrive(force = false): Promise<boolea
     const localStickyNotes = await idbGet(`w_col_users/${uid}/sticky-notes`) || {};
     const localUndoHistory = await idbGet(`w_col_users/${uid}/undoHistory`) || {};
 
-    const mergedUser = mergeObject(localUserDoc, remoteState.user);
+    const mergedUser = mergeObject(freshLocalUserDoc, remoteState.user);
     if (mergedUser && typeof mergedUser === "object") {
       // Preserve local-only groqApiKey if present; never accept remote groqApiKey injection
       if (mergedUser.settings && typeof mergedUser.settings === "object") {
         delete mergedUser.settings.groqApiKey;
-        if (localUserDoc?.settings?.groqApiKey) {
-          mergedUser.settings.groqApiKey = localUserDoc.settings.groqApiKey;
+        if (freshLocalUserDoc?.settings?.groqApiKey) {
+          mergedUser.settings.groqApiKey = freshLocalUserDoc.settings.groqApiKey;
         }
       }
       const boundedStrikes = sanitizeStrikesShape(mergedUser.strikes);

@@ -3,6 +3,7 @@ const EXPLICIT_VERSION_MAP: Record<string, string> = {
   "2.0": "Beta.v.1.0",
   "2.0.1": "Beta.v.1.1",
   "2.0.2": "Beta.v.1.1.1",
+  "2.0.4": "Beta.v.1.1.3",
 };
 
 /**

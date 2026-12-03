@@ -1,5 +1,14 @@
 import { describe, it, expect } from "vitest";
-import { isHabitScheduledToday, getScheduledDaysInRange, getNextSpecificDueDate } from "./scheduleEngine";
+import {
+  isHabitScheduledToday,
+  getScheduledDaysInRange,
+  getNextSpecificDueDate,
+  calculateEndDateFromDays,
+  calculateDurationDays,
+  getRemainingDays,
+  isHabitEnded,
+  isHabitWithinActiveWindow,
+} from "./scheduleEngine";
 import { Habit } from "../types";
 
 // ─── Helper to build a minimal habit mock ─────────────────────
@@ -250,6 +259,34 @@ describe("getNextSpecificDueDate", () => {
       daysOfWeek: [],
     });
     expect(getNextSpecificDueDate(habit, "2026-04-06")).toBeNull();
+  });
+});
+
+describe("endpoint duration and active window helpers", () => {
+  it("computes inclusive endDate from day count (Dec 3 + 7 days = Dec 9)", () => {
+    expect(calculateEndDateFromDays("2026-12-03", 7)).toBe("2026-12-09");
+    expect(calculateEndDateFromDays("2026-12-03", 1)).toBe("2026-12-03");
+    expect(calculateDurationDays("2026-12-03", "2026-12-09")).toBe(7);
+  });
+
+  it("tracks active window, remaining days, and expiry cleanly", () => {
+    const habit = makeHabit({
+      startDate: "2026-12-03",
+      duration: { type: "endpoint", endDate: "2026-12-09" },
+    });
+
+    expect(isHabitWithinActiveWindow(habit, "2026-12-02")).toBe(false);
+    expect(isHabitWithinActiveWindow(habit, "2026-12-03")).toBe(true);
+    expect(isHabitWithinActiveWindow(habit, "2026-12-09")).toBe(true);
+    expect(isHabitWithinActiveWindow(habit, "2026-12-10")).toBe(false);
+
+    expect(isHabitEnded(habit, "2026-12-09")).toBe(false);
+    expect(isHabitEnded(habit, "2026-12-10")).toBe(true);
+
+    expect(getRemainingDays(habit, "2026-12-01")).toBe(7);
+    expect(getRemainingDays(habit, "2026-12-03")).toBe(7);
+    expect(getRemainingDays(habit, "2026-12-09")).toBe(1);
+    expect(getRemainingDays(habit, "2026-12-10")).toBe(0);
   });
 });
 

@@ -1,4 +1,4 @@
-import { memo, useEffect, useState, useRef, useCallback, useMemo } from 'react';
+import { memo, useEffect, useState, useRef, useCallback, useMemo, type PointerEvent } from 'react';
 import { useWidgetData } from '../hooks/useWidgetData';
 import { StatsDeck } from './StatsDeck/StatsDeck';
 import { WidgetHabitList } from './HabitList/WidgetHabitList';
@@ -20,6 +20,13 @@ import { initAudioOnUserGesture, playMechanicalClick } from '../../../shared/ser
 import './WidgetApp.css';
 
 // Pre-import for instant drag response (no async delay on first drag)
+let _cachedInvoke: (<T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>) | null = null;
+import('@tauri-apps/api/core')
+  .then((m) => {
+    _cachedInvoke = m.invoke;
+  })
+  .catch(() => {});
+
 let _cachedGetCurrentWindow: (() => any) | null = null;
 import("@tauri-apps/api/window")
   .then(m => { _cachedGetCurrentWindow = m.getCurrentWindow; })
@@ -28,7 +35,11 @@ import("@tauri-apps/api/window")
 async function safeInvoke(cmd: string, args?: any) {
   if (isTauri()) {
     try {
+      if (_cachedInvoke) {
+        return await _cachedInvoke(cmd, args);
+      }
       const { invoke } = await import('@tauri-apps/api/core');
+      _cachedInvoke = invoke;
       return await invoke(cmd, args);
     } catch (e) {
       console.error(`safeInvoke failed for ${cmd}:`, e);
@@ -136,40 +147,211 @@ export function WidgetApp() {
 
 
   // ─── Manual Drag State ───────────────────────────────────
-  // ALL drag handlers are synchronous — no awaits allowed in the drag path.
-  // The actual window move is handled natively by Rust (move_widget_by).
-  // Z-Order defense is DEFERRED to pointerUp (tap-only) so it doesn't
-  // steal focus or push the window behind others mid-drag.
+  // ALL drag state lives in refs — zero React state updates during drag.
+  // The actual window move is handled natively by Rust (move_widget_by)
+  // because startDragging() relies on WM_NCLBUTTONDOWN which fails on
+  // focusable:false / WS_EX_NOACTIVATE HWND_BOTTOM desktop windows.
   const lastMonitorNameRef = useRef<string | null>(null);
   const currentSizeRef = useRef({ width: 460, height: 620 });
   const isUserDraggingRef = useRef(false);
   const isProgrammaticMovingRef = useRef(false);
+  const dragSessionRef = useRef<{
+    pointerId: number;
+    targetEl: HTMLElement | null;
+    lastScreenX: number;
+    lastScreenY: number;
+    accPhysX: number;
+    accPhysY: number;
+    pendingDx: number;
+    pendingDy: number;
+    rafId: number | null;
+    didMove: boolean;
+  } | null>(null);
 
-  const handlePointerDown = useCallback((e: React.PointerEvent) => {
+  const persistCurrentWidgetPosition = useCallback(async () => {
+    if (!isTauri()) return;
+    try {
+      const winMod = await import("@tauri-apps/api/window");
+      if (!_cachedGetCurrentWindow) {
+        _cachedGetCurrentWindow = winMod.getCurrentWindow;
+      }
+      const win = _cachedGetCurrentWindow();
+      const pos = await win.outerPosition();
+      setFallbackPositionActive(false);
+
+      let monName: string | undefined = undefined;
+      let relX = pos.x;
+      let relY = pos.y;
+      let monLen = 1;
+
+      try {
+        const monitors = await winMod.availableMonitors();
+        monLen = monitors.length;
+        const mon = await winMod.monitorFromPoint(pos.x, pos.y);
+        if (mon) {
+          monName = mon.name || undefined;
+          lastMonitorNameRef.current = mon.name || null;
+          relX = pos.x - mon.position.x;
+          relY = pos.y - mon.position.y;
+        }
+      } catch {}
+
+      await saveWidgetPosition(
+        {
+          x: pos.x,
+          y: pos.y,
+          width: currentSizeRef.current.width,
+          height: currentSizeRef.current.height,
+          monitorName: monName,
+          relativeX: relX,
+          relativeY: relY,
+          totalMonitorsWhenSaved: monLen,
+        },
+        true
+      );
+    } catch (err) {
+      console.warn("[WidgetApp] Failed to persist widget position after drag:", err);
+    }
+  }, []);
+
+  const finishWidgetDrag = useCallback((pointerId?: number) => {
+    const session = dragSessionRef.current;
+    if (!session) return;
+    if (pointerId !== undefined && session.pointerId !== pointerId) return;
+
+    if (session.rafId !== null) {
+      window.cancelAnimationFrame(session.rafId);
+      session.rafId = null;
+    }
+
+    const residualDx = Math.max(-4000, Math.min(4000, session.pendingDx));
+    const residualDy = Math.max(-4000, Math.min(4000, session.pendingDy));
+    session.pendingDx = 0;
+    session.pendingDy = 0;
+    const didMove = session.didMove;
+
+    try {
+      if (session.targetEl && session.targetEl.hasPointerCapture(session.pointerId)) {
+        session.targetEl.releasePointerCapture(session.pointerId);
+      }
+    } catch {}
+
+    dragSessionRef.current = null;
+
+    if (!isTauri()) {
+      isUserDraggingRef.current = false;
+      return;
+    }
+
+    const flushPromise =
+      residualDx !== 0 || residualDy !== 0
+        ? safeInvoke("move_widget_by", { dx: residualDx, dy: residualDy })
+        : Promise.resolve();
+
+    void flushPromise
+      .then(async () => {
+        if (didMove) {
+          await persistCurrentWidgetPosition();
+        }
+        await safeInvoke("pin_widget_bottom");
+      })
+      .finally(() => {
+        if (!dragSessionRef.current) {
+          isUserDraggingRef.current = false;
+        }
+      });
+  }, [persistCurrentWidgetPosition]);
+
+  useEffect(() => {
+    return () => {
+      const session = dragSessionRef.current;
+      if (session?.rafId !== null && session?.rafId !== undefined) {
+        window.cancelAnimationFrame(session.rafId);
+      }
+      dragSessionRef.current = null;
+      isUserDraggingRef.current = false;
+    };
+  }, []);
+
+  const handlePointerDown = useCallback((e: PointerEvent<HTMLDivElement>) => {
     // Skip interactive children — but NOT the scroll container or lockout shield itself
-    if (e.target instanceof Element && (
-      e.target.closest('.widget-habit-card') ||
-      e.target.closest('button') ||
-      e.target.closest('a')
-    )) return;
+    if (
+      e.target instanceof Element &&
+      e.target.closest(".widget-habit-card, button, a, input, textarea, [data-no-drag]")
+    ) {
+      return;
+    }
 
     // Only primary button (left click)
     if (e.button !== 0) return;
+    e.preventDefault();
 
     isUserDraggingRef.current = true;
+    dragSessionRef.current = {
+      pointerId: e.pointerId,
+      targetEl: e.currentTarget,
+      lastScreenX: e.screenX,
+      lastScreenY: e.screenY,
+      accPhysX: 0,
+      accPhysY: 0,
+      pendingDx: 0,
+      pendingDy: 0,
+      rafId: null,
+      didMove: false,
+    };
 
-    if (isTauri()) {
-      // Use pre-cached module for instant drag response
-      if (_cachedGetCurrentWindow) {
-        _cachedGetCurrentWindow().startDragging();
-      } else {
-        import("@tauri-apps/api/window").then(({ getCurrentWindow }) => {
-          _cachedGetCurrentWindow = getCurrentWindow;
-          getCurrentWindow().startDragging();
-        }).catch(() => {});
-      }
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {}
+  }, []);
+
+  const handlePointerMove = useCallback((e: PointerEvent<HTMLDivElement>) => {
+    const session = dragSessionRef.current;
+    if (!session || session.pointerId !== e.pointerId) return;
+
+    const deltaCssX = e.screenX - session.lastScreenX;
+    const deltaCssY = e.screenY - session.lastScreenY;
+    session.lastScreenX = e.screenX;
+    session.lastScreenY = e.screenY;
+
+    if (deltaCssX === 0 && deltaCssY === 0) return;
+    if (Math.abs(deltaCssX) > 1500 || Math.abs(deltaCssY) > 1500) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    session.accPhysX += deltaCssX * dpr;
+    session.accPhysY += deltaCssY * dpr;
+
+    const stepX = Math.trunc(session.accPhysX);
+    const stepY = Math.trunc(session.accPhysY);
+    if (stepX === 0 && stepY === 0) return;
+
+    session.accPhysX -= stepX;
+    session.accPhysY -= stepY;
+    session.pendingDx += stepX;
+    session.pendingDy += stepY;
+    session.didMove = true;
+
+    if (session.rafId === null) {
+      session.rafId = window.requestAnimationFrame(() => {
+        const current = dragSessionRef.current;
+        if (!current) return;
+        current.rafId = null;
+
+        const dx = Math.max(-4000, Math.min(4000, current.pendingDx));
+        const dy = Math.max(-4000, Math.min(4000, current.pendingDy));
+        current.pendingDx = 0;
+        current.pendingDy = 0;
+
+        if ((dx !== 0 || dy !== 0) && isTauri()) {
+          void safeInvoke("move_widget_by", { dx, dy });
+        }
+      });
     }
   }, []);
+
+  const handlePointerUp = useCallback((e: PointerEvent<HTMLDivElement>) => {
+    finishWidgetDrag(e.pointerId);
+  }, [finishWidgetDrag]);
 
 
 
@@ -520,11 +702,12 @@ export function WidgetApp() {
 
         const unlistenM = await win.onMoved(async (pos: any) => {
           if (cleanup) return;
-          // Ignore movement events while programmatic positioning or startup alignment is running
-          if (isProgrammaticMovingRef.current) return;
+          // Ignore movement events during programmatic moves or active delta dragging
+          // (finishWidgetDrag persists authoritative position immediately on release).
+          if (isProgrammaticMovingRef.current || isUserDraggingRef.current || dragSessionRef.current) return;
 
           // Reject Windows default startup cascade coordinate (64, 64) if user didn't initiate a drag
-          if (pos.payload.x === 64 && pos.payload.y === 64 && !isUserDraggingRef.current) {
+          if (pos.payload.x === 64 && pos.payload.y === 64) {
             return;
           }
 
@@ -535,9 +718,8 @@ export function WidgetApp() {
 
           throttleTimer = setTimeout(async () => {
             throttleTimer = null;
-            isUserDraggingRef.current = false;
             if (cleanup) return;
-            if (isProgrammaticMovingRef.current) return;
+            if (isProgrammaticMovingRef.current || isUserDraggingRef.current || dragSessionRef.current) return;
 
             // User actively moved the widget: if they moved it while in fallback mode,
             // this establishes a new intentional placement.
@@ -709,6 +891,10 @@ export function WidgetApp() {
     <div
       className={`widget-app ${isFrozen ? 'widget-app--frozen' : ''}`}
       onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerUp}
+      onLostPointerCapture={handlePointerUp}
       style={wallpaperUrl ? {
         backgroundImage: `url(${wallpaperUrl})`,
         backgroundSize: 'cover',

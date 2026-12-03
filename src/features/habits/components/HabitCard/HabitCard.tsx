@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { Habit } from "../../types";
 import { LucideIcon } from "../../../../shared/components/IconPicker/LucideIcon";
 import { addDays, getToday } from "../../../../shared/utils/dateUtils";
+import { getHabitEndDate, getRemainingDays } from "../../utils/scheduleEngine";
 import { useToast } from "../../../../shared/components/Toast/Toast";
 import { playMechanicalClick, playSubtleThud, playHoldHum, stopHoldHum } from "../../../../shared/services/tactileAudioService";
 import { FlameIcon } from "../../../../shared/components/FlameIcon/FlameIcon";
@@ -285,6 +286,23 @@ export function HabitCard({
                 [ {habit.type.toUpperCase()} ]
               </span>
             )}
+            {(() => {
+              const habitEndDate = getHabitEndDate(habit);
+              if (!habitEndDate) return null;
+              const remaining = getRemainingDays(habit, getToday(undefined, userResetTime));
+              if (remaining === null) return null;
+              const label =
+                remaining <= 0
+                  ? `ENDED ${habitEndDate}`
+                  : remaining === 1
+                    ? "FINAL DAY"
+                    : `${remaining}D LEFT`;
+              return (
+                <span className="badge badge--endpoint t-meta" title={`Ends ${habitEndDate}`}>
+                  [ {label} ]
+                </span>
+              );
+            })()}
           </div>
 
           {upcomingStatus ? (

@@ -13,9 +13,9 @@
 // - update_lockdown_blocklist()         → hot-swap blocklist without restart
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::{Emitter, Manager};
@@ -25,11 +25,13 @@ use tauri::{Emitter, Manager};
 static LOCKDOWN_RUNNING: AtomicBool = AtomicBool::new(false);
 static POLLING_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static BLOCKLIST: Mutex<Vec<String>> = Mutex::new(Vec::new());
-static END_TIME: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+static END_TIME: Mutex<Option<Instant>> = Mutex::new(None);
 static BLOCKED_PIDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 static BLOCKED_HWNDS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
-static TAB_CLOSE_SUPPRESSION_UNTIL: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+static TAB_CLOSE_SUPPRESSION_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
 static POLLING_THREAD: Mutex<Option<thread::JoinHandle<()>>> = Mutex::new(None);
+static POLL_WAKE_LOCK: Mutex<()> = Mutex::new(());
+static POLL_WAKE_CV: Condvar = Condvar::new();
 
 // ─── Event payloads ──────────────────────────────────────────────
 
@@ -305,7 +307,39 @@ pub fn is_browser_process(exe_name: &str) -> bool {
     )
 }
 
-// ─── Lazy Overlay Window Management ──────────────────────────────
+// ─── Blocklist Sanitization & Overlay Window Management ──────────
+
+fn sanitize_blocklist(blocklist: Vec<String>) -> Vec<String> {
+    const MAX_RULES: usize = 500;
+    const MAX_RULE_LEN: usize = 128;
+
+    blocklist
+        .into_iter()
+        .take(MAX_RULES)
+        .filter_map(|s| {
+            let trimmed = s.trim().to_lowercase();
+            if trimmed.is_empty() || trimmed.len() > MAX_RULE_LEN {
+                return None;
+            }
+            // Strip any control characters
+            let clean: String = trimmed.chars().filter(|c| !c.is_control()).collect();
+            if clean.is_empty() {
+                return None;
+            }
+            // Self-lockout safeguard: never block own executables or window titles
+            if clean == "w"
+                || clean == "w.exe"
+                || clean == "w-app"
+                || clean == "w-app.exe"
+                || clean == "w_hidden_owner"
+                || clean.contains("antigravity")
+            {
+                return None;
+            }
+            Some(clean)
+        })
+        .collect()
+}
 
 fn ensure_block_overlay_window(app: &tauri::AppHandle) -> Result<(), String> {
     if app.get_webview_window("block-overlay").is_some() {
@@ -325,22 +359,58 @@ fn ensure_block_overlay_window(app: &tauri::AppHandle) -> Result<(), String> {
     .skip_taskbar(true)
     .resizable(false)
     .always_on_top(true)
-    .focused(true)
+    .focused(false)
     .closable(false)
     .build()
     .map(|_| ())
     .map_err(|e| format!("Failed to create block-overlay window: {e}"))
 }
 
-fn destroy_block_overlay_window(app: &tauri::AppHandle) {
+fn hide_block_overlay_window(app: &tauri::AppHandle) {
     if let Some(overlay) = app.get_webview_window("block-overlay") {
         let _ = overlay.hide();
-        let _ = overlay.destroy();
-        crate::trim_app_working_sets_delayed(250);
+    }
+}
+
+fn is_block_overlay_hwnd(app: &tauri::AppHandle, hwnd: isize) -> bool {
+    #[cfg(target_os = "windows")]
+    if hwnd != 0 {
+        if let Some(overlay) = app.get_webview_window("block-overlay") {
+            if let Ok(overlay_hwnd) = overlay.hwnd() {
+                return overlay_hwnd.0 as isize == hwnd;
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (app, hwnd);
+    false
+}
+
+fn wait_for_next_poll(my_generation: u64, duration: Duration) {
+    if let Ok(guard) = POLL_WAKE_LOCK.lock() {
+        if !LOCKDOWN_RUNNING.load(Ordering::SeqCst)
+            || POLLING_GENERATION.load(Ordering::SeqCst) != my_generation
+        {
+            return;
+        }
+        let _ = POLL_WAKE_CV.wait_timeout(guard, duration);
+    } else {
+        thread::sleep(Duration::from_millis(50));
     }
 }
 
 // ─── Polling thread ──────────────────────────────────────────────
+
+#[derive(PartialEq, Eq)]
+struct EmittedBlockSnapshot {
+    hwnd: isize,
+    pid: u32,
+    rule: String,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
 
 fn start_polling(app_handle: tauri::AppHandle) -> Result<(), String> {
     LOCKDOWN_RUNNING.store(true, Ordering::SeqCst);
@@ -359,16 +429,19 @@ fn start_polling(app_handle: tauri::AppHandle) -> Result<(), String> {
         .name("lockdown-polling".to_string())
         .spawn(move || {
             let mut currently_blocking: Option<String> = None;
+            let mut last_emitted: Option<(EmittedBlockSnapshot, Instant)> = None;
             let mut tick_count: u64 = 0;
 
-            while LOCKDOWN_RUNNING.load(Ordering::SeqCst) && POLLING_GENERATION.load(Ordering::SeqCst) == my_generation {
+            while LOCKDOWN_RUNNING.load(Ordering::SeqCst)
+                && POLLING_GENERATION.load(Ordering::SeqCst) == my_generation
+            {
                 tick_count += 1;
 
                 // Check if timer expired
                 let expired = {
                     if let Ok(guard) = END_TIME.lock() {
                         if let Some(end) = *guard {
-                            std::time::Instant::now() >= end
+                            Instant::now() >= end
                         } else {
                             false
                         }
@@ -380,7 +453,8 @@ fn start_polling(app_handle: tauri::AppHandle) -> Result<(), String> {
                 if expired {
                     eprintln!("[lockdown] Timer expired in Rust thread. Hiding overlay and stopping monitor.");
                     let _ = app_handle.emit("lockdown-expired", ());
-                    destroy_block_overlay_window(&app_handle);
+                    let _ = app_handle.emit("lockdown-unblock", UnblockPayload {});
+                    hide_block_overlay_window(&app_handle);
                     LOCKDOWN_RUNNING.store(false, Ordering::SeqCst);
                     break;
                 }
@@ -389,7 +463,7 @@ fn start_polling(app_handle: tauri::AppHandle) -> Result<(), String> {
                 let in_tab_suppression = {
                     if let Ok(guard) = TAB_CLOSE_SUPPRESSION_UNTIL.lock() {
                         if let Some(until) = *guard {
-                            std::time::Instant::now() < until
+                            Instant::now() < until
                         } else {
                             false
                         }
@@ -402,9 +476,11 @@ fn start_polling(app_handle: tauri::AppHandle) -> Result<(), String> {
                     if currently_blocking.is_some() {
                         eprintln!("[lockdown] Tab close suppression active — lifting block overlay");
                         currently_blocking = None;
+                        last_emitted = None;
+                        hide_block_overlay_window(&app_handle);
                         let _ = app_handle.emit("lockdown-unblock", UnblockPayload {});
                     }
-                    thread::sleep(Duration::from_millis(150));
+                    wait_for_next_poll(my_generation, Duration::from_millis(150));
                     continue;
                 }
 
@@ -419,7 +495,14 @@ fn start_polling(app_handle: tauri::AppHandle) -> Result<(), String> {
 
                     // ── SELF-LOCKOUT SAFEGUARD ── NEVER block our own windows
                     if is_own_window(&info) {
-                        thread::sleep(Duration::from_millis(500));
+                        if !is_block_overlay_hwnd(&app_handle, info.hwnd) && currently_blocking.is_some() {
+                            eprintln!("[lockdown] UNBLOCK: W window focused — hiding overlay");
+                            currently_blocking = None;
+                            last_emitted = None;
+                            hide_block_overlay_window(&app_handle);
+                            let _ = app_handle.emit("lockdown-unblock", UnblockPayload {});
+                        }
+                        wait_for_next_poll(my_generation, Duration::from_millis(500));
                         continue;
                     }
 
@@ -461,55 +544,84 @@ fn start_polling(app_handle: tauri::AppHandle) -> Result<(), String> {
 
                         currently_blocking = Some(rule.clone());
 
-                        let payload = BlockPayload {
-                            app_title: display_name,
-                            matched_rule: rule,
-                            pid: info.pid,
+                        let snapshot = EmittedBlockSnapshot {
                             hwnd: info.hwnd,
-                            is_browser,
+                            pid: info.pid,
+                            rule: rule.clone(),
                             x: info.x,
                             y: info.y,
                             width: info.width,
                             height: info.height,
                         };
 
-                        if let Ok(mut pids) = BLOCKED_PIDS.lock() {
-                            if !pids.contains(&info.pid) {
-                                pids.push(info.pid);
-                                if pids.len() > 50 {
-                                    pids.remove(0);
-                                }
-                            }
-                        }
+                        let overlay_visible = app_handle
+                            .get_webview_window("block-overlay")
+                            .and_then(|w| w.is_visible().ok())
+                            .unwrap_or(false);
 
-                        if info.hwnd != 0 {
-                            if let Ok(mut hwnds) = BLOCKED_HWNDS.lock() {
-                                if !hwnds.contains(&info.hwnd) {
-                                    hwnds.push(info.hwnd);
-                                    if hwnds.len() > 50 {
-                                        hwnds.remove(0);
+                        let should_emit = match &last_emitted {
+                            Some((prev, emitted_at)) => {
+                                *prev != snapshot
+                                    || (!overlay_visible && emitted_at.elapsed() >= Duration::from_millis(1200))
+                            }
+                            None => true,
+                        };
+
+                        if should_emit {
+                            let payload = BlockPayload {
+                                app_title: display_name,
+                                matched_rule: rule,
+                                pid: info.pid,
+                                hwnd: info.hwnd,
+                                is_browser,
+                                x: info.x,
+                                y: info.y,
+                                width: info.width,
+                                height: info.height,
+                            };
+
+                            if let Ok(mut pids) = BLOCKED_PIDS.lock() {
+                                if !pids.contains(&info.pid) {
+                                    pids.push(info.pid);
+                                    if pids.len() > 50 {
+                                        pids.remove(0);
                                     }
                                 }
                             }
-                        }
 
-                        let _ = app_handle.emit("lockdown-block", payload);
+                            if info.hwnd != 0 {
+                                if let Ok(mut hwnds) = BLOCKED_HWNDS.lock() {
+                                    if !hwnds.contains(&info.hwnd) {
+                                        hwnds.push(info.hwnd);
+                                        if hwnds.len() > 50 {
+                                            hwnds.remove(0);
+                                        }
+                                    }
+                                }
+                            }
+
+                            let _ = app_handle.emit("lockdown-block", payload);
+                            last_emitted = Some((snapshot, Instant::now()));
+                        }
                     } else {
                         // Non-blocked, non-self window has focus
                         if currently_blocking.is_some() {
                             eprintln!("[lockdown] UNBLOCK: blocked app lost focus");
                             currently_blocking = None;
+                            last_emitted = None;
+                            hide_block_overlay_window(&app_handle);
                             let _ = app_handle.emit("lockdown-unblock", UnblockPayload {});
                         }
                     }
                 }
 
-                // Poll every 500ms for responsive overlay tracking
-                thread::sleep(Duration::from_millis(500));
+                // Poll every 500ms (interruptible immediately on stop/update)
+                wait_for_next_poll(my_generation, Duration::from_millis(500));
             }
 
             // Emit unblock when stopping
             if currently_blocking.is_some() {
+                hide_block_overlay_window(&app_handle);
                 let _ = app_handle.emit("lockdown-unblock", UnblockPayload {});
             }
             eprintln!("[lockdown] Polling thread stopped for gen {}", my_generation);
@@ -523,9 +635,13 @@ fn start_polling(app_handle: tauri::AppHandle) -> Result<(), String> {
 }
 
 fn stop_polling() {
-    LOCKDOWN_RUNNING.store(false, Ordering::SeqCst);
-    POLLING_GENERATION.fetch_add(1, Ordering::SeqCst);
-    
+    {
+        let _wake_guard = POLL_WAKE_LOCK.lock();
+        LOCKDOWN_RUNNING.store(false, Ordering::SeqCst);
+        POLLING_GENERATION.fetch_add(1, Ordering::SeqCst);
+        POLL_WAKE_CV.notify_all();
+    }
+
     let handle = {
         if let Ok(mut guard) = POLLING_THREAD.lock() {
             guard.take()
@@ -545,8 +661,58 @@ fn stop_polling() {
 
 // ─── Tauri Commands ──────────────────────────────────────────────
 
+fn reset_tracking_state() -> Result<(), String> {
+    {
+        let mut pids = BLOCKED_PIDS
+            .lock()
+            .map_err(|_| "BLOCKED_PIDS mutex is poisoned".to_string())?;
+        pids.clear();
+    }
+    {
+        let mut hwnds = BLOCKED_HWNDS
+            .lock()
+            .map_err(|_| "BLOCKED_HWNDS mutex is poisoned".to_string())?;
+        hwnds.clear();
+    }
+    if let Ok(mut sup_guard) = TAB_CLOSE_SUPPRESSION_UNTIL.lock() {
+        *sup_guard = None;
+    }
+    Ok(())
+}
+
+fn prepare_monitor_start(blocklist: Vec<String>, remaining_secs: Option<u64>) -> Result<(), String> {
+    let sanitized = sanitize_blocklist(blocklist);
+    {
+        let mut guard = BLOCKLIST
+            .lock()
+            .map_err(|_| "BLOCKLIST mutex is poisoned".to_string())?;
+        *guard = sanitized;
+    }
+    reset_tracking_state()?;
+    {
+        let mut end_guard = END_TIME
+            .lock()
+            .map_err(|_| "END_TIME mutex is poisoned".to_string())?;
+        *end_guard = remaining_secs.map(|secs| {
+            let clamped = std::cmp::min(secs, 86_400);
+            Instant::now() + Duration::from_secs(clamped)
+        });
+    }
+    Ok(())
+}
+
+fn clear_monitor_state() -> Result<(), String> {
+    {
+        let mut end_guard = END_TIME
+            .lock()
+            .map_err(|_| "END_TIME mutex is poisoned".to_string())?;
+        *end_guard = None;
+    }
+    reset_tracking_state()
+}
+
 #[tauri::command]
-pub fn start_lockdown_monitor(
+pub async fn start_lockdown_monitor(
     window: tauri::WebviewWindow,
     app: tauri::AppHandle,
     blocklist: Vec<String>,
@@ -559,56 +725,31 @@ pub fn start_lockdown_monitor(
         remaining_secs
     );
 
-    if LOCKDOWN_RUNNING.load(Ordering::SeqCst) {
-        stop_polling();
-    }
+    tauri::async_runtime::spawn_blocking(stop_polling)
+        .await
+        .map_err(|e| format!("Failed to join prior polling thread: {e}"))?;
 
-    let mut guard = BLOCKLIST.lock().map_err(|_| "BLOCKLIST mutex is poisoned".to_string())?;
-    *guard = blocklist.into_iter().map(|s| s.to_lowercase()).collect();
-    drop(guard);
-
-    let mut pids = BLOCKED_PIDS.lock().map_err(|_| "BLOCKED_PIDS mutex is poisoned".to_string())?;
-    pids.clear();
-    drop(pids);
-
-    let mut hwnds = BLOCKED_HWNDS.lock().map_err(|_| "BLOCKED_HWNDS mutex is poisoned".to_string())?;
-    hwnds.clear();
-    drop(hwnds);
-
-    let mut end_guard = END_TIME.lock().map_err(|_| "END_TIME mutex is poisoned".to_string())?;
-    if let Some(secs) = remaining_secs {
-        *end_guard = Some(std::time::Instant::now() + std::time::Duration::from_secs(secs));
-    } else {
-        *end_guard = None;
-    }
-    drop(end_guard);
-
+    prepare_monitor_start(blocklist, remaining_secs)?;
     ensure_block_overlay_window(&app)?;
     start_polling(app)?;
     Ok(())
 }
 
 #[tauri::command]
-pub fn stop_lockdown_monitor(
+pub async fn stop_lockdown_monitor(
     window: tauri::WebviewWindow,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     crate::require_window_label(&window, &["main"])?;
     eprintln!("[lockdown] stop_lockdown_monitor called");
-    let mut end_guard = END_TIME.lock().map_err(|_| "END_TIME mutex is poisoned".to_string())?;
-    *end_guard = None;
-    drop(end_guard);
+    clear_monitor_state()?;
 
-    let mut pids = BLOCKED_PIDS.lock().map_err(|_| "BLOCKED_PIDS mutex is poisoned".to_string())?;
-    pids.clear();
-    drop(pids);
+    tauri::async_runtime::spawn_blocking(stop_polling)
+        .await
+        .map_err(|e| format!("Failed to stop polling thread: {e}"))?;
 
-    let mut hwnds = BLOCKED_HWNDS.lock().map_err(|_| "BLOCKED_HWNDS mutex is poisoned".to_string())?;
-    hwnds.clear();
-    drop(hwnds);
-
-    stop_polling();
-    destroy_block_overlay_window(&app);
+    hide_block_overlay_window(&app);
+    let _ = app.emit("lockdown-unblock", UnblockPayload {});
     Ok(())
 }
 
@@ -623,36 +764,12 @@ pub fn update_lockdown_blocklist(
         blocklist.len()
     );
 
-    // Defense: limit total rules, limit rule string length, strip control characters,
-    // and explicitly reject rules targeting the app's own process to prevent self-lockout attacks.
-    const MAX_RULES: usize = 500;
-    const MAX_RULE_LEN: usize = 128;
-
-    let sanitized: Vec<String> = blocklist
-        .into_iter()
-        .take(MAX_RULES)
-        .filter_map(|s| {
-            let trimmed = s.trim().to_lowercase();
-            if trimmed.is_empty() || trimmed.len() > MAX_RULE_LEN {
-                return None;
-            }
-            // Strip any control characters
-            let clean: String = trimmed.chars().filter(|c| !c.is_control()).collect();
-            if clean.is_empty() {
-                return None;
-            }
-            // Self-lockout safeguard: never block own executables or window titles
-            if clean == "w" || clean == "w.exe" || clean == "w-app" || clean == "w-app.exe"
-                || clean == "w_hidden_owner" || clean.contains("antigravity")
-            {
-                return None;
-            }
-            Some(clean)
-        })
-        .collect();
-
+    let sanitized = sanitize_blocklist(blocklist);
     let mut guard = BLOCKLIST.lock().map_err(|_| "BLOCKLIST mutex is poisoned".to_string())?;
     *guard = sanitized;
+    drop(guard);
+
+    POLL_WAKE_CV.notify_all();
     Ok(())
 }
 
@@ -667,7 +784,7 @@ pub fn update_lockdown_remaining(
     if let Some(secs) = remaining_secs {
         // Enforce maximum lockdown interval to prevent timestamp overflow (max 24 hours)
         let clamped = std::cmp::min(secs, 86_400);
-        *end_guard = Some(std::time::Instant::now() + std::time::Duration::from_secs(clamped));
+        *end_guard = Some(Instant::now() + Duration::from_secs(clamped));
     } else {
         *end_guard = None;
     }

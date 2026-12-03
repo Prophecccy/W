@@ -23,6 +23,7 @@ import { User } from "../shared/types";
 import { Habit } from "../features/habits/types";
 import { Todo } from "../features/todos/types";
 import { getHabits } from "../features/habits/services/habitService";
+import { isHabitWithinActiveWindow } from "../features/habits/utils/scheduleEngine";
 
 import { completeHabit } from "../features/habits/services/logService";
 import { getToday, getMsUntilBackup } from "../shared/utils/dateUtils";
@@ -129,7 +130,7 @@ function LayoutInner() {
   const [paletteTodos, setPaletteTodos] = useState<Todo[]>([]);
 
   const { strikes, isLocked } = useStrikes();
-  const { isActive: isLockdownActive } = useLockdown();
+  const { isActive: isLockdownActive, isScheduleActive } = useLockdown({ trackTimer: false });
   useNotifications();
 
   // ── Phase 1: Load user doc (delegates to UserStore) ────────────
@@ -976,7 +977,9 @@ function LayoutInner() {
     const unsubHabits = onSnapshot(habitsQuery, (snap) => {
       const data = snap.docs.map((d: any) => ({ id: d.id, ...d.data() } as Habit));
       data.sort((a: any, b: any) => a.order - b.order);
-      const activeHabits = data.filter((h: any) => !h.startDate || h.startDate <= getToday(undefined, userDoc?.settings?.dailyResetTime));
+      const activeHabits = data.filter((h: any) =>
+        isHabitWithinActiveWindow(h, getToday(undefined, userDoc?.settings?.dailyResetTime))
+      );
       setPaletteHabits(activeHabits);
     }, (err) => {
       console.warn("[Layout] Habits listener failed:", err);
@@ -1036,7 +1039,9 @@ function LayoutInner() {
       await completeHabit(habitId, 1, undefined, "", userDoc?.settings?.dailyResetTime);
       // Refresh palette data
       const habits = await getHabits();
-      const activeHabits = habits.filter(h => !h.startDate || h.startDate <= getToday());
+      const activeHabits = habits.filter((h) =>
+        isHabitWithinActiveWindow(h, getToday(undefined, userDoc?.settings?.dailyResetTime))
+      );
       setPaletteHabits(activeHabits);
     } catch (err) {
       console.error("Failed to complete habit via palette:", err);
@@ -1207,7 +1212,7 @@ function LayoutInner() {
           strikeCount={strikes.current}
           strikeSystemEnabled={userDoc?.settings?.strikeSystemEnabled ?? true}
           globalStreak={globalStreak}
-          isLockdownActive={isLockdownActive}
+          isLockdownActive={isLockdownActive || isScheduleActive}
           habitsCount={paletteHabits.length}
           todosCount={paletteTodos.length}
           isFrozen={!!userDoc?.freeze?.active}

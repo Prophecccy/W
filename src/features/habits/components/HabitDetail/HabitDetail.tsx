@@ -7,7 +7,14 @@ import { LucideIcon } from "../../../../shared/components/IconPicker/LucideIcon"
 import { useToast } from "../../../../shared/components/Toast/Toast";
 import { updateHabit, archiveHabit } from "../../services/habitService";
 import { getGroups, createGroup } from "../../services/groupService";
-import { isHabitScheduledToday } from "../../utils/scheduleEngine";
+import {
+  isHabitScheduledToday,
+  getHabitStartDate,
+  getHabitEndDate,
+  calculateDurationDays,
+  calculateEndDateFromDays,
+} from "../../utils/scheduleEngine";
+import { DatePicker } from "../../../../shared/components/DatePicker/DatePicker";
 import { useUserStore } from "../../../../shared/stores/userStore";
 import { confirmDialog } from "../../../../shared/utils/tauri";
 import { SPRING_MODAL } from "../../../../shared/constants/motion";
@@ -41,6 +48,10 @@ export function HabitDetail({
   const [title, setTitle] = useState(habit.title);
   const [desc, setDesc] = useState(habit.description);
   const [selectedGroup, setSelectedGroup] = useState<string | null>(habit.group || null);
+  const [durationType, setDurationType] = useState<"continuing" | "endpoint">(
+    habit.duration?.type === "endpoint" ? "endpoint" : "continuing"
+  );
+  const [endDate, setEndDate] = useState<string>(getHabitEndDate(habit) || "");
   const [isCreatingNewGroup, setIsCreatingNewGroup] = useState(false);
   const [newGroupName, setNewGroupName] = useState("");
   const [groups, setGroups] = useState<HabitGroup[]>(propGroups || []);
@@ -60,6 +71,8 @@ export function HabitDetail({
     setTitle(habit.title);
     setDesc(habit.description);
     setSelectedGroup(habit.group || null);
+    setDurationType(habit.duration?.type === "endpoint" ? "endpoint" : "continuing");
+    setEndDate(getHabitEndDate(habit) || "");
     setIsCreatingNewGroup(false);
     setNewGroupName("");
   }, [habit]);
@@ -131,13 +144,24 @@ export function HabitDetail({
     return { points, polyline: svgPoints.join(" "), max };
   }, [logs, habit.id, today, habit]);
 
+  const habitStartDate = getHabitStartDate(habit);
+  const initialDurationType = habit.duration?.type === "endpoint" ? "endpoint" : "continuing";
+  const initialEndDate = getHabitEndDate(habit) || "";
+
   const hasChanges =
     title !== habit.title ||
     desc !== habit.description ||
     selectedGroup !== (habit.group || null) ||
+    durationType !== initialDurationType ||
+    (durationType === "endpoint" && endDate !== initialEndDate) ||
     (isCreatingNewGroup && newGroupName.trim().length > 0);
 
   async function handleSave() {
+    if (durationType === "endpoint" && (!endDate || endDate < habitStartDate)) {
+      showToast("[ END DATE MUST BE ON OR AFTER START DATE ]");
+      return;
+    }
+
     setIsSaving(true);
     try {
       let finalGroupId = selectedGroup;
@@ -159,16 +183,23 @@ export function HabitDetail({
         }
       }
 
+      const nextDuration =
+        durationType === "endpoint"
+          ? { type: "endpoint" as const, endDate }
+          : { type: "continuing" as const, endDate: null };
+
       const updated: Habit = {
         ...habit,
         title,
         description: desc,
         group: finalGroupId,
+        duration: nextDuration,
       };
       await updateHabit(habit.id, {
         title,
         description: desc,
         group: finalGroupId,
+        duration: nextDuration,
       });
       onUpdate(updated);
       playMechanicalClick();
@@ -408,7 +439,61 @@ export function HabitDetail({
                 </div>
               </div>
 
+              <div className="form-group">
+                <label className="t-meta">DURATION / END DATE</label>
+                <div className="habit-detail__duration-toggle">
+                  <button
+                    type="button"
+                    className={`habit-detail__duration-btn ${durationType === "continuing" ? "habit-detail__duration-btn--active" : ""}`}
+                    onClick={() => {
+                      playMechanicalClick();
+                      setDurationType("continuing");
+                    }}
+                  >
+                    FOREVER
+                  </button>
+                  <button
+                    type="button"
+                    className={`habit-detail__duration-btn ${durationType === "endpoint" ? "habit-detail__duration-btn--active" : ""}`}
+                    onClick={() => {
+                      playMechanicalClick();
+                      setDurationType("endpoint");
+                      if (!endDate || endDate < habitStartDate) {
+                        const baseAnchor = habitStartDate > today ? habitStartDate : today;
+                        setEndDate(calculateEndDateFromDays(baseAnchor, 7));
+                      }
+                    }}
+                  >
+                    FIXED END DATE
+                  </button>
+                </div>
+
+                {durationType === "endpoint" && (() => {
+                  const minEndDate = habitStartDate > today ? habitStartDate : today;
+                  const resolvedEnd = endDate && endDate >= habitStartDate ? endDate : minEndDate;
+                  const spanDays = calculateDurationDays(habitStartDate, resolvedEnd);
+                  return (
+                    <>
+                      <DatePicker
+                        value={resolvedEnd}
+                        onChange={setEndDate}
+                        min={minEndDate}
+                        placeholder="SELECT END DATE..."
+                        dailyResetTime={userResetTime}
+                      />
+                      <span className="habit-detail__duration-meta t-meta">
+                        ENDS {resolvedEnd} ({spanDays} {spanDays === 1 ? "DAY" : "DAYS"} TOTAL • AUTO-ARCHIVES AFTER)
+                      </span>
+                    </>
+                  );
+                })()}
+              </div>
+
               <div className="habit-detail__locked-props">
+                <div className="locked-prop">
+                  <LucideIcon name="Lock" size={12} />
+                  <span className="t-meta">START DATE: {habitStartDate}</span>
+                </div>
                 <div className="locked-prop">
                   <LucideIcon name="Lock" size={12} />
                   <span className="t-meta">

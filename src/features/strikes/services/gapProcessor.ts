@@ -1,8 +1,8 @@
 import { HabitLog } from "../../habits/types";
-import { isHabitScheduledToday } from "../../habits/utils/scheduleEngine";
+import { isHabitScheduledToday, getHabitEndDate } from "../../habits/utils/scheduleEngine";
 import { addStrike } from "./strikeService";
 import { getLogRange } from "../../habits/services/logService";
-import { getHabits } from "../../habits/services/habitService";
+import { getHabits, archiveExpiredEndpointHabits } from "../../habits/services/habitService";
 import { getFreezeState, isDateInFreezeRange, checkAutoFreeze } from "../../freeze/services/freezeService";
 import { updateUserDoc, getUserDoc } from "../../auth/services/userService";
 import { db, auth, doc, updateDoc } from "../../../shared/config/firebase";
@@ -192,6 +192,7 @@ export async function processGap(
 
   if (startDate > yesterday) {
     logDebug("startDate > yesterday, updating lastActiveDate to yesterday.");
+    await archiveExpiredEndpointHabits(habits, today);
     await updateLastActiveDate(yesterday);
     return result;
   }
@@ -281,6 +282,12 @@ export async function processGap(
     for (const habit of habits) {
       // Only process habits that existed before this date
       if (habit.createdAt > new Date(dateStr + "T23:59:59").getTime()) {
+        continue;
+      }
+
+      // Skip dates past an endpoint habit's configured endDate
+      const habitEndStr = getHabitEndDate(habit);
+      if (habitEndStr && dateStr > habitEndStr) {
         continue;
       }
 
@@ -533,7 +540,8 @@ export async function processGap(
     currentDate.setDate(currentDate.getDate() + 1);
   }
 
-  // 9. Update lastActiveDate
+  // 9. Auto-archive expired endpoint habits after evaluating up through yesterday, then update lastActiveDate
+  await archiveExpiredEndpointHabits(habits, today);
   await updateLastActiveDate(yesterday);
 
   return result;

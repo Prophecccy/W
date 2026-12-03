@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import { uploadWallpaper, removeWallpaper } from "../../services/wallpaperService";
-import { getAllLocalWallpapers, setLocalWallpaper } from "../../../../shared/utils/storageUtils";
+import { getAllLocalWallpapers } from "../../../../shared/utils/storageUtils";
 import { Wallpapers, Aesthetics } from "../../../../shared/types";
 import { useToast } from "../../../../shared/components/Toast/Toast";
 import { Image as ImageIcon, Upload, Trash2, Contrast, Droplet } from "lucide-react";
@@ -50,9 +50,9 @@ export function WallpaperPicker({
 
   const [loadingObj, setLoadingObj] = useState<Record<string, boolean>>({});
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [activeSlot, setActiveSlot] = useState<keyof Wallpapers | null>(null);
-  // Widget crop editor
-  const [cropFile, setCropFile] = useState<File | null>(null);
+  const activeSlotRef = useRef<keyof Wallpapers | null>(null);
+  // Pre-upload preview / rotate / crop editor
+  const [pendingUpload, setPendingUpload] = useState<{ slot: keyof Wallpapers; file: File } | null>(null);
   
   const { user } = useAuthContext();
 
@@ -115,49 +115,34 @@ export function WallpaperPicker({
   };
 
   const handleUploadClick = (slot: keyof Wallpapers) => {
-    setActiveSlot(slot);
+    activeSlotRef.current = slot;
     if (fileInputRef.current) {
       fileInputRef.current.click();
     }
   };
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || !activeSlot) return;
+    const slot = activeSlotRef.current;
     e.target.value = '';
+    activeSlotRef.current = null;
+    if (!file || !slot) return;
 
-    // Widget wallpaper → open the crop editor before saving
-    if (activeSlot === 'widget') {
-      setCropFile(file);
-      setActiveSlot(null);
-      return;
-    }
-
-    // Other slots → upload directly (existing behaviour)
-    const slotKey = activeSlot;
-    setLoadingObj((p) => ({ ...p, [slotKey]: true }));
-    try {
-      const url = await uploadWallpaper(slotKey, file);
-      setWallpapers((prev: Wallpapers) => ({ ...prev, [slotKey]: url }));
-      window.dispatchEvent(new Event('wallpaper-changed'));
-      showToast("[ WALLPAPER SAVED ]");
-    } catch (err: any) {
-      showToast(`[ SAVE FAILED: ${err.message?.toUpperCase() || "ERROR"} ]`);
-    } finally {
-      setLoadingObj((p) => ({ ...p, [slotKey]: false }));
-      setActiveSlot(null);
-    }
+    // Open pre-upload preview / rotate / crop editor for all slots
+    setPendingUpload({ slot, file });
   };
 
-  // ─── Widget crop confirm ──────────────────────────────────
-  const handleCropConfirm = async ({ blob, cropX, cropY }: CropResult) => {
-    setCropFile(null);
-    setLoadingObj((p) => ({ ...p, widget: true }));
+  // ─── Editor confirm (rotate + crop) ────────────────────────
+  const handleEditorConfirm = async ({ rotation, cropX, cropY }: CropResult) => {
+    if (!pendingUpload) return;
+    const { slot, file } = pendingUpload;
+    setPendingUpload(null);
+    setLoadingObj((p) => ({ ...p, [slot]: true }));
     try {
-      const url = await setLocalWallpaper('widget', blob);
-      setWallpapers((prev: Wallpapers) => ({ ...prev, widget: url }));
+      const url = await uploadWallpaper(slot, file, rotation);
+      setWallpapers((prev: Wallpapers) => ({ ...prev, [slot]: url }));
       // Persist crop position to userDoc so the widget reads it live
-      if (user) {
+      if (slot === 'widget' && user) {
         await updateUserDoc(user.uid, {
           'aesthetics.widget.cropX': cropX,
           'aesthetics.widget.cropY': cropY,
@@ -168,7 +153,7 @@ export function WallpaperPicker({
     } catch (err: any) {
       showToast(`[ SAVE FAILED: ${err.message?.toUpperCase() || "ERROR"} ]`);
     } finally {
-      setLoadingObj((p) => ({ ...p, widget: false }));
+      setLoadingObj((p) => ({ ...p, [slot]: false }));
     }
   };
 
@@ -188,12 +173,13 @@ export function WallpaperPicker({
 
   return (
     <div className="wallpaper-picker">
-      {/* Crop editor modal — only for widget slot */}
-      {cropFile && (
+      {/* Pre-upload rotate & crop editor modal */}
+      {pendingUpload && (
         <WallpaperCropEditor
-          imageFile={cropFile}
-          onConfirm={handleCropConfirm}
-          onCancel={() => setCropFile(null)}
+          slot={pendingUpload.slot}
+          imageFile={pendingUpload.file}
+          onConfirm={handleEditorConfirm}
+          onCancel={() => setPendingUpload(null)}
         />
       )}
 

@@ -48,6 +48,16 @@ export function addDays(dateStr: string, days: number): string {
 }
 
 /**
+ * Computes signed calendar day difference (endDateStr - startDateStr) in local noon time.
+ */
+export function diffDays(startDateStr: string, endDateStr: string): number {
+  const start = new Date(startDateStr + "T12:00:00");
+  const end = new Date(endDateStr + "T12:00:00");
+  if (isNaN(start.getTime()) || isNaN(end.getTime())) return 0;
+  return Math.round((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24));
+}
+
+/**
  * Given a reset time like '04:00', determines if the current time is before the reset boundary.
  */
 export function isBeforeResetTime(date: Date, resetTime: string): boolean {

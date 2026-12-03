@@ -1,9 +1,12 @@
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
 import { motion } from "framer-motion";
 import { BottomSheet } from "../BottomSheet/BottomSheet";
 import { createHabit } from "../../../features/habits/services/habitService";
 import { createTodo } from "../../../features/todos/services/todoService";
-import { HabitPeriod, HabitType } from "../../../features/habits/types";
+import { HabitPeriod, HabitType, type HabitDuration } from "../../../features/habits/types";
+import { calculateEndDateFromDays } from "../../../features/habits/utils/scheduleEngine";
+import { getToday } from "../../../shared/utils/dateUtils";
+import { useUserStore } from "../../../shared/stores/userStore";
 import { SPRING_TACTILE } from "../../../shared/constants/motion";
 import { playMechanicalClick, playCompletionSound } from "../../../shared/services/tactileAudioService";
 import { useToast } from "../../../shared/components/Toast/Toast";
@@ -17,6 +20,7 @@ interface QuickAddSheetProps {
 
 export function QuickAddSheet({ isOpen, onClose, onSuccess }: QuickAddSheetProps) {
   const { showToast } = useToast();
+  const { userDoc } = useUserStore();
   const [tab, setTab] = useState<"habit" | "todo">("habit");
   const [title, setTitle] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -25,9 +29,13 @@ export function QuickAddSheet({ isOpen, onClose, onSuccess }: QuickAddSheetProps
   const [habitType, setHabitType] = useState<HabitType>("standard");
   const [period, setPeriod] = useState<HabitPeriod>("daily");
   const [daysOfWeek, setDaysOfWeek] = useState<number[]>([1, 2, 3, 4, 5]);
+  const [durationPreset, setDurationPreset] = useState<"continuing" | "7" | "14" | "30" | "custom">("continuing");
+  const [customEndDate, setCustomEndDate] = useState<string>("");
 
   // Todo specific states
   const [color, setColor] = useState<string>("#5B8DEF");
+
+  const todayStr = getToday(undefined, userDoc?.settings?.dailyResetTime);
 
   const toggleDay = (day: number) => {
     playMechanicalClick();
@@ -40,7 +48,7 @@ export function QuickAddSheet({ isOpen, onClose, onSuccess }: QuickAddSheetProps
     );
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!title.trim() || submitting) return;
 
@@ -49,12 +57,29 @@ export function QuickAddSheet({ isOpen, onClose, onSuccess }: QuickAddSheetProps
 
     try {
       if (tab === "habit") {
+        let resolvedDuration: HabitDuration = { type: "continuing" };
+        if (durationPreset === "7" || durationPreset === "14" || durationPreset === "30") {
+          resolvedDuration = {
+            type: "endpoint",
+            endDate: calculateEndDateFromDays(todayStr, Number(durationPreset)),
+          };
+        } else if (durationPreset === "custom" && customEndDate && customEndDate >= todayStr) {
+          resolvedDuration = {
+            type: "endpoint",
+            endDate: customEndDate,
+          };
+        }
+
         await createHabit({
           title: title.trim(),
           type: habitType,
           period,
           order: Date.now(),
           color: "#5B8DEF",
+          startDate: todayStr,
+          duration: resolvedDuration,
+          isActive: true,
+          archivedAt: null,
           daysOfWeek: period === "specific_days" ? daysOfWeek : undefined,
           targetValue: habitType === "metric" ? 1 : undefined,
           streak: 0,
@@ -78,6 +103,8 @@ export function QuickAddSheet({ isOpen, onClose, onSuccess }: QuickAddSheetProps
 
       // Reset and trigger refresh
       setTitle("");
+      setDurationPreset("continuing");
+      setCustomEndDate("");
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("w:data-synced"));
       }
@@ -232,6 +259,44 @@ export function QuickAddSheet({ isOpen, onClose, onSuccess }: QuickAddSheetProps
                   </div>
                 </div>
               )}
+
+              <div className="quick-add__field">
+                <label className="quick-add__label t-label">DURATION</label>
+                <div className="quick-add__pill-row">
+                  {([
+                    { id: "continuing", label: "FOREVER" },
+                    { id: "7", label: "7D" },
+                    { id: "14", label: "14D" },
+                    { id: "30", label: "30D" },
+                    { id: "custom", label: "END DATE" },
+                  ] as const).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={`quick-add__pill ${durationPreset === opt.id ? "quick-add__pill--active" : ""}`}
+                      onClick={() => {
+                        playMechanicalClick();
+                        setDurationPreset(opt.id);
+                        if (opt.id === "custom" && !customEndDate) {
+                          setCustomEndDate(calculateEndDateFromDays(todayStr, 7));
+                        }
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                {durationPreset === "custom" && (
+                  <input
+                    type="date"
+                    className="quick-add__input"
+                    min={todayStr}
+                    value={customEndDate || todayStr}
+                    onChange={(e) => setCustomEndDate(e.target.value)}
+                    style={{ marginTop: "8px" }}
+                  />
+                )}
+              </div>
             </>
           ) : (
             <div className="quick-add__field">

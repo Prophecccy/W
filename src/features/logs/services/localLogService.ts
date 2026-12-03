@@ -9,7 +9,7 @@ import {
   type EncryptedPayload,
 } from "../../../shared/utils/noteCrypto";
 import { sanitizeText, validateIsoDate } from "../../../shared/utils/security";
-import { isTauri } from "../../../shared/utils/tauri";
+import { isTauri, withTimeout } from "../../../shared/utils/tauri";
 
 const LEGACY_NOTE_KEY_PREFIX = "note_record_";
 const LEGACY_NOTE_KEY_REGEX = /^note_record_(\d{4}-\d{2}-\d{2})$/;
@@ -189,7 +189,14 @@ async function readAndDecryptByDate(date: string): Promise<LocalNoteRecord | nul
 
   // Fallback to native OS disk ($APPDATA/notes/<uid>/)
   if (!raw && isTauri()) {
-    raw = await readNoteFromDisk(date);
+    raw = await withTimeout(
+      readNoteFromDisk(date),
+      3000,
+      "localLogService.readNoteFromDisk"
+    ).catch((err) => {
+      console.warn(`[localLogService] Timed out or failed reading note ${date} from disk:`, err);
+      return null;
+    });
     if (raw) {
       await set(scopedKey, raw).catch(() => {});
     }
@@ -392,9 +399,15 @@ export async function getLocalNoteHistory(): Promise<HabitLog[]> {
 
   if (isTauri()) {
     try {
-      const diskRecords = await readAllNotesFromDisk();
+      const diskRecords = await withTimeout(
+        readAllNotesFromDisk(),
+        4000,
+        "localLogService.readAllNotesFromDisk"
+      );
+      const diskDates = new Set<string>();
       for (const diskRecord of diskRecords) {
         if (!diskRecord || !diskRecord.date || !validateIsoDate(diskRecord.date)) continue;
+        diskDates.add(diskRecord.date);
         const existsInIdb = rawRecords.some((r) => r && r.date === diskRecord.date);
         if (!existsInIdb) {
           await set(getScopedNoteKey(diskRecord.date), diskRecord).catch(() => {});
@@ -402,7 +415,7 @@ export async function getLocalNoteHistory(): Promise<HabitLog[]> {
         }
       }
       for (const r of rawRecords) {
-        if (r && r.date && validateIsoDate(r.date)) {
+        if (r && r.date && validateIsoDate(r.date) && !diskDates.has(r.date)) {
           saveNoteToDisk(r.date, r).catch(() => {});
         }
       }

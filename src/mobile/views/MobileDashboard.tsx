@@ -5,12 +5,12 @@ import { TodoCard } from "../../features/todos/components/TodoCard/TodoCard";
 import { DailyNote } from "../../features/habits/components/DailyNote/DailyNote";
 import { Habit, HabitLog, HabitGroup } from "../../features/habits/types";
 import { Todo } from "../../features/todos/types";
-import { getHabits, deleteHabit } from "../../features/habits/services/habitService";
+import { getHabits, deleteHabit, archiveExpiredEndpointHabits } from "../../features/habits/services/habitService";
 import { getGroups } from "../../features/habits/services/groupService";
 import { getTodayLog, getLogRange, completeHabit, uncompleteHabit } from "../../features/habits/services/logService";
 import { getLocalNote } from "../../features/logs/services/localLogService";
 import { getTodos, completeTodo, deleteTodo } from "../../features/todos/services/todoService";
-import { isHabitScheduledToday, isHabitResting } from "../../features/habits/utils/scheduleEngine";
+import { isHabitScheduledToday, isHabitResting, isHabitWithinActiveWindow } from "../../features/habits/utils/scheduleEngine";
 import { HabitDetail } from "../../features/habits/components/HabitDetail/HabitDetail";
 import { useLogicalToday } from "../../shared/hooks/useLogicalToday";
 import { User } from "../../shared/types";
@@ -108,8 +108,9 @@ export function MobileDashboard({ userDoc }: MobileDashboardProps) {
         ]);
         if (!active) return;
         fetchedLog.notes = localNote;
+        archiveExpiredEndpointHabits(fetchedHabits, today).catch(() => {});
 
-        const activeHabits = fetchedHabits.filter((h) => !h.startDate || h.startDate <= today);
+        const activeHabits = fetchedHabits.filter((h) => isHabitWithinActiveWindow(h, today));
         setHabits(activeHabits);
         setGroups(fetchedGroups);
         setLog(fetchedLog);

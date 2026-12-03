@@ -207,12 +207,21 @@ describe("Secrets Management - Static Secret Scanning", () => {
     expect(content).not.toContain("tauri.key");
 
     const parsed = JSON.parse(content);
-    expect(parsed.app.security.csp).toBeDefined();
-    expect(parsed.app.security.csp).toContain("default-src 'self'");
-    expect(parsed.app.security.csp).toContain("script-src 'self' 'wasm-unsafe-eval'");
-    expect(parsed.app.security.csp).not.toContain("blob:");
-    expect(parsed.app.security.csp).toContain("https://accounts.google.com");
-    expect(parsed.app.security.csp).toContain("https://*.hf.co");
+    const csp: string = parsed.app.security.csp;
+    expect(csp).toBeDefined();
+    expect(csp).toContain("default-src 'self'");
+    expect(csp).toContain("script-src 'self' 'wasm-unsafe-eval'");
+    const directives = Object.fromEntries(
+      csp.split(";").map((d) => d.trim()).filter(Boolean).map((d) => {
+        const [name, ...rest] = d.split(/\s+/);
+        return [name, rest.join(" ")];
+      })
+    );
+    expect(directives["default-src"]).not.toContain("blob:");
+    expect(directives["script-src"]).not.toContain("blob:");
+    expect(directives["img-src"]).toContain("blob:");
+    expect(csp).toContain("https://accounts.google.com");
+    expect(csp).toContain("https://*.hf.co");
 
     const vercelPath = path.resolve(__dirname, "../../../vercel.json");
     const vercelConf = JSON.parse(fs.readFileSync(vercelPath, "utf-8"));

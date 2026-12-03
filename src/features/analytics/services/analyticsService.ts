@@ -6,7 +6,11 @@ import {
   MonthlySummary,
   WeeklySummary,
 } from "../types";
-import { isHabitScheduledToday } from "../../habits/utils/scheduleEngine";
+import {
+  isHabitScheduledToday,
+  getHabitEndDate,
+  getHabitStartDate,
+} from "../../habits/utils/scheduleEngine";
 
 import { getToday, formatDate, addDays } from "../../../shared/utils/dateUtils";
 
@@ -33,16 +37,23 @@ function getWeeklyHabitCompletionRate(
 
   const target = habit.type === "standard" ? (habit.frequency || 1) : (habit.metric?.targetValue ?? 1);
   const todayStr = getToday();
+  const habitStart = getHabitStartDate(habit);
+  const habitEnd = getHabitEndDate(habit);
+  const upperCap = habitEnd && habitEnd < todayStr ? habitEnd : todayStr;
+  const effectiveStart = startDateStr > habitStart ? startDateStr : habitStart;
+  const effectiveEnd = endDateStr < upperCap ? endDateStr : upperCap;
+
+  if (effectiveStart > effectiveEnd) return 0;
 
   // Group active days by week key
   const weekMap: Record<string, { completions: number; daysCount: number }> = {};
 
-  let current = new Date(startDateStr + "T00:00:00");
-  const end = new Date(endDateStr + "T00:00:00");
+  let current = new Date(effectiveStart + "T00:00:00");
+  const end = new Date(effectiveEnd + "T00:00:00");
 
   while (current <= end) {
     const dStr = formatDate(current);
-    if (dStr > todayStr) break;
+    if (dStr > effectiveEnd) break;
 
     const weekAnchor = getWeekStartLocal(dStr, weeklyResetDay);
     if (!weekMap[weekAnchor]) {
@@ -82,13 +93,15 @@ export function getIntervalHabitCompletionRate(
     if (log.date) logMap[log.date] = log;
   }
 
-  const habitStart = habit.startDate || formatDate(new Date(habit.createdAt));
+  const habitStart = getHabitStartDate(habit);
+  const habitEnd = getHabitEndDate(habit);
   const todayStr = getToday();
+  const upperCap = habitEnd && habitEnd < todayStr ? habitEnd : todayStr;
 
   // Active start is the later of range start and habit activation date
   const effectiveStart = startDateStr > habitStart ? startDateStr : habitStart;
-  // Active end is capped at today and range end
-  const effectiveEnd = endDateStr < todayStr ? endDateStr : todayStr;
+  // Active end is capped at endDate, today, and range end
+  const effectiveEnd = endDateStr < upperCap ? endDateStr : upperCap;
 
   if (effectiveStart > effectiveEnd) return 0;
 
@@ -507,7 +520,7 @@ export function generateHabitAnalytics(
   }
 
   // Define date ranges for All Time, Current Month, Prev Month
-  let habitStartStr = habit.startDate || formatDate(new Date(habit.createdAt));
+  let habitStartStr = getHabitStartDate(habit);
   for (const log of logs) {
     const entry = log.habits?.[habit.id];
     if (entry && (entry.completed || (entry.value ?? 0) > 0 || (entry.completions?.length ?? 0) > 0)) {
@@ -515,6 +528,8 @@ export function generateHabitAnalytics(
     }
   }
   const todayStr = getToday();
+  const habitEndStr = getHabitEndDate(habit);
+  const effectiveAllTimeEnd = habitEndStr && habitEndStr < todayStr ? habitEndStr : todayStr;
 
   const todayDate = new Date(todayStr + "T12:00:00");
 
@@ -536,7 +551,7 @@ export function generateHabitAnalytics(
       logs,
       [habit],
       habitStartStr,
-      todayStr,
+      effectiveAllTimeEnd,
       habit.id,
       weeklyResetDay,
     ),

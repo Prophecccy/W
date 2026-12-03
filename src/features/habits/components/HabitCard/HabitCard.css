@@ -159,6 +159,10 @@
   color: var(--strike-red);
 }
 
+.badge--endpoint {
+  color: var(--accent);
+}
+
 .habit-card__metric-display {
   color: var(--card-accent);
   text-shadow: var(--text-shadow-glow);

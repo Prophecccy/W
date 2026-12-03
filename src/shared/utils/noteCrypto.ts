@@ -12,7 +12,7 @@
  */
 
 import { get as idbGet, set as idbSet } from "idb-keyval";
-import { isTauri } from "./tauri";
+import { isTauri, withTimeout } from "./tauri";
 
 export interface EncryptedPayload {
   /** Version 2 payloads enforce context AAD binding */
@@ -37,12 +37,18 @@ export function resetEncryptionKeyCache(): void {
 }
 
 export function initEncryptionKey(): Promise<void> {
+  if (cachedKey) return Promise.resolve();
   if (initPromise) return initPromise;
 
-  initPromise = (async () => {
+  let currentInit: Promise<void> | null = null;
+  currentInit = (async () => {
     try {
       if (isTauri()) {
-        cachedKey = await loadOrCreateTauriKey();
+        cachedKey = await withTimeout(
+          loadOrCreateTauriKey(),
+          4500,
+          "noteCrypto.loadOrCreateTauriKey"
+        );
       } else {
         cachedKey = await loadOrCreateWebKey();
       }
@@ -50,10 +56,14 @@ export function initEncryptionKey(): Promise<void> {
     } catch (err) {
       console.error("[noteCrypto] Failed to initialise encryption key:", err);
       cachedKey = null;
+      if (currentInit && initPromise === currentInit) {
+        initPromise = null;
+      }
     }
   })();
 
-  return initPromise;
+  initPromise = currentInit;
+  return currentInit;
 }
 
 async function ensureKey(): Promise<CryptoKey | null> {
@@ -152,7 +162,11 @@ async function loadOrCreateTauriKey(): Promise<CryptoKey> {
 
   // 1. Try Windows DPAPI vault first
   try {
-    const dpapiJson = await invoke<string | null>("secure_store_get", { key: "note_key" });
+    const dpapiJson = await withTimeout(
+      invoke<string | null>("secure_store_get", { key: "note_key" }),
+      2500,
+      "secure_store_get(note_key)"
+    );
     if (dpapiJson) {
       const jwk = JSON.parse(dpapiJson) as JsonWebKey;
       return crypto.subtle.importKey("jwk", jwk, "AES-GCM", false, [
@@ -161,6 +175,9 @@ async function loadOrCreateTauriKey(): Promise<CryptoKey> {
       ]);
     }
   } catch (err) {
+    if (err instanceof Error && err.message.startsWith("[Timeout]")) {
+      throw err;
+    }
     console.warn("[noteCrypto] DPAPI note_key read unavailable, checking legacy file:", err);
   }
 
@@ -169,16 +186,27 @@ async function loadOrCreateTauriKey(): Promise<CryptoKey> {
     const { exists, readTextFile, remove, BaseDirectory } = await import(
       "@tauri-apps/plugin-fs"
     );
-    if (await exists(LEGACY_KEY_FILE, { baseDir: BaseDirectory.AppData })) {
-      const jwkJson = await readTextFile(LEGACY_KEY_FILE, {
-        baseDir: BaseDirectory.AppData,
-      });
+    const hasLegacy = await withTimeout(
+      exists(LEGACY_KEY_FILE, { baseDir: BaseDirectory.AppData }),
+      2000,
+      "fs.exists(note_key.json)"
+    );
+    if (hasLegacy) {
+      const jwkJson = await withTimeout(
+        readTextFile(LEGACY_KEY_FILE, { baseDir: BaseDirectory.AppData }),
+        2000,
+        "fs.readTextFile(note_key.json)"
+      );
       const jwk = JSON.parse(jwkJson) as JsonWebKey;
       const key = await crypto.subtle.importKey("jwk", jwk, "AES-GCM", false, [
         "encrypt",
         "decrypt",
       ]);
-      await invoke("secure_store_set", { key: "note_key", value: jwkJson }).catch(() => {});
+      await withTimeout(
+        invoke("secure_store_set", { key: "note_key", value: jwkJson }),
+        2500,
+        "secure_store_set(note_key)"
+      ).catch(() => {});
       await remove(LEGACY_KEY_FILE, { baseDir: BaseDirectory.AppData }).catch(() => {});
       console.info("[noteCrypto] Migrated legacy note_key.json into DPAPI vault.");
       return key;
@@ -194,7 +222,11 @@ async function loadOrCreateTauriKey(): Promise<CryptoKey> {
     ["encrypt", "decrypt"]
   );
   const jwk = await crypto.subtle.exportKey("jwk", tempKey);
-  await invoke("secure_store_set", { key: "note_key", value: JSON.stringify(jwk) });
+  await withTimeout(
+    invoke("secure_store_set", { key: "note_key", value: JSON.stringify(jwk) }),
+    2500,
+    "secure_store_set(note_key)"
+  );
   console.info("[noteCrypto] New encryption key generated and sealed in DPAPI vault.");
 
   return crypto.subtle.importKey("jwk", jwk, "AES-GCM", false, [

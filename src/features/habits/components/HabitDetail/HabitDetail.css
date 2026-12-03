@@ -248,6 +248,41 @@
   border-top: 1px dashed var(--border-subtle);
 }
 
+.habit-detail__duration-toggle {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.habit-detail__duration-btn {
+  background: var(--bg-base);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  padding: 9px 10px;
+  border-radius: 4px;
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+.habit-detail__duration-btn:hover {
+  border-color: var(--border-hover);
+  color: var(--text-primary);
+}
+
+.habit-detail__duration-btn--active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: rgba(var(--accent-rgb, 91, 141, 239), 0.12);
+}
+
+.habit-detail__duration-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 6px;
+}
+
 .locked-prop {
   display: flex;
   align-items: center;

@@ -1,5 +1,93 @@
 import { Habit } from "../types";
-import { getToday, formatDate, addDays } from "../../../shared/utils/dateUtils";
+import { getToday, formatDate, addDays, diffDays } from "../../../shared/utils/dateUtils";
+
+// ─── Habit Date Window & Duration Helpers ─────────────────────────
+
+/**
+ * Returns the effective start date ("YYYY-MM-DD") for a habit,
+ * falling back to its creation date when startDate is omitted.
+ */
+export function getHabitStartDate(
+  habit: Pick<Habit, "startDate" | "createdAt">
+): string {
+  return habit.startDate || formatDate(new Date(habit.createdAt));
+}
+
+/**
+ * Returns the explicit end date ("YYYY-MM-DD") if the habit has a fixed
+ * endpoint duration, or null for continuing (permanent) habits.
+ */
+export function getHabitEndDate(
+  habit: Pick<Habit, "duration">
+): string | null {
+  if (habit.duration?.type === "endpoint" && habit.duration.endDate) {
+    return habit.duration.endDate;
+  }
+  return null;
+}
+
+/**
+ * Returns true once `dateStr` has passed the habit's configured endDate.
+ */
+export function isHabitEnded(
+  habit: Pick<Habit, "duration">,
+  dateStr: string = getToday()
+): boolean {
+  const endDate = getHabitEndDate(habit);
+  return Boolean(endDate && dateStr > endDate);
+}
+
+/**
+ * Returns true if the habit is active, unarchived, started, and not past endDate.
+ */
+export function isHabitWithinActiveWindow(
+  habit: Pick<Habit, "startDate" | "createdAt" | "duration" | "isActive" | "isArchived">,
+  dateStr: string = getToday()
+): boolean {
+  if (!habit.isActive || habit.isArchived) return false;
+  if (dateStr < getHabitStartDate(habit)) return false;
+  return !isHabitEnded(habit, dateStr);
+}
+
+/**
+ * Computes an inclusive endDate from `startDate` and `durationDays`
+ * (e.g., 7 days starting 2026-12-03 ends 2026-12-09).
+ */
+export function calculateEndDateFromDays(
+  startDate: string,
+  durationDays: number
+): string {
+  const clampedDays = Math.max(1, Math.floor(durationDays));
+  return addDays(startDate, clampedDays - 1);
+}
+
+/**
+ * Computes the inclusive total days spanned between `startDate` and `endDate`.
+ */
+export function calculateDurationDays(
+  startDate: string,
+  endDate: string
+): number {
+  return Math.max(1, diffDays(startDate, endDate) + 1);
+}
+
+/**
+ * Returns inclusive days remaining from `todayStr` through `endDate` (1 on final day,
+ * 0 once ended), or null if the habit is permanent.
+ */
+export function getRemainingDays(
+  habit: Pick<Habit, "startDate" | "createdAt" | "duration">,
+  todayStr: string = getToday()
+): number | null {
+  const endDate = getHabitEndDate(habit);
+  if (!endDate) return null;
+  if (todayStr > endDate) return 0;
+  const startDate = getHabitStartDate(habit);
+  if (todayStr < startDate) {
+    return calculateDurationDays(startDate, endDate);
+  }
+  return Math.max(1, diffDays(todayStr, endDate) + 1);
+}
 
 // ─── isHabitResting ───────────────────────────────────────────────
 
@@ -46,18 +134,14 @@ export function isHabitScheduledToday(
   today: string = getToday(),
   weeklyResetDay: number = 1
 ): boolean {
-  if (!habit.isActive) return false;
+  if (!habit.isActive || habit.isArchived) return false;
 
   // Use startDate (user-facing activation date) if available, else fall back to createdAt
-  const activationDate = habit.startDate
-    ? habit.startDate
-    : formatDate(new Date(habit.createdAt));
+  const activationDate = getHabitStartDate(habit);
   if (today < activationDate) return false;
 
   // Check endpoint duration
-  if (habit.duration && habit.duration.type === "endpoint" && habit.duration.endDate) {
-    if (today > habit.duration.endDate) return false;
-  }
+  if (isHabitEnded(habit, today)) return false;
 
   switch (habit.period) {
     case "daily":

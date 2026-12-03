@@ -1,6 +1,6 @@
 import { Habit, HabitLog } from "../types";
 import { formatDate, getToday } from "../../../shared/utils/dateUtils";
-import { isHabitScheduledToday } from "./scheduleEngine";
+import { isHabitScheduledToday, getHabitEndDate, getHabitStartDate } from "./scheduleEngine";
 
 /**
  * Parses a YYYY-MM-DD date string using the local timezone to avoid
@@ -18,10 +18,14 @@ function parseLocalDate(dateStr: string): Date {
  * Handles daily, weekly, monthly, and interval period types.
  */
 export function calculateStreak(habit: Habit, logs: HabitLog[], userResetTime?: string): number {
+  const rawToday = getToday(undefined, userResetTime);
+  const habitEndDate = getHabitEndDate(habit);
+  const today = habitEndDate && rawToday > habitEndDate ? habitEndDate : rawToday;
+  const scopedLogs = habitEndDate ? logs.filter((l) => l.date <= today) : logs;
+  const startLimitDate = getHabitStartDate(habit);
+  const sorted = [...scopedLogs].sort((a, b) => (a.date > b.date ? -1 : 1));
+
   if (habit.type === "limiter") {
-    const today = getToday(undefined, userResetTime);
-    const startLimitDate = habit.startDate || formatDate(new Date(habit.createdAt));
-    const sorted = [...logs].sort((a, b) => (a.date > b.date ? -1 : 1));
     let streak = 0;
 
     if (habit.period === "daily") {
@@ -104,13 +108,9 @@ export function calculateStreak(habit: Habit, logs: HabitLog[], userResetTime?: 
     }
   }
 
-  if (logs.length === 0) return 0;
-
-  // Sort logs newest-first
-  const sorted = [...logs].sort((a, b) => (a.date > b.date ? -1 : 1));
+  if (scopedLogs.length === 0) return 0;
 
   let streak = 0;
-  const today = getToday(undefined, userResetTime);
 
   switch (habit.period) {
     case "daily": {

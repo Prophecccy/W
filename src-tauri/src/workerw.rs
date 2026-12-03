@@ -214,6 +214,8 @@ pub fn move_widget_by(
         return Err("Move delta exceeds allowable display boundaries (-4000..4000)".to_string());
     }
 
+    crate::LAST_MOVE_EVENT_MS.store(crate::now_ms(), std::sync::atomic::Ordering::Relaxed);
+
     let widget_window = app
         .get_webview_window("widget")
         .ok_or("Widget window not found")?;

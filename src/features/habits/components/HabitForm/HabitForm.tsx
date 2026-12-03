@@ -1,6 +1,10 @@
 import { useState } from "react";
 import { IconPicker } from "../../../../shared/components/IconPicker/IconPicker";
 import { HabitPeriod, HabitType, HabitMetric, HabitDuration, HabitGroup } from "../../types";
+import {
+  calculateDurationDays,
+  calculateEndDateFromDays,
+} from "../../utils/scheduleEngine";
 import { getToday, addDays } from "../../../../shared/utils/dateUtils";
 import { sanitizeText } from "../../../../shared/utils/security";
 import { DatePicker } from "../../../../shared/components/DatePicker/DatePicker";
@@ -67,9 +71,40 @@ export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTi
       ? "tomorrow"
       : "custom";
   const [startDateOption, setStartDateOption] = useState<"today" | "tomorrow" | "custom">(initialOption);
+  const [durationDaysInput, setDurationDaysInput] = useState<string>(() => {
+    if (data.duration.type === "endpoint" && data.duration.endDate) {
+      return String(calculateDurationDays(data.startDate, data.duration.endDate));
+    }
+    return "7";
+  });
 
   const update = (updates: Partial<HabitFormData>) => {
     setData((prev) => ({ ...prev, ...updates }));
+  };
+
+  const updateStartDate = (nextStartDate: string) => {
+    setData((prev) => {
+      if (prev.duration.type === "endpoint") {
+        const parsedDays = Number(durationDaysInput);
+        const spanDays =
+          Number.isFinite(parsedDays) && parsedDays >= 1
+            ? Math.floor(parsedDays)
+            : prev.duration.endDate
+              ? calculateDurationDays(prev.startDate, prev.duration.endDate)
+              : 7;
+        return {
+          ...prev,
+          startDate: nextStartDate,
+          duration: {
+            ...prev.duration,
+            type: "endpoint",
+            endDate: calculateEndDateFromDays(nextStartDate, spanDays),
+          },
+        };
+      }
+      return { ...prev, startDate: nextStartDate };
+    });
+    setError(null);
   };
 
   const currentStepIsValid = () => {
@@ -281,25 +316,117 @@ export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTi
                     <button
                       type="button"
                       className={`habit-form__radio-btn-compact t-body ${data.duration.type === "endpoint" ? "habit-form__radio-btn-compact--active" : ""}`}
-                      onClick={() => update({ duration: { type: "endpoint", endDate: getToday() } })}
+                      onClick={() => {
+                        const parsed = Number(durationDaysInput);
+                        const days = Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : 7;
+                        const anchorStart = data.startDate || todayDate;
+                        setDurationDaysInput(String(days));
+                        update({
+                          duration: {
+                            type: "endpoint",
+                            endDate: calculateEndDateFromDays(anchorStart, days),
+                          },
+                        });
+                      }}
                     >
-                      ENDPOINT (Target Goal)
+                      FIXED TERM (Set End Date / Days)
                     </button>
                   </div>
                 </div>
 
-                {data.duration.type === "endpoint" && (
-                  <div className="habit-form__field">
-                    <label className="t-meta">END DATE</label>
-                    <DatePicker
-                      value={data.duration.endDate || getToday()}
-                      onChange={val => update({ duration: { ...data.duration, endDate: val } })}
-                      min={data.startDate || getToday()}
-                      placeholder="SELECT END DATE..."
-                      dailyResetTime={userResetTime}
-                    />
-                  </div>
-                )}
+                {data.duration.type === "endpoint" && (() => {
+                  const anchorStart = data.startDate || todayDate;
+                  const resolvedEndDate = data.duration.endDate || anchorStart;
+                  const resolvedDays = calculateDurationDays(anchorStart, resolvedEndDate);
+                  return (
+                    <div className="habit-form__field">
+                      <label className="t-meta">TERM LENGTH & END DATE</label>
+                      <div className="habit-form__duration-presets">
+                        {[7, 14, 21, 30, 90].map((presetDays) => {
+                          const isSelected = resolvedDays === presetDays;
+                          return (
+                            <button
+                              key={presetDays}
+                              type="button"
+                              className={`habit-form__duration-preset-btn t-meta ${isSelected ? "habit-form__duration-preset-btn--active" : ""}`}
+                              onClick={() => {
+                                setDurationDaysInput(String(presetDays));
+                                update({
+                                  duration: {
+                                    ...data.duration,
+                                    type: "endpoint",
+                                    endDate: calculateEndDateFromDays(anchorStart, presetDays),
+                                  },
+                                });
+                                setError(null);
+                              }}
+                            >
+                              {presetDays}D
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="habit-form__metric-fields">
+                        <div className="habit-form__field">
+                          <label className="t-meta">DAYS (INCLUSIVE)</label>
+                          <input
+                            type="number"
+                            className="t-data habit-form__input"
+                            min={1}
+                            step={1}
+                            value={durationDaysInput}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              setDurationDaysInput(raw);
+                              if (raw.trim() === "") return;
+                              const n = Math.floor(Number(raw));
+                              if (!Number.isFinite(n) || n < 1) return;
+                              update({
+                                duration: {
+                                  ...data.duration,
+                                  type: "endpoint",
+                                  endDate: calculateEndDateFromDays(anchorStart, n),
+                                },
+                              });
+                              setError(null);
+                            }}
+                            onBlur={() => {
+                              const n = Math.floor(Number(durationDaysInput));
+                              if (!Number.isFinite(n) || n < 1) {
+                                setDurationDaysInput(String(resolvedDays));
+                              }
+                            }}
+                          />
+                        </div>
+                        <div className="habit-form__field">
+                          <label className="t-meta">END DATE</label>
+                          <DatePicker
+                            value={resolvedEndDate}
+                            onChange={(val) => {
+                              setDurationDaysInput(String(calculateDurationDays(anchorStart, val)));
+                              update({
+                                duration: {
+                                  ...data.duration,
+                                  type: "endpoint",
+                                  endDate: val,
+                                },
+                              });
+                              setError(null);
+                            }}
+                            min={anchorStart}
+                            placeholder="SELECT END DATE..."
+                            dailyResetTime={userResetTime}
+                          />
+                        </div>
+                      </div>
+
+                      <span className="habit-form__duration-summary t-meta">
+                        ACTIVE {anchorStart} {"\u2192"} {resolvedEndDate} ({resolvedDays} {resolvedDays === 1 ? "DAY" : "DAYS"} • AUTO-ARCHIVES AFTER)
+                      </span>
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Column 3: Schedule & Date */}
@@ -419,7 +546,7 @@ export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTi
                       className={`habit-form__radio-btn-compact t-body ${startDateOption === "today" ? "habit-form__radio-btn-compact--active" : ""}`}
                       onClick={() => {
                         setStartDateOption("today");
-                        update({ startDate: todayDate });
+                        updateStartDate(todayDate);
                       }}
                     >
                       TODAY
@@ -429,7 +556,7 @@ export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTi
                       className={`habit-form__radio-btn-compact t-body ${startDateOption === "tomorrow" ? "habit-form__radio-btn-compact--active" : ""}`}
                       onClick={() => {
                         setStartDateOption("tomorrow");
-                        update({ startDate: tomorrowDate });
+                        updateStartDate(tomorrowDate);
                       }}
                     >
                       TOMORROW
@@ -440,7 +567,7 @@ export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTi
                       onClick={() => {
                         setStartDateOption("custom");
                         const nextDate = data.startDate || todayDate;
-                        update({ startDate: nextDate });
+                        updateStartDate(nextDate);
                       }}
                     >
                       SELECT DATE
@@ -453,7 +580,7 @@ export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTi
                     <label className="t-meta">SPECIFY DATE</label>
                     <DatePicker
                       value={data.startDate || todayDate}
-                      onChange={val => update({ startDate: val })}
+                      onChange={val => updateStartDate(val)}
                       min={todayDate}
                       placeholder="SELECT START DATE..."
                       dailyResetTime={userResetTime}

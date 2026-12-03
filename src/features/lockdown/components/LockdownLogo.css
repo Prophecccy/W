@@ -5,13 +5,17 @@
   justify-content: center;
   margin: 0 auto 28px auto;
   user-select: none;
-  filter: drop-shadow(0 4px 16px rgba(0, 0, 0, 0.6));
 }
 
 .lockdown-logo__svg {
   width: 100%;
   height: 100%;
   overflow: visible;
+  filter: none;
+}
+
+.lockdown-logo svg {
+  filter: none;
 }
 
 /* ─── LAYER 1: Background Grid & Brackets ─── */
@@ -25,12 +29,11 @@
   stroke: var(--border-default);
   stroke-width: 1;
   fill: none;
-  transition: stroke 0.4s ease, filter 0.4s ease;
+  transition: stroke 0.4s ease;
 }
 
 .lockdown-logo--active .logo-hud-bracket {
-  stroke: rgba(232, 115, 108, 0.3);
-  filter: drop-shadow(0 0 4px var(--strike-red));
+  stroke: rgba(232, 115, 108, 0.45);
 }
 
 /* ─── LAYER 3: Concentric Dashed Telemetry Rings ─── */
@@ -41,7 +44,7 @@
   stroke-dasharray: 8 36;
   transform-origin: 50px 50px;
   animation: spinClockwise 25s linear infinite;
-  transition: stroke 0.4s ease;
+  transition: stroke 0.4s ease, opacity 0.4s ease;
 }
 
 .logo-hud-ring-middle {
@@ -51,7 +54,7 @@
   stroke-dasharray: 30 15;
   transform-origin: 50px 50px;
   animation: spinCounter 12s linear infinite;
-  transition: stroke 0.4s ease;
+  transition: stroke 0.4s ease, opacity 0.4s ease;
 }
 
 .logo-hud-ring-inner {
@@ -61,7 +64,7 @@
   stroke-dasharray: 4 8 12 8;
   transform-origin: 50px 50px;
   animation: spinClockwise 18s linear infinite;
-  transition: stroke 0.4s ease;
+  transition: stroke 0.4s ease, opacity 0.4s ease;
 }
 
 /* Active ring speeds and colors */
@@ -112,7 +115,6 @@
   stroke-width: 1.5;
   opacity: 0.2;
   animation: scanlineSweep 4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-  filter: url(#glow-subtle);
   transition: stroke 0.4s ease;
 }
 
@@ -127,20 +129,17 @@
   stroke: var(--border-default);
   stroke-width: 1.5;
   fill: rgba(17, 18, 20, 0.8);
-  filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.5));
-  transition: all 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: stroke 0.4s cubic-bezier(0.4, 0, 0.2, 1), fill 0.4s cubic-bezier(0.4, 0, 0.2, 1), stroke-width 0.4s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .lockdown-logo--inactive:hover .logo-shield-outline {
   stroke: var(--accent);
-  filter: drop-shadow(0 0 8px rgba(var(--accent-rgb), 0.3));
 }
 
 .lockdown-logo--active .logo-shield-outline {
   stroke: var(--strike-red);
   fill: rgba(20, 10, 10, 0.95);
   stroke-width: 2.2;
-  filter: drop-shadow(0 0 12px rgba(232, 115, 108, 0.35));
 }
 
 /* ─── LAYER 6: Mechanical Lock Core ─── */
@@ -162,13 +161,12 @@
 .lockdown-logo--active .logo-shackle {
   stroke: var(--strike-red);
   transform: translateY(0) rotate(0deg);
-  filter: url(#glow-subtle);
 }
 
 .logo-lock-body {
   fill: var(--bg-elevated);
   stroke: var(--border-default);
-  transition: all 0.4s ease;
+  transition: fill 0.4s ease, stroke 0.4s ease;
 }
 
 .lockdown-logo--inactive:hover .logo-lock-body {
@@ -178,7 +176,6 @@
 .lockdown-logo--active .logo-lock-body {
   fill: rgba(232, 115, 108, 0.1);
   stroke: var(--strike-red);
-  filter: drop-shadow(0 0 4px rgba(232, 115, 108, 0.3));
 }
 
 .logo-lock-core {

@@ -3,11 +3,16 @@ import {
   Shield, ShieldOff, Check, X, Gamepad2, MessageCircle, MessageSquare, Tv, Globe, Lock, ShoppingBag, Newspaper, Cpu, Plus, Minus, ChevronDown
 } from "lucide-react";
 import { useLockdown } from "../../lockdown/hooks/useLockdown";
+import { getActiveSchedules } from "../../lockdown/services/lockdownService";
 import { LOCKDOWN_PRESETS, LOCKDOWN_DURATIONS } from "../../lockdown/types";
 import { LockdownLogo } from "./LockdownLogo";
 import { TimeInput } from "../../../shared/components/RadialTimePicker/TimeInput";
 import { sanitizeText } from "../../../shared/utils/security";
 import "./LockdownPage.css";
+
+function emitLockdownToast(detail: string) {
+  window.dispatchEvent(new CustomEvent("w:toast", { detail }));
+}
 
 function getAppIcon(appName: string) {
   const name = appName.toLowerCase();
@@ -240,24 +245,46 @@ export function LockdownPage() {
   const [expandedSchedulePresets, setExpandedSchedulePresets] = useState<Set<string>>(new Set());
   const [scheduleCustoms, setScheduleCustoms] = useState<string[]>([]);
   const [scheduleCustomInput, setScheduleCustomInput] = useState("");
+  const [pendingScheduleId, setPendingScheduleId] = useState<string | null>(null);
+  const [isSubmittingLockdown, setIsSubmittingLockdown] = useState(false);
+  const [isStoppingSchedules, setIsStoppingSchedules] = useState(false);
+  const [scheduleClockTick, setScheduleClockTick] = useState(0);
+
+  // Refresh active schedule status on minute boundaries without 1Hz global rerenders
+  useEffect(() => {
+    const interval = setInterval(() => {
+      setScheduleClockTick((t) => (t + 1) % 10000);
+    }, 15_000);
+    return () => clearInterval(interval);
+  }, []);
 
   // Dynamic contrast theme color generator matching or contrasting with user picked --accent color
   useEffect(() => {
+    let lastAccent: string | null = null;
     const updateLockdownColor = () => {
-      const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
+      const root = document.documentElement;
+      const accent = getComputedStyle(root).getPropertyValue("--accent").trim();
+      if (accent === lastAccent) return;
+      lastAccent = accent;
+
+      let nextColor = "var(--strike-red)";
+      let nextRgb = "232, 115, 108";
       if (accent && accent.startsWith("#")) {
         const comp = getComplementaryColor(accent);
-        document.documentElement.style.setProperty("--lockdown-color", comp.hsl);
-        document.documentElement.style.setProperty("--lockdown-color-rgb", comp.rgb);
-      } else {
-        // Fallback to strike-red
-        document.documentElement.style.setProperty("--lockdown-color", "var(--strike-red)");
-        document.documentElement.style.setProperty("--lockdown-color-rgb", "232, 115, 108");
+        nextColor = comp.hsl;
+        nextRgb = comp.rgb;
+      }
+
+      if (root.style.getPropertyValue("--lockdown-color").trim() !== nextColor) {
+        root.style.setProperty("--lockdown-color", nextColor);
+      }
+      if (root.style.getPropertyValue("--lockdown-color-rgb").trim() !== nextRgb) {
+        root.style.setProperty("--lockdown-color-rgb", nextRgb);
       }
     };
 
     updateLockdownColor();
-    
+
     // Observe style attribute changes on documentElement
     const observer = new MutationObserver(updateLockdownColor);
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
@@ -378,25 +405,8 @@ export function LockdownPage() {
   };
 
   // ── Scheduled Lockdown Helpers & State ──────────────────────────
-  const activeSchedules = schedules.filter((s) => {
-    if (!s.enabled) return false;
-    const now = new Date();
-    const currentMinutes = now.getHours() * 60 + now.getMinutes();
-    const currentDay = now.getDay();
-    if (!s.days.includes(currentDay)) return false;
-
-    const [startH, startM] = s.startTime.split(":").map(Number);
-    const [endH, endM] = s.endTime.split(":").map(Number);
-    const startMin = startH * 60 + startM;
-    const endMin = endH * 60 + endM;
-
-    if (startMin <= endMin) {
-      return currentMinutes >= startMin && currentMinutes < endMin;
-    } else {
-      // Overnight schedule
-      return currentMinutes >= startMin || currentMinutes < endMin;
-    }
-  });
+  void scheduleClockTick;
+  const activeSchedules = getActiveSchedules(schedules);
 
   const isScheduleActive = activeSchedules.length > 0;
   const isAnyLockdownActive = isActive || isScheduleActive;
@@ -472,93 +482,112 @@ export function LockdownPage() {
     };
 
     const nextSchedules = [...schedules, newSchedule];
-    await saveSchedules(nextSchedules);
-
-    // Reset form
-    setShowScheduleForm(false);
-    setScheduleName("");
-    setScheduleStartTime("09:00");
-    setScheduleEndTime("17:00");
-    setScheduleDays([1, 2, 3, 4, 5]);
-    setScheduleApps([]);
-    setScheduleCustoms([]);
-    setExpandedSchedulePresets(new Set());
+    try {
+      await saveSchedules(nextSchedules);
+      // Reset form
+      setShowScheduleForm(false);
+      setScheduleName("");
+      setScheduleStartTime("09:00");
+      setScheduleEndTime("17:00");
+      setScheduleDays([1, 2, 3, 4, 5]);
+      setScheduleApps([]);
+      setScheduleCustoms([]);
+      setExpandedSchedulePresets(new Set());
+    } catch (err) {
+      console.error("[LockdownPage] Failed to save schedule:", err);
+      emitLockdownToast("[ ERROR: FAILED TO SAVE SCHEDULE ]");
+    }
   };
 
   const handleDeleteSchedule = async (id: string) => {
-    const nextSchedules = schedules.filter((s) => s.id !== id);
-    await saveSchedules(nextSchedules);
-
-    if (!isActive) {
-      try {
-        const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-        const overlay = await WebviewWindow.getByLabel("block-overlay");
-        if (overlay) {
-          await overlay.hide();
-        }
-      } catch {}
+    if (pendingScheduleId) return;
+    setPendingScheduleId(id);
+    try {
+      const nextSchedules = schedules.filter((s) => s.id !== id);
+      await saveSchedules(nextSchedules);
+    } catch (err) {
+      console.error("[LockdownPage] Failed to delete schedule:", err);
+      emitLockdownToast("[ ERROR: FAILED TO DELETE SCHEDULE ]");
+    } finally {
+      setPendingScheduleId((cur) => (cur === id ? null : cur));
     }
   };
 
   const handleToggleScheduleEnabled = async (id: string) => {
+    if (pendingScheduleId) return;
     const target = schedules.find((s) => s.id === id);
-    const nextEnabled = target ? !target.enabled : false;
-    const nextSchedules = schedules.map((s) =>
-      s.id === id ? { ...s, enabled: !s.enabled } : s
-    );
-    await saveSchedules(nextSchedules);
-
-    if (!nextEnabled && !isActive) {
-      try {
-        const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-        const overlay = await WebviewWindow.getByLabel("block-overlay");
-        if (overlay) {
-          await overlay.hide();
-        }
-      } catch {}
+    if (!target) return;
+    const nextEnabled = !target.enabled;
+    setPendingScheduleId(id);
+    try {
+      const nextSchedules = schedules.map((s) =>
+        s.id === id ? { ...s, enabled: nextEnabled } : s
+      );
+      await saveSchedules(nextSchedules);
+      emitLockdownToast(
+        `[ SCHEDULE ${nextEnabled ? "ENABLED" : "DISABLED"}: ${target.name.toUpperCase()} ]`
+      );
+    } catch (err) {
+      console.error("[LockdownPage] Failed to toggle schedule:", err);
+      emitLockdownToast("[ ERROR: FAILED TO UPDATE SCHEDULE ]");
+    } finally {
+      setPendingScheduleId((cur) => (cur === id ? null : cur));
     }
   };
 
   const handleStopActiveSchedules = async (targetScheduleId?: string) => {
+    if (isStoppingSchedules) return;
     const idsToStop = targetScheduleId
       ? [targetScheduleId]
       : activeSchedules.map((s) => s.id);
-
-    const nextSchedules = schedules.map((s) =>
-      idsToStop.includes(s.id) ? { ...s, enabled: false } : s
-    );
-    await saveSchedules(nextSchedules);
-
-    if (!isActive) {
-      try {
-        const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-        const overlay = await WebviewWindow.getByLabel("block-overlay");
-        if (overlay) {
-          await overlay.hide();
-        }
-      } catch {}
-    }
+    if (idsToStop.length === 0) return;
 
     const stoppedNames = targetScheduleId
       ? schedules.find((s) => s.id === targetScheduleId)?.name.toUpperCase()
       : activeSchedules.map((s) => s.name.toUpperCase()).join(", ");
 
-    window.dispatchEvent(
-      new CustomEvent("w:toast", {
-        detail: `[ SCHEDULE DEACTIVATED: ${stoppedNames || "AUTOPILOT"} ]`
-      })
-    );
+    setIsStoppingSchedules(true);
+    try {
+      const nextSchedules = schedules.map((s) =>
+        idsToStop.includes(s.id) ? { ...s, enabled: false } : s
+      );
+      await saveSchedules(nextSchedules);
+      emitLockdownToast(`[ SCHEDULE DEACTIVATED: ${stoppedNames || "AUTOPILOT"} ]`);
+    } catch (err) {
+      console.error("[LockdownPage] Failed to stop active schedules:", err);
+      emitLockdownToast("[ ERROR: FAILED TO STOP SCHEDULE ]");
+    } finally {
+      setIsStoppingSchedules(false);
+    }
   };
 
   // ── Handlers ───────────────────────────────────────────────────
   const handleActivate = async () => {
+    if (isSubmittingLockdown || loading) return;
     const blocklist = computeBlocklist();
     if (blocklist.length === 0) return;
-    await activate(blocklist, selectedDuration);
+    setIsSubmittingLockdown(true);
+    try {
+      await activate(blocklist, selectedDuration);
+    } catch (err) {
+      console.error("[LockdownPage] Failed to activate lockdown:", err);
+      emitLockdownToast("[ ERROR: FAILED TO ACTIVATE LOCKDOWN ]");
+    } finally {
+      setIsSubmittingLockdown(false);
+    }
   };
 
   const handleDeactivate = async () => {
-    await deactivate();
+    if (isSubmittingLockdown || loading) return;
+    setIsSubmittingLockdown(true);
+    try {
+      await deactivate();
+    } catch (err) {
+      console.error("[LockdownPage] Failed to deactivate lockdown:", err);
+      emitLockdownToast("[ ERROR: FAILED TO DEACTIVATE LOCKDOWN ]");
+    } finally {
+      setIsSubmittingLockdown(false);
+    }
   };
 
   const fullBlocklist = computeBlocklist();
@@ -644,12 +673,15 @@ export function LockdownPage() {
                     <button
                       className="lockdown-activate-btn lockdown-activate-btn--stop-schedule"
                       onClick={() => handleStopActiveSchedules()}
+                      disabled={isStoppingSchedules}
                       style={{ width: "100%", justifyContent: "center" }}
                     >
                       <ShieldOff size={14} />
-                      {activeSchedules.length > 1
-                        ? "STOP ACTIVE SCHEDULES"
-                        : `STOP SCHEDULE (${activeSchedules[0]?.name.toUpperCase() || "AUTOPILOT"})`}
+                      {isStoppingSchedules
+                        ? "STOPPING SCHEDULE..."
+                        : activeSchedules.length > 1
+                          ? "STOP ACTIVE SCHEDULES"
+                          : `STOP SCHEDULE (${activeSchedules[0]?.name.toUpperCase() || "AUTOPILOT"})`}
                     </button>
                   )}
 
@@ -657,10 +689,11 @@ export function LockdownPage() {
                     <button
                       className="lockdown-activate-btn lockdown-activate-btn--stop"
                       onClick={handleDeactivate}
+                      disabled={isSubmittingLockdown}
                       style={{ width: "100%", justifyContent: "center" }}
                     >
                       <ShieldOff size={14} />
-                      DEACTIVATE MANUAL LOCKDOWN
+                      {isSubmittingLockdown ? "DEACTIVATING..." : "DEACTIVATE MANUAL LOCKDOWN"}
                     </button>
                   )}
                 </div>
@@ -671,12 +704,16 @@ export function LockdownPage() {
                     <button
                       className="lockdown-activate-btn lockdown-activate-btn--start"
                       onClick={handleActivate}
-                      disabled={fullBlocklist.length === 0}
+                      disabled={fullBlocklist.length === 0 || isSubmittingLockdown}
                       title={fullBlocklist.length === 0 ? "Select at least one app to block below" : ""}
                       style={{ width: "100%", justifyContent: "center", marginBottom: "16px" }}
                     >
                       <Shield size={14} />
-                      {isScheduleActive ? "START ADDITIONAL LOCKDOWN" : "ACTIVATE LOCKDOWN"}
+                      {isSubmittingLockdown
+                        ? "ACTIVATING..."
+                        : isScheduleActive
+                          ? "START ADDITIONAL LOCKDOWN"
+                          : "ACTIVATE LOCKDOWN"}
                     </button>
 
                     <div className="lockdown-duration-section">
@@ -948,6 +985,7 @@ export function LockdownPage() {
                           {/* Enable/Disable Toggle */}
                           <button
                             onClick={() => handleToggleScheduleEnabled(s.id)}
+                            disabled={pendingScheduleId === s.id}
                             style={{
                               padding: "4px 8px",
                               borderRadius: "4px",
@@ -956,20 +994,23 @@ export function LockdownPage() {
                               color: s.enabled ? "var(--lockdown-color, var(--strike-red))" : "var(--text-muted)",
                               fontSize: "10px",
                               fontWeight: "bold",
-                              cursor: "pointer"
+                              cursor: pendingScheduleId === s.id ? "wait" : "pointer",
+                              opacity: pendingScheduleId === s.id ? 0.6 : 1
                             }}
                           >
-                            {s.enabled ? "ENABLED" : "DISABLED"}
+                            {pendingScheduleId === s.id ? "SYNCING..." : s.enabled ? "ENABLED" : "DISABLED"}
                           </button>
 
                           {/* Delete Button */}
                           <button
                             onClick={() => handleDeleteSchedule(s.id)}
+                            disabled={pendingScheduleId === s.id}
                             style={{
                               background: "transparent",
                               border: "none",
                               color: "rgba(255,255,255,0.3)",
-                              cursor: "pointer"
+                              cursor: pendingScheduleId === s.id ? "wait" : "pointer",
+                              opacity: pendingScheduleId === s.id ? 0.5 : 1
                             }}
                           >
                             <X size={14} />

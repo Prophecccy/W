@@ -127,4 +127,13 @@ describe("Interval Habit Analytics", () => {
     expect(analytics.timeOfDayDistribution[20]).toBe(1);
     expect(analytics.completionRateAllTime).toBeGreaterThan(0);
   });
+
+  it("caps interval completion rate at endpoint endDate", () => {
+    const endedHabit = makeHabit({
+      startDate: "2026-08-01",
+      duration: { type: "endpoint", endDate: "2026-08-10" },
+    });
+    const rate = getIntervalHabitCompletionRate(logs, endedHabit, "2026-08-01", "2026-08-31");
+    expect(rate).toBe(100);
+  });
 });

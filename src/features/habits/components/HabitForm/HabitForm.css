@@ -335,6 +335,44 @@
   gap: 12px;
 }
 
+.habit-form__duration-presets {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+}
+
+.habit-form__duration-preset-btn {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  padding: 7px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 11px;
+  text-align: center;
+  transition: all var(--transition-fast);
+}
+
+.habit-form__duration-preset-btn:hover {
+  border-color: var(--border-hover);
+  color: var(--text-primary);
+}
+
+.habit-form__duration-preset-btn--active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: rgba(var(--accent-rgb, 91, 141, 239), 0.12);
+  font-weight: bold;
+}
+
+.habit-form__duration-summary {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-muted);
+  letter-spacing: 0.4px;
+}
+
 /* Grouping Selection grid */
 .habit-form__group-grid {
   display: grid;

@@ -9,10 +9,10 @@ import { GroupManager } from './GroupManager/GroupManager';
 import { HabitGroupHeader } from './HabitGroupHeader/HabitGroupHeader';
 import { Habit, HabitLog, HabitGroup } from '../types';
 import { HabitDetail } from './HabitDetail/HabitDetail';
-import { getHabits, createHabit, deleteHabit } from '../services/habitService';
+import { getHabits, createHabit, deleteHabit, archiveExpiredEndpointHabits } from '../services/habitService';
 import { getGroups, createGroup, sanitizeGroupName } from '../services/groupService';
 import { getTodayLog, completeHabit, uncompleteHabit, getLogRange } from '../services/logService';
-import { isHabitScheduledToday, isHabitResting, getNextSpecificDueDate } from '../utils/scheduleEngine';
+import { isHabitScheduledToday, isHabitResting, getNextSpecificDueDate, isHabitEnded } from '../utils/scheduleEngine';
 import { getToday } from '../../../shared/utils/dateUtils';
 import { LucideIcon } from '../../../shared/components/IconPicker/LucideIcon';
 import { useRiskEngine } from '../hooks/useRiskEngine';
@@ -49,17 +49,19 @@ export function HabitsPage() {
     async function loadData() {
       try {
         const fetchedHabits = await getHabits();
+        archiveExpiredEndpointHabits(fetchedHabits, today).catch(() => {});
+        const activeHabits = fetchedHabits.filter((h) => !isHabitEnded(h, today));
         const fetchedLog = await getTodayLog(userDoc?.settings?.dailyResetTime);
         const fetchedGroups = await getGroups();
 
-        setHabits(fetchedHabits);
+        setHabits(activeHabits);
         setGroups(fetchedGroups);
         setLog(fetchedLog);
 
         const weeklyResetDay = userDoc?.settings?.weeklyResetDay ?? 1;
         let minStart = today;
         let hasMulti = false;
-        for (const h of fetchedHabits) {
+        for (const h of activeHabits) {
           if (!isMultiDayMetric(h)) continue;
           hasMulti = true;
           const start = getPeriodStart(h, today, weeklyResetDay);
@@ -173,6 +175,7 @@ export function HabitsPage() {
     const weeklyResetDay = userDoc?.settings?.weeklyResetDay ?? 1;
 
     habits.forEach(h => {
+      if (isHabitEnded(h, today)) return;
       const isComplete = isHabitCompletedInPeriod(h, today, weeklyResetDay, log, periodLogs, userDoc?.settings?.dailyResetTime);
 
       if (h.type === 'limiter') {

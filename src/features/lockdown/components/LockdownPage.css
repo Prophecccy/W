@@ -92,6 +92,7 @@
   background: rgba(var(--lockdown-color-rgb), 0.15);
   color: var(--lockdown-color);
   border: 1px solid rgba(var(--lockdown-color-rgb), 0.3);
+  box-shadow: 0 0 12px rgba(var(--lockdown-color-rgb), 0.14);
   animation: lockdownPulse 2s ease-in-out infinite;
 }
 
@@ -109,8 +110,8 @@
 }
 
 @keyframes lockdownPulse {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(var(--lockdown-color-rgb), 0.3); }
-  50% { box-shadow: 0 0 20px 4px rgba(var(--lockdown-color-rgb), 0.15); }
+  0%, 100% { opacity: 0.85; }
+  50% { opacity: 1; }
 }
 
 .lockdown-hero__timer {
@@ -672,7 +673,7 @@
 
 @keyframes telemetryPulseText {
   0%, 100% { opacity: 0.65; }
-  50% { opacity: 1; text-shadow: 0 0 8px rgba(var(--lockdown-color-rgb), 0.4); }
+  50% { opacity: 1; }
 }
 
 /* Simulated Matrix Terminal Logs */
@@ -785,17 +786,17 @@
   gap: 6px;
   padding: 10px 12px;
   background: rgba(var(--lockdown-color-rgb), 0.04);
-  border: 1px dashed rgba(var(--lockdown-color-rgb), 0.2);
+  border: 1px dashed rgba(var(--lockdown-color-rgb), 0.25);
   border-radius: 4px;
   font-family: "Departure Mono", monospace;
   font-size: 10px;
   color: var(--text-secondary);
-  animation: targetGlowPulse 3s ease-in-out infinite;
 }
 
 .blocked-target-icon {
   color: rgba(255, 255, 255, 0.5);
   flex-shrink: 0;
+  filter: none;
 }
 
 .blocked-target-indicator {
@@ -821,11 +822,6 @@
   padding: 24px 0;
   font-size: 10px;
   letter-spacing: 1px;
-}
-
-@keyframes targetGlowPulse {
-  0%, 100% { border-color: rgba(var(--lockdown-color-rgb), 0.15); box-shadow: none; }
-  50% { border-color: rgba(var(--lockdown-color-rgb), 0.4); box-shadow: 0 0 8px rgba(var(--lockdown-color-rgb), 0.08); }
 }
 
 @keyframes indicatorBlink {

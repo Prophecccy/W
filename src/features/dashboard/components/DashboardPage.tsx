@@ -6,12 +6,12 @@ import { TodoCard } from '../../todos/components/TodoCard/TodoCard';
 import { DailyNote } from '../../habits/components/DailyNote/DailyNote';
 import { Habit, HabitLog, HabitGroup } from '../../habits/types';
 import { Todo } from '../../todos/types';
-import { getHabits, deleteHabit } from '../../habits/services/habitService';
+import { getHabits, deleteHabit, archiveExpiredEndpointHabits } from '../../habits/services/habitService';
 import { getGroups } from '../../habits/services/groupService';
 import { getTodayLog, getLogRange, completeHabit, uncompleteHabit } from '../../habits/services/logService';
 import { getLocalNote } from '../../logs/services/localLogService';
 import { getTodos, completeTodo, completeNumberedTodoFull, incrementNumberedTodo, deleteTodo } from '../../todos/services/todoService';
-import { isHabitScheduledToday, isHabitResting } from '../../habits/utils/scheduleEngine';
+import { isHabitScheduledToday, isHabitResting, isHabitWithinActiveWindow } from '../../habits/utils/scheduleEngine';
 import { HabitDetail } from '../../habits/components/HabitDetail/HabitDetail';
 import { useLogicalToday } from '../../../shared/hooks/useLogicalToday';
 import { User } from '../../../shared/types';
@@ -28,7 +28,6 @@ interface DashboardOutlet {
 }
 
 export function DashboardPage() {
-  const navigate = useNavigate();
   const { userDoc, gapResult } = useOutletContext<DashboardOutlet>();
   const { isMobile } = useDeviceContext();
 
@@ -37,6 +36,11 @@ export function DashboardPage() {
     return <MobileDashboard userDoc={userDoc} gapResult={gapResult} />;
   }
 
+  return <DesktopDashboard userDoc={userDoc} />;
+}
+
+function DesktopDashboard({ userDoc }: { userDoc: User }) {
+  const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
   const [habits, setHabits] = useState<Habit[]>([]);
   const [log, setLog] = useState<HabitLog | null>(null);
@@ -116,12 +120,16 @@ export function DashboardPage() {
           getTodayLog(userDoc?.settings?.dailyResetTime),
           getTodos(),
           getGroups(),
-          getLocalNote(today)
+          getLocalNote(today).catch((err) => {
+            console.warn("[DashboardPage] Failed to load local note:", err);
+            return "";
+          })
         ]);
         if (!active) return;
         fetchedLog.notes = localNote;
-        
-        const activeHabits = fetchedHabits.filter(h => !h.startDate || h.startDate <= today);
+        archiveExpiredEndpointHabits(fetchedHabits, today).catch(() => {});
+
+        const activeHabits = fetchedHabits.filter((h) => isHabitWithinActiveWindow(h, today));
         setHabits(activeHabits);
         setGroups(fetchedGroups);
         setLog(fetchedLog);

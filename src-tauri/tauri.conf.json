@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "W",
-  "version": "2.0.3",
+  "version": "2.0.4",
   "identifier": "com.wapp.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -59,6 +59,21 @@
         "alwaysOnTop": false
       },
       {
+        "label": "block-overlay",
+        "title": "",
+        "url": "/block-overlay",
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "visible": false,
+        "skipTaskbar": true,
+        "resizable": false,
+        "alwaysOnTop": true,
+        "focus": false,
+        "focusable": true,
+        "closable": false
+      },
+      {
         "label": "tray-menu",
         "title": "W Tray",
         "url": "/tray-menu",
@@ -77,7 +92,7 @@
     ],
 
     "security": {
-      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: https: data:; font-src 'self' data:; connect-src 'self' https://accounts.google.com https://www.googleapis.com https://oauth2.googleapis.com https://github.com https://api.github.com https://api.groq.com https://huggingface.co https://*.huggingface.co https://cdn-lfs.huggingface.co https://hf.co https://*.hf.co https://cdn.jsdelivr.net;",
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: https: data: blob:; font-src 'self' data:; connect-src 'self' https://accounts.google.com https://www.googleapis.com https://oauth2.googleapis.com https://github.com https://api.github.com https://api.groq.com https://huggingface.co https://*.huggingface.co https://cdn-lfs.huggingface.co https://hf.co https://*.hf.co https://cdn.jsdelivr.net;",
       "assetProtocol": {
         "enable": true,
         "scope": ["$APPDATA/**", "$RESOURCE/**"]

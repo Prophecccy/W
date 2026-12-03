@@ -1,6 +1,7 @@
 import { db, auth, collection, doc, getDocs, getDoc, addDoc, updateDoc, deleteDoc, query, where, orderBy, writeBatch } from "../../../shared/config/firebase";
 import { sanitizeText } from "../../../shared/utils/security";
 import { Habit } from "../types";
+import { isHabitEnded } from "../utils/scheduleEngine";
 
 function uid(): string {
   const u = auth.currentUser;
@@ -82,6 +83,8 @@ export async function updateHabit(
 
 // ─── Archive ─────────────────────────────────────────────────────
 
+const archivingExpiredIds = new Set<string>();
+
 export async function archiveHabit(habitId: string): Promise<void> {
   const userId = uid();
   const docRef = doc(db, "users", userId, "habits", habitId);
@@ -90,6 +93,45 @@ export async function archiveHabit(habitId: string): Promise<void> {
     isArchived: true,
     archivedAt: Date.now(),
   });
+}
+
+/**
+ * Automatically archives active habits whose fixed endpoint endDate has passed (`todayStr > endDate`).
+ * Uses an in-flight guard so concurrent UI listeners do not issue duplicate writes.
+ */
+export async function archiveExpiredEndpointHabits(
+  habits: Habit[],
+  todayStr: string
+): Promise<string[]> {
+  const expired = habits.filter(
+    (h) =>
+      h.isActive &&
+      !h.isArchived &&
+      isHabitEnded(h, todayStr) &&
+      !archivingExpiredIds.has(h.id)
+  );
+  if (expired.length === 0) return [];
+
+  expired.forEach((h) => archivingExpiredIds.add(h.id));
+  try {
+    const userId = uid();
+    const now = Date.now();
+    const batch = writeBatch(db);
+    for (const h of expired) {
+      batch.update(doc(db, "users", userId, "habits", h.id), {
+        isActive: false,
+        isArchived: true,
+        archivedAt: now,
+      });
+    }
+    await batch.commit();
+    return expired.map((h) => h.id);
+  } catch (err) {
+    console.warn("[habitService] Failed to auto-archive expired endpoint habits:", err);
+    return [];
+  } finally {
+    expired.forEach((h) => archivingExpiredIds.delete(h.id));
+  }
 }
 
 // ─── Delete ──────────────────────────────────────────────────────
