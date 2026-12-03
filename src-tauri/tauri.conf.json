@@ -23,22 +23,6 @@
         "visible": true
       },
       {
-        "label": "sticky-overlay",
-        "title": "Sticky Notes",
-        "url": "/sticky-canvas",
-        "decorations": false,
-        "transparent": true,
-        "shadow": false,
-        "maximized": false,
-        "visible": false,
-        "skipTaskbar": true,
-        "focus": false,
-        "focusable": false,
-        "alwaysOnTop": false,
-        "closable": false,
-        "resizable": false
-      },
-      {
         "label": "widget",
         "title": "Widget",
         "url": "/widget",
@@ -57,37 +41,6 @@
         "focusable": false,
         "focus": false,
         "alwaysOnTop": false
-      },
-      {
-        "label": "block-overlay",
-        "title": "",
-        "url": "/block-overlay",
-        "decorations": false,
-        "transparent": true,
-        "shadow": false,
-        "visible": false,
-        "skipTaskbar": true,
-        "resizable": false,
-        "alwaysOnTop": true,
-        "focus": true,
-        "focusable": true,
-        "closable": false
-      },
-      {
-        "label": "tray-menu",
-        "title": "W Tray",
-        "url": "/tray-menu",
-        "decorations": false,
-        "transparent": true,
-        "shadow": false,
-        "width": 250,
-        "height": 215,
-        "visible": false,
-        "skipTaskbar": true,
-        "alwaysOnTop": true,
-        "focus": true,
-        "focusable": true,
-        "resizable": false
       }
     ],
 

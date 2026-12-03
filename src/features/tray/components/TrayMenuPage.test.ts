@@ -7,7 +7,7 @@ import { TrayMenuPage } from "./TrayMenuPage";
 import { BlockOverlay } from "../../lockdown/components/BlockOverlay";
 
 describe("Hidden overlay idle behavior", () => {
-  it("exports TrayMenuPage function component and renders empty when hidden at boot", () => {
+  it("exports TrayMenuPage function component and lazy-guards SSR render cleanly", () => {
     expect(typeof TrayMenuPage).toBe("function");
     expect(renderToStaticMarkup(createElement(TrayMenuPage))).toBe("");
   });

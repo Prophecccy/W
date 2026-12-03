@@ -61,6 +61,91 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+#[cfg(target_os = "windows")]
+fn get_descendant_pids(root_pid: u32) -> Vec<u32> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW,
+        PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    };
+
+    let mut links: Vec<(u32, u32)> = Vec::new();
+    unsafe {
+        if let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
+            let mut pe = PROCESSENTRY32W::default();
+            pe.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            if Process32FirstW(snapshot, &mut pe).is_ok() {
+                loop {
+                    links.push((pe.th32ParentProcessID, pe.th32ProcessID));
+                    if Process32NextW(snapshot, &mut pe).is_err() {
+                        break;
+                    }
+                }
+            }
+            let _ = CloseHandle(snapshot);
+        }
+    }
+
+    let mut result = vec![root_pid];
+    let mut idx = 0;
+    while idx < result.len() {
+        let parent = result[idx];
+        for &(p, child) in &links {
+            if p == parent && !result.contains(&child) {
+                result.push(child);
+            }
+        }
+        idx += 1;
+    }
+    result
+}
+
+/// Reclaims cold physical pages across w-app and its EdgeWebView2 child processes without throttling CPU priority.
+pub fn trim_app_working_sets() {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
+        use windows::Win32::System::Threading::{
+            GetCurrentProcessId, OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_SET_QUOTA,
+        };
+
+        let root_pid = unsafe { GetCurrentProcessId() };
+        for pid in get_descendant_pids(root_pid) {
+            unsafe {
+                if let Ok(handle) = OpenProcess(
+                    PROCESS_QUERY_INFORMATION | PROCESS_SET_QUOTA,
+                    false,
+                    pid,
+                ) {
+                    let _ = EmptyWorkingSet(handle);
+                    let _ = CloseHandle(handle);
+                }
+            }
+        }
+    }
+}
+
+pub fn trim_app_working_sets_delayed(delay_ms: u64) {
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+        trim_app_working_sets();
+    });
+}
+
+fn schedule_tray_menu_destroy(app: &tauri::AppHandle) {
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        if let Some(win) = handle.get_webview_window("tray-menu") {
+            if !win.is_visible().unwrap_or(false) {
+                let _ = win.destroy();
+                trim_app_working_sets_delayed(150);
+            }
+        }
+    });
+}
+
 pub(crate) fn require_window_label(
     window: &tauri::WebviewWindow,
     allowed: &[&str],
@@ -131,6 +216,7 @@ fn tray_show_main(
     if let Some(win) = app.get_webview_window("tray-menu") {
         let _ = win.hide();
     }
+    schedule_tray_menu_destroy(&app);
     if let Some(main_window) = app.get_webview_window("main") {
         let _ = app.emit_to("main", "window-visibility", true);
         let _ = main_window.unminimize();
@@ -162,6 +248,7 @@ fn tray_toggle_widget(
         if win.is_visible().unwrap_or(false) {
             let _ = win.hide();
             new_state = false;
+            trim_app_working_sets_delayed(250);
         } else {
             let _ = win.show();
             let _ = workerw::pin_widget_bottom_inner(&app);
@@ -172,6 +259,7 @@ fn tray_toggle_widget(
     if let Some(win) = app.get_webview_window("tray-menu") {
         let _ = win.hide();
     }
+    schedule_tray_menu_destroy(&app);
     Ok(new_state)
 }
 
@@ -181,21 +269,26 @@ fn tray_toggle_sticky(
     app: tauri::AppHandle,
 ) -> Result<bool, String> {
     require_window_label(&window, &["tray-menu"])?;
-    let mut new_state = false;
-    if let Some(win) = app.get_webview_window("sticky-overlay") {
+    let new_state = if let Some(win) = app.get_webview_window("sticky-overlay") {
         if win.is_visible().unwrap_or(false) {
             let _ = win.hide();
-            new_state = false;
+            let _ = win.destroy();
+            trim_app_working_sets_delayed(250);
+            false
         } else {
             let _ = win.show();
             let _ = workerw::pin_widget_bottom_inner(&app);
-            new_state = true;
+            true
         }
-    }
+    } else {
+        let _ = app.emit_to("main", "w:launch-sticky", ());
+        true
+    };
     let _ = app.emit_to("tray-menu", "tray-menu-visibility", false);
     if let Some(win) = app.get_webview_window("tray-menu") {
         let _ = win.hide();
     }
+    schedule_tray_menu_destroy(&app);
     Ok(new_state)
 }
 
@@ -209,6 +302,7 @@ fn tray_hide_menu(
     if let Some(win) = app.get_webview_window("tray-menu") {
         let _ = win.hide();
     }
+    schedule_tray_menu_destroy(&app);
     Ok(())
 }
 
@@ -222,6 +316,7 @@ fn tray_quit_app(
     if let Some(win) = app.get_webview_window("tray-menu") {
         let _ = win.hide();
     }
+    schedule_tray_menu_destroy(&app);
     let _ = app.emit("w_quit_requested", ());
     let app_clone = app.clone();
     std::thread::spawn(move || {
@@ -435,46 +530,84 @@ pub fn run() {
                                 if tray_win.is_visible().unwrap_or(false) {
                                     let _ = tray_win.emit("tray-menu-visibility", false);
                                     let _ = tray_win.hide();
+                                    schedule_tray_menu_destroy(&app);
                                     return;
                                 }
+                            }
 
-                                let scale_factor = tray_win.scale_factor().unwrap_or(1.0);
-                                let phys_w = (250.0 * scale_factor) as i32;
-                                let phys_h = (215.0 * scale_factor) as i32;
+                            let click_x = position.x as i32;
+                            let click_y = position.y as i32;
 
-                                let click_x = position.x as i32;
-                                let click_y = position.y as i32;
+                            let monitor = app
+                                .available_monitors()
+                                .ok()
+                                .and_then(|mons| {
+                                    mons.into_iter().find(|m| {
+                                        let p = m.position();
+                                        let s = m.size();
+                                        click_x >= p.x
+                                            && click_x < p.x + s.width as i32
+                                            && click_y >= p.y
+                                            && click_y < p.y + s.height as i32
+                                    })
+                                })
+                                .or_else(|| app.primary_monitor().ok().flatten());
 
-                                let monitor = tray_win.current_monitor().ok().flatten().or_else(|| app.primary_monitor().ok().flatten());
-                                let (mon_x, mon_y, mon_w, mon_h) = if let Some(m) = monitor {
-                                    let p = m.position();
-                                    let s = m.size();
-                                    (p.x, p.y, s.width as i32, s.height as i32)
-                                } else {
-                                    (0, 0, 1920, 1080)
-                                };
+                            let scale_factor = monitor.as_ref().map(|m| m.scale_factor()).unwrap_or(1.0);
+                            let phys_w = (250.0 * scale_factor) as i32;
+                            let phys_h = (215.0 * scale_factor) as i32;
 
-                                let mut target_x = click_x - (phys_w / 2);
-                                let mut target_y = click_y - phys_h - 10;
+                            let (mon_x, mon_y, mon_w, mon_h) = if let Some(m) = monitor {
+                                let p = m.position();
+                                let s = m.size();
+                                (p.x, p.y, s.width as i32, s.height as i32)
+                            } else {
+                                (0, 0, 1920, 1080)
+                            };
 
-                                if target_y < mon_y {
-                                    target_y = click_y + 10;
-                                }
+                            let mut target_x = click_x - (phys_w / 2);
+                            let mut target_y = click_y - phys_h - 10;
 
-                                if target_x + phys_w > mon_x + mon_w - 10 {
-                                    target_x = mon_x + mon_w - phys_w - 10;
-                                }
-                                if target_x < mon_x + 10 {
-                                    target_x = mon_x + 10;
-                                }
+                            if target_y < mon_y {
+                                target_y = click_y + 10;
+                            }
 
-                                if target_y + phys_h > mon_y + mon_h - 10 {
-                                    target_y = mon_y + mon_h - phys_h - 10;
-                                }
-                                if target_y < mon_y + 10 {
-                                    target_y = mon_y + 10;
-                                }
+                            if target_x + phys_w > mon_x + mon_w - 10 {
+                                target_x = mon_x + mon_w - phys_w - 10;
+                            }
+                            if target_x < mon_x + 10 {
+                                target_x = mon_x + 10;
+                            }
 
+                            if target_y + phys_h > mon_y + mon_h - 10 {
+                                target_y = mon_y + mon_h - phys_h - 10;
+                            }
+                            if target_y < mon_y + 10 {
+                                target_y = mon_y + 10;
+                            }
+
+                            if let Some(tray_win) = app.get_webview_window("tray-menu") {
+                                let _ = tray_win.set_position(Position::Physical(PhysicalPosition { x: target_x, y: target_y }));
+                                let _ = tray_win.emit("tray-menu-visibility", true);
+                                let _ = tray_win.show();
+                                let _ = tray_win.set_focus();
+                            } else if let Ok(tray_win) = tauri::WebviewWindowBuilder::new(
+                                app,
+                                "tray-menu",
+                                tauri::WebviewUrl::App("/tray-menu".into()),
+                            )
+                            .title("W Tray")
+                            .decorations(false)
+                            .transparent(true)
+                            .shadow(false)
+                            .inner_size(250.0, 215.0)
+                            .visible(false)
+                            .skip_taskbar(true)
+                            .always_on_top(true)
+                            .focused(true)
+                            .resizable(false)
+                            .build()
+                            {
                                 let _ = tray_win.set_position(Position::Physical(PhysicalPosition { x: target_x, y: target_y }));
                                 let _ = tray_win.emit("tray-menu-visibility", true);
                                 let _ = tray_win.show();
@@ -488,6 +621,9 @@ pub fn run() {
 
             // ── Desktop Z-Order Guard ──────────────────────────────────────
             workerw::start_desktop_zorder_guard(app.handle().clone());
+
+            // ── Trim cold startup working-set pages once UI settles ────────
+            trim_app_working_sets_delayed(10_000);
 
             Ok(())
         })
@@ -525,17 +661,18 @@ pub fn run() {
         .on_window_event(|window, event| {
             let label = window.label().to_string();
 
-            // Auto-dismiss tray menu popup when it loses focus (click outside)
+            // Auto-dismiss and tear down tray menu popup when it loses focus (click outside)
             if label == "tray-menu" {
                 if let tauri::WindowEvent::Focused(focused) = event {
                     let _ = window.emit("tray-menu-visibility", *focused);
                     if !focused {
                         let _ = window.hide();
+                        schedule_tray_menu_destroy(&window.app_handle());
                     }
                 }
             }
 
-            // Closing the main or widget window hides it (sends to tray) instead of exiting
+            // Closing the main or widget window hides it (sends to tray) and trims cold RAM
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if label == "main" || label == "widget" {
                     if !ALLOW_CLOSE.load(Ordering::SeqCst) {
@@ -543,8 +680,20 @@ pub fn run() {
                             let _ = window.emit("window-visibility", false);
                         }
                         let _ = window.hide();
+                        trim_app_working_sets_delayed(250);
                         api.prevent_close();
                     }
+                }
+            }
+
+            if label == "main" {
+                if let tauri::WindowEvent::Resized(_) = event {
+                    if window.is_minimized().unwrap_or(false) {
+                        let _ = window.emit("window-visibility", false);
+                        trim_app_working_sets_delayed(250);
+                    }
+                } else if let tauri::WindowEvent::Focused(true) = event {
+                    let _ = window.emit("window-visibility", true);
                 }
             }
 

@@ -57,13 +57,13 @@ function MenuItem({ icon, label, pill, pillVariant = "neutral", isDanger = false
 }
 
 export function TrayMenuPage() {
-  const [isMenuVisible, setIsMenuVisible] = useState(() =>
-    typeof document !== "undefined" ? document.hasFocus() : false
+  const [isMenuVisible, setIsMenuVisible] = useState(
+    () => typeof window !== "undefined" && typeof document !== "undefined"
   );
   const [trayState, setTrayState] = useState<TrayState>({
     widget_visible: false,
     sticky_visible: false,
-    version: "2.0.2",
+    version: "2.0.3",
   });
 
   const fetchStatus = useCallback(async () => {
@@ -77,9 +77,7 @@ export function TrayMenuPage() {
     let active = true;
     let unlistenVisibility: (() => void) | undefined;
 
-    if (typeof document !== "undefined" && document.hasFocus()) {
-      fetchStatus();
-    }
+    fetchStatus();
 
     if (isTauri()) {
       import("@tauri-apps/api/event")

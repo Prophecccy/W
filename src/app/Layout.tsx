@@ -447,10 +447,6 @@ function LayoutInner() {
         const height = maxY - minY;
 
         let existing = await WebviewWindow.getByLabel("sticky-overlay");
-        for (let i = 0; i < 5 && !existing; i++) {
-          await new Promise((r) => setTimeout(r, 100));
-          existing = await WebviewWindow.getByLabel("sticky-overlay");
-        }
 
         if (existing) {
           try {
@@ -518,6 +514,47 @@ function LayoutInner() {
       }
     }
 
+    async function syncStickyOverlayBoundsIfOpen() {
+      try {
+        const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+        const existing = await WebviewWindow.getByLabel("sticky-overlay");
+        if (existing) {
+          await launchStickyOverlay();
+        }
+      } catch {
+        // Not in Tauri
+      }
+    }
+
+    async function hasActiveStickyNotes(): Promise<boolean> {
+      try {
+        const cachedRaw = localStorage.getItem("w_sticky_positions");
+        if (cachedRaw) {
+          const parsed = JSON.parse(cachedRaw) as Record<string, unknown>;
+          if (parsed && Object.keys(parsed).length > 0) {
+            return true;
+          }
+        }
+      } catch {
+        /* ignore cache parse error */
+      }
+
+      if (!user) return false;
+      try {
+        const { getDocs } = await import("../shared/config/firebase");
+        const snap = await getDocs(query(collection(db, "users", user.uid, "todos"), where("status", "==", "active")));
+        return snap.docs.some((d: any) => Boolean(d.data()?.stickyPosition));
+      } catch {
+        return false;
+      }
+    }
+
+    async function launchStickyIfNeeded() {
+      if (await hasActiveStickyNotes()) {
+        await launchStickyOverlay();
+      }
+    }
+
     async function launchWidget() {
       try {
         const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
@@ -579,7 +616,7 @@ function LayoutInner() {
       }
     }
 
-    launchStickyOverlay();
+    launchStickyIfNeeded();
     launchWidget();
 
     // Listen to scale changes to handle monitor connection/disconnection
@@ -594,7 +631,7 @@ function LayoutInner() {
           if (scaleDebounce) clearTimeout(scaleDebounce);
           scaleDebounce = setTimeout(() => {
             console.log("[Layout] Scale factor settled. Re-evaluating sticky overlay bounds...");
-            launchStickyOverlay();
+            syncStickyOverlayBoundsIfOpen();
           }, 1000);
         });
         unlistenScale = unsub;
@@ -604,7 +641,7 @@ function LayoutInner() {
     }
     setupScaleListener();
 
-    // Poll monitor configuration changes every 3 seconds to handle hot-plugging
+    // Poll monitor configuration changes to handle hot-plugging
     let lastMonitorsStr = "";
     monitorPollInterval = window.setInterval(async () => {
       try {
@@ -621,7 +658,7 @@ function LayoutInner() {
           
           if (lastMonitorsStr && monitorsStr !== lastMonitorsStr) {
             console.log("[Layout] Monitor configuration change detected via polling. Re-evaluating sticky overlay bounds...");
-            await launchStickyOverlay();
+            await syncStickyOverlayBoundsIfOpen();
           }
           lastMonitorsStr = monitorsStr;
         }
@@ -630,16 +667,33 @@ function LayoutInner() {
       }
     }, 30000);
 
-    // Listen for re-launch requests from settings/etc
+    // Listen for re-launch requests from settings, tray, or newly pinned sticky notes
     const handleWidgetRelaunch = () => launchWidget();
     const handleStickyRelaunch = () => launchStickyOverlay();
+    let tauriStickyUnsubs: Array<() => void> = [];
 
     window.addEventListener("w:launch-widget", handleWidgetRelaunch);
     window.addEventListener("w:launch-sticky", handleStickyRelaunch);
 
+    if ((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) {
+      import("@tauri-apps/api/event")
+        .then(async ({ listen }) => {
+          const unsubTraySticky = await listen("w:launch-sticky", handleStickyRelaunch);
+          tauriStickyUnsubs = [unsubTraySticky];
+        })
+        .catch(() => {});
+    }
+
     return () => {
       window.removeEventListener("w:launch-widget", handleWidgetRelaunch);
       window.removeEventListener("w:launch-sticky", handleStickyRelaunch);
+      tauriStickyUnsubs.forEach((u) => {
+        try {
+          u();
+        } catch {
+          /* ignore */
+        }
+      });
       if (monitorPollInterval) clearInterval(monitorPollInterval);
       if (unlistenScale) unlistenScale();
     };

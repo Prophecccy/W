@@ -305,6 +305,41 @@ pub fn is_browser_process(exe_name: &str) -> bool {
     )
 }
 
+// ─── Lazy Overlay Window Management ──────────────────────────────
+
+fn ensure_block_overlay_window(app: &tauri::AppHandle) -> Result<(), String> {
+    if app.get_webview_window("block-overlay").is_some() {
+        return Ok(());
+    }
+
+    tauri::WebviewWindowBuilder::new(
+        app,
+        "block-overlay",
+        tauri::WebviewUrl::App("/block-overlay".into()),
+    )
+    .title("")
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .visible(false)
+    .skip_taskbar(true)
+    .resizable(false)
+    .always_on_top(true)
+    .focused(true)
+    .closable(false)
+    .build()
+    .map(|_| ())
+    .map_err(|e| format!("Failed to create block-overlay window: {e}"))
+}
+
+fn destroy_block_overlay_window(app: &tauri::AppHandle) {
+    if let Some(overlay) = app.get_webview_window("block-overlay") {
+        let _ = overlay.hide();
+        let _ = overlay.destroy();
+        crate::trim_app_working_sets_delayed(250);
+    }
+}
+
 // ─── Polling thread ──────────────────────────────────────────────
 
 fn start_polling(app_handle: tauri::AppHandle) -> Result<(), String> {
@@ -344,10 +379,8 @@ fn start_polling(app_handle: tauri::AppHandle) -> Result<(), String> {
 
                 if expired {
                     eprintln!("[lockdown] Timer expired in Rust thread. Hiding overlay and stopping monitor.");
-                    if let Some(overlay) = app_handle.get_webview_window("block-overlay") {
-                        let _ = overlay.hide();
-                    }
                     let _ = app_handle.emit("lockdown-expired", ());
+                    destroy_block_overlay_window(&app_handle);
                     LOCKDOWN_RUNNING.store(false, Ordering::SeqCst);
                     break;
                 }
@@ -550,12 +583,16 @@ pub fn start_lockdown_monitor(
     }
     drop(end_guard);
 
+    ensure_block_overlay_window(&app)?;
     start_polling(app)?;
     Ok(())
 }
 
 #[tauri::command]
-pub fn stop_lockdown_monitor(window: tauri::WebviewWindow) -> Result<(), String> {
+pub fn stop_lockdown_monitor(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
     crate::require_window_label(&window, &["main"])?;
     eprintln!("[lockdown] stop_lockdown_monitor called");
     let mut end_guard = END_TIME.lock().map_err(|_| "END_TIME mutex is poisoned".to_string())?;
@@ -571,6 +608,7 @@ pub fn stop_lockdown_monitor(window: tauri::WebviewWindow) -> Result<(), String>
     drop(hwnds);
 
     stop_polling();
+    destroy_block_overlay_window(&app);
     Ok(())
 }
 

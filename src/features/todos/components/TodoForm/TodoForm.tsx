@@ -131,6 +131,12 @@ export function TodoForm({ onClose, onSuccess, groups = [], dailyResetTime, todo
         const stagger = Math.floor(Math.random() * 8) * 20;
         todoData.stickyPosition = { x: 100 + stagger, y: 100 + stagger };
         await createTodo(todoData);
+        window.dispatchEvent(new CustomEvent("w:launch-sticky"));
+        if ((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) {
+          import("@tauri-apps/api/event")
+            .then(({ emit }) => emit("w:launch-sticky"))
+            .catch(() => {});
+        }
       }
 
       // Reset main input fields
