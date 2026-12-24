@@ -1,5 +1,6 @@
-import { useState, useRef, useEffect } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import { useState, useRef, useEffect, CSSProperties, KeyboardEvent, PointerEvent } from "react";
+import { motion } from "framer-motion";
+import { Eye, Check, RotateCcw } from "lucide-react";
 import { Habit } from "../../types";
 import { LucideIcon } from "../../../../shared/components/IconPicker/LucideIcon";
 import { addDays, getToday } from "../../../../shared/utils/dateUtils";
@@ -9,8 +10,12 @@ import { playMechanicalClick, playSubtleThud, playHoldHum, stopHoldHum } from ".
 import { FlameIcon } from "../../../../shared/components/FlameIcon/FlameIcon";
 import { LevelBadge } from "../../../../shared/components/LevelBadge/LevelBadge";
 import { ConfettiParticles } from "../../../../shared/components/ConfettiParticles/ConfettiParticles";
+import { CheckmarkDraw } from "../../../../shared/components/CheckmarkDraw/CheckmarkDraw";
+import { OdometerNumber } from "../../../../shared/components/OdometerNumber/OdometerNumber";
 import { useUserStore } from "../../../../shared/stores/userStore";
-import { SPRING_LAYOUT, SPRING_POP } from "../../../../shared/constants/motion";
+import { useDeviceContext } from "../../../../shared/hooks/useDeviceContext";
+import { SwipeActionRow } from "../../../../mobile/components/SwipeActionRow/SwipeActionRow";
+import { DELETE_COLLAPSE_VARIANTS, HOLD_POWER_EASE, SPRING_LAYOUT } from "../../../../shared/constants/motion";
 import { useSpotlightBorder } from "../../../../shared/hooks/useSpotlightBorder";
 import "./HabitCard.css";
 import "./HabitCardTiers.css";
@@ -29,7 +34,7 @@ interface HabitCardProps {
   upcomingStatus?: string;
   tabIndex?: number;
   onFocus?: () => void;
-  onKeyDown?: (e: React.KeyboardEvent<HTMLDivElement>) => void;
+  onKeyDown?: (e: KeyboardEvent<HTMLDivElement>) => void;
   disabled?: boolean;
 }
 
@@ -37,12 +42,12 @@ function getCooldownText(habit: Habit, userResetTime?: string): string {
   if (!habit.lastCompletedDate) return "";
   const nextActiveStr = addDays(habit.lastCompletedDate, habit.intervalDays);
   const todayStr = getToday(undefined, userResetTime);
-  
+
   const nextActive = new Date(nextActiveStr + "T00:00:00");
   const today = new Date(todayStr + "T00:00:00");
   const diffMs = nextActive.getTime() - today.getTime();
   const diffDays = Math.round(diffMs / (1000 * 60 * 60 * 24));
-  
+
   if (diffDays <= 0) {
     return "RETURNS TODAY";
   }
@@ -59,6 +64,8 @@ function getCooldownText(habit: Habit, userResetTime?: string): string {
   }
   return `RETURNS IN ${diffDays} DAYS`;
 }
+
+const DEADZONE_PX = 12;
 
 export function HabitCard({
   habit,
@@ -78,80 +85,86 @@ export function HabitCard({
   disabled = false,
 }: HabitCardProps) {
   const { userDoc } = useUserStore();
+  const { isMobile } = useDeviceContext();
   const strikeSystemEnabled = userDoc?.settings?.strikeSystemEnabled ?? true;
   const { showToast } = useToast();
   const [isHolding, setIsHolding] = useState(false);
   const [completeTriggered, setCompleteTriggered] = useState(false);
   const holdTimeoutRef = useRef<number | null>(null);
-  const hasHeldRef = useRef(false);
+  const suppressClickRef = useRef(false);
   const pointerStartCoordsRef = useRef<{ x: number; y: number } | null>(null);
 
   const HOLD_DURATION = 500; // ms to hold to verify
   const spotlight = useSpotlightBorder<HTMLDivElement>();
+  const canToggle = !disabled && !isResting && !upcomingStatus;
+  const target = habit.metric?.targetValue || 1;
 
   // ─── Level Visual Progression Logic ──────────────────────────────
-  // Lv1 = normal, Lv2+ = subtle border glow & shimmer
   const cardStyle = {
     "--card-accent": habit.type === "limiter" ? "var(--strike-red)" : habit.color,
     boxShadow:
       habit.level >= 2 && !isCompletedToday
-        ? `0 0 8px 1px ${habit.color}15` // Extremely subtle glow
+        ? `0 0 8px 1px ${habit.color}15`
         : "none",
-  } as React.CSSProperties;
+  } as CSSProperties;
+
+  const triggerActionWithToast = () => {
+    if (isCompletedToday) {
+      playSubtleThud();
+      onUndo();
+      showToast(`Undid ${habit.title}`);
+    } else {
+      playMechanicalClick();
+      onComplete();
+
+      const isLimiter = habit.type === "limiter";
+      const isExceeded = isLimiter && currentValue + 1 > target;
+      const toastMessage = isLimiter
+        ? isExceeded
+          ? strikeSystemEnabled
+            ? `[ LIMIT EXCEEDED ] Strike added!`
+            : `[ LIMIT EXCEEDED ] Logged!`
+          : `Logged ${habit.title}`
+        : `Completed ${habit.title}`;
+
+      showToast(toastMessage, {
+        actionLabel: "UNDO",
+        onAction: () => {
+          playSubtleThud();
+          onUndo();
+        },
+      });
+    }
+  };
 
   // ─── Interaction Handlers ───────────────────────────────────────
-  const startHold = (e: React.PointerEvent<HTMLDivElement>) => {
-    // Keep track of the initial touch coordinate to prevent scroll/drag collisions
-    // and allow clicking to view details even when completion is disabled/frozen
+  const startHold = (e: PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
     pointerStartCoordsRef.current = { x: e.clientX, y: e.clientY };
-    hasHeldRef.current = false;
+    suppressClickRef.current = false;
 
-    // Cancel any existing running hold first to ensure double-tap safety
     if (holdTimeoutRef.current) {
       clearTimeout(holdTimeoutRef.current);
       holdTimeoutRef.current = null;
     }
 
-    if (disabled || isResting || upcomingStatus) return;
-    
+    if (!canToggle) return;
+
     setIsHolding(true);
     setCompleteTriggered(false);
     playHoldHum();
-    
+
     holdTimeoutRef.current = window.setTimeout(() => {
       stopHoldHum();
       setCompleteTriggered(true);
       setIsHolding(false);
-      hasHeldRef.current = true;
-      
-      if (isCompletedToday) {
-        playSubtleThud();
-        onUndo();
-        showToast(`Undid ${habit.title}`);
-      } else {
-        playMechanicalClick();
-        onComplete();
-
-        const isLimiter = habit.type === "limiter";
-        const isExceeded = isLimiter && (currentValue + 1) > target;
-        const toastMessage = isLimiter
-          ? isExceeded
-            ? (strikeSystemEnabled ? `[ LIMIT EXCEEDED ] Strike added!` : `[ LIMIT EXCEEDED ] Logged!`)
-            : `Logged ${habit.title}`
-          : `Completed ${habit.title}`;
-
-        showToast(toastMessage, {
-          actionLabel: 'UNDO',
-          onAction: () => {
-            playSubtleThud();
-            onUndo();
-          }
-        });
-      }
+      suppressClickRef.current = true;
+      holdTimeoutRef.current = null;
+      triggerActionWithToast();
     }, HOLD_DURATION);
   };
 
-  const cancelHold = () => {
+  const cancelHold = (suppressClick = false) => {
     stopHoldHum();
     if (holdTimeoutRef.current) {
       clearTimeout(holdTimeoutRef.current);
@@ -159,47 +172,65 @@ export function HabitCard({
     }
     setIsHolding(false);
     pointerStartCoordsRef.current = null;
-  };
-
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    spotlight.onPointerMove(e);
-    if (!isHolding || !pointerStartCoordsRef.current) return;
-    
-    const deltaX = Math.abs(e.clientX - pointerStartCoordsRef.current.x);
-    const deltaY = Math.abs(e.clientY - pointerStartCoordsRef.current.y);
-    
-    // If the pointer has drifted by more than 15px, cancel the hold immediately!
-    if (deltaX > 15 || deltaY > 15) {
-      cancelHold();
+    if (suppressClick) {
+      suppressClickRef.current = true;
     }
   };
 
-  const handlePointerLeave = (e: React.PointerEvent<HTMLDivElement>) => {
+  const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    spotlight.onPointerMove(e);
+    if (!pointerStartCoordsRef.current) return;
+
+    const deltaX = Math.abs(e.clientX - pointerStartCoordsRef.current.x);
+    const deltaY = Math.abs(e.clientY - pointerStartCoordsRef.current.y);
+
+    // Explicit horizontal/vertical deadzone cancels hold timer immediately
+    if (deltaX > DEADZONE_PX || deltaY > DEADZONE_PX) {
+      cancelHold(true);
+    }
+  };
+
+  const handlePointerLeave = (e: PointerEvent<HTMLDivElement>) => {
     spotlight.onPointerLeave(e);
-    cancelHold();
+    if (holdTimeoutRef.current || isHolding) {
+      cancelHold(true);
+    } else {
+      pointerStartCoordsRef.current = null;
+    }
+  };
+
+  const handlePointerUp = () => {
+    if (holdTimeoutRef.current || isHolding) {
+      cancelHold(false);
+    } else {
+      pointerStartCoordsRef.current = null;
+    }
+  };
+
+  const handleClick = () => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
+    onClick();
   };
 
   useEffect(() => {
-    return cancelHold; // Cleanup timeout on unmount
+    return () => cancelHold(false);
   }, []);
 
   // ─── Metric Logic ───────────────────────────────────────────────
-  const target = habit.metric?.targetValue || 1;
   const progressPercent = Math.min(100, (currentValue / target) * 100);
 
-  const handlePointerUp = () => {
-    const shouldClick = !hasHeldRef.current && pointerStartCoordsRef.current !== null;
-    cancelHold();
-    if (shouldClick) {
-      onClick();
-    }
-  };
-
-  return (
+  const cardElement = (
     <motion.div
       layout
+      variants={DELETE_COLLAPSE_VARIANTS}
+      initial={false}
+      animate="animate"
+      exit="exit"
       transition={SPRING_LAYOUT}
-      whileTap={disabled || isResting ? undefined : { scale: 0.98 }}
+      whileTap={isResting ? undefined : { scale: 0.985 }}
       tabIndex={tabIndex}
       onFocus={onFocus}
       onKeyDown={onKeyDown}
@@ -211,29 +242,27 @@ export function HabitCard({
       onPointerMove={handlePointerMove}
       onPointerLeave={handlePointerLeave}
       onPointerCancel={handlePointerLeave}
-      onClick={() => {
-        if (!hasHeldRef.current) {
-          onClick();
-        }
-      }}
+      onClick={handleClick}
       onContextMenu={(e) => {
-         // Prevent right click menu on touch hold
-         e.preventDefault();
+        e.preventDefault();
       }}
     >
-      {/* Background Fill Animation (Hold to Verify) */}
-      <AnimatePresence>
-        {isHolding && !completeTriggered && (
-          <motion.div
-            className="habit-card__fill"
-            initial={{ width: "0%" }}
-            animate={{ width: "100%" }}
-            exit={{ width: "0%", transition: { duration: 0.1 } }}
-            transition={{ duration: HOLD_DURATION / 1000, ease: [0.32, 0, 0.67, 1] }}
-          />
-        )}
-      </AnimatePresence>
-      
+      {/* Lv6 shimmer layer separated from ::before spotlight beam */}
+      {habit.level === 6 && <span className="habit-card__shimmer" aria-hidden="true" />}
+
+      {/* GPU scaleX hold-to-verify fill with smooth drain-back on early release */}
+      <motion.div
+        aria-hidden="true"
+        className="habit-card__fill"
+        initial={false}
+        animate={{ scaleX: isHolding && !completeTriggered ? 1 : 0 }}
+        transition={
+          isHolding && !completeTriggered
+            ? { duration: HOLD_DURATION / 1000, ease: HOLD_POWER_EASE }
+            : { duration: 0.18, ease: [0.16, 1, 0.3, 1] }
+        }
+      />
+
       <div className="habit-card__content">
         <div className="habit-card__header">
           <div className="habit-card__title-group">
@@ -244,23 +273,25 @@ export function HabitCard({
               style={{ color: isCompletedToday ? "var(--text-muted)" : "var(--card-accent)" }}
             />
             <div className="habit-card__title-stack">
-              <span 
+              <span
                 className="habit-card__title t-body"
                 style={{
                   textDecoration: isCompletedToday ? "line-through" : "none",
-                  color: isCompletedToday ? "var(--text-muted)" : "var(--text-primary)"
+                  color: isCompletedToday ? "var(--text-muted)" : "var(--text-primary)",
                 }}
               >
                 {habit.title}
               </span>
               {doneToday && !isCompletedToday && (
-                <span className="habit-card__done-today t-meta">
-                  ✓ DONE TODAY
-                </span>
+                <span className="habit-card__done-today t-meta">✓ DONE TODAY</span>
               )}
             </div>
             {riskScore != null && riskScore > 75 && !isCompletedToday && (
-              <span className={`habit-card__risk-tag t-meta ${riskScore > 90 ? 'risk-critical-tag' : 'risk-elevated-tag'}`}>
+              <span
+                className={`habit-card__risk-tag t-meta ${
+                  riskScore > 90 ? "risk-critical-tag" : "risk-elevated-tag"
+                }`}
+              >
                 [ RISK: {riskScore}% ]
               </span>
             )}
@@ -269,7 +300,10 @@ export function HabitCard({
           {(habit.currentStreak > 0 || habit.level > 0) && (
             <div className="habit-card__stats-group">
               {habit.currentStreak > 0 && (
-                <FlameIcon streak={habit.currentStreak} />
+                <span className="habit-card__streak-wrap t-data">
+                  <FlameIcon streak={habit.currentStreak} />
+                  <OdometerNumber value={habit.currentStreak} />
+                </span>
               )}
               {habit.level > 0 && (
                 <LevelBadge level={habit.level} className="habit-card__level" />
@@ -280,9 +314,14 @@ export function HabitCard({
 
         <div className="habit-card__footer">
           <div className="habit-card__badges">
-            <span className="badge t-meta">[ {habit.period === "specific_days" ? "SPECIFIC DAYS" : habit.period.toUpperCase()} ]</span>
+            {disabled && (
+              <span className="badge badge--frozen t-meta">[ FROZEN ]</span>
+            )}
+            <span className="badge t-meta">
+              [ {habit.period === "specific_days" ? "SPECIFIC DAYS" : habit.period.toUpperCase()} ]
+            </span>
             {habit.type !== "standard" && (
-              <span className={`badge t-meta ${habit.type === 'limiter' ? 'limiter-badge' : ''}`}>
+              <span className={`badge t-meta ${habit.type === "limiter" ? "limiter-badge" : ""}`}>
                 [ {habit.type.toUpperCase()} ]
               </span>
             )}
@@ -306,51 +345,71 @@ export function HabitCard({
           </div>
 
           {upcomingStatus ? (
-            <div className="habit-card__cooldown t-meta" style={{ color: "var(--text-muted)", fontFamily: "monospace" }}>
+            <div className="habit-card__cooldown t-meta">
               [ {upcomingStatus.toUpperCase()} ]
             </div>
           ) : isResting ? (
-            <div className="habit-card__cooldown t-meta" style={{ color: "var(--text-muted)", fontFamily: "monospace" }}>
+            <div className="habit-card__cooldown t-meta">
               [ {getCooldownText(habit, userResetTime)} ]
             </div>
           ) : (
             <>
-              {/* Metric / Limiter Progress Display */}
               {(habit.type === "metric" || habit.type === "limiter") && habit.metric && (
                 <div className="habit-card__metric-display t-meta">
-                  <span>{Math.floor(currentValue)}/{Math.floor(target)} {habit.metric.unit}</span>
+                  <OdometerNumber value={Math.floor(currentValue)} />
+                  <span>
+                    /{Math.floor(target)} {habit.metric.unit}
+                  </span>
                 </div>
               )}
-              
-              {/* Checkmark and Confetti on finish */}
+
               {isCompletedToday && (
-                 <motion.div 
-                   className="habit-card__complete-check"
-                   initial={{ scale: 0, rotate: -20, opacity: 0 }}
-                   animate={{ scale: 1, rotate: 0, opacity: 1 }}
-                   transition={SPRING_POP}
-                 >
-                   <LucideIcon name="Check" size={16} />
-                   {completeTriggered && (
-                     <ConfettiParticles particleCount={16} />
-                   )}
-                 </motion.div>
+                <div className="habit-card__complete-check">
+                  <CheckmarkDraw size={16} withCircle pulse={completeTriggered} />
+                  {completeTriggered && <ConfettiParticles particleCount={16} />}
+                </div>
               )}
             </>
           )}
         </div>
       </div>
 
-      {/* Progress Bar Layer matching checklist 77 */}
       {habit.type !== "standard" && habit.metric && (
-         <div className="habit-card__progress-track">
-            <div 
-               className="habit-card__progress-fill" 
-               style={{ width: `${progressPercent}%` }}
-               data-limit-exceeded={habit.type === 'limiter' && currentValue > target}
-            />
-         </div>
+        <div className="habit-card__progress-track">
+          <div
+            className="habit-card__progress-fill"
+            style={{ width: `${progressPercent}%` }}
+            data-limit-exceeded={habit.type === "limiter" && currentValue > target}
+          />
+        </div>
       )}
     </motion.div>
   );
+
+  if (isMobile) {
+    return (
+      <SwipeActionRow
+        leftAction={
+          canToggle
+            ? {
+                label: isCompletedToday ? "UNDO" : "DONE",
+                icon: isCompletedToday ? <RotateCcw size={14} /> : <Check size={14} />,
+                onTrigger: triggerActionWithToast,
+                tone: isCompletedToday ? "neutral" : "accent",
+              }
+            : undefined
+        }
+        rightAction={{
+          label: "DETAILS",
+          icon: <Eye size={14} />,
+          onTrigger: onClick,
+          tone: "neutral",
+        }}
+      >
+        {cardElement}
+      </SwipeActionRow>
+    );
+  }
+
+  return cardElement;
 }

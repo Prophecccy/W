@@ -1,6 +1,12 @@
 import { logSecurityEvent } from "./audit.js";
 import { getHeader, sendJson, type ApiRequest, type ApiResponse } from "./http.js";
-import { parseCookies, SESSION_COOKIE_NAME, unsealPayload } from "./session.js";
+import {
+  assertSessionSecretConfigured,
+  parseCookies,
+  ServerConfigurationError,
+  SESSION_COOKIE_NAME,
+  unsealPayload,
+} from "./session.js";
 
 export type Role = "user" | "admin";
 
@@ -45,6 +51,7 @@ export function resolveServerRole(uid: string, email: string | null): Role {
  * Reads and verifies the sealed HttpOnly session cookie without writing an error response.
  */
 export function readSessionFromRequest(req: ApiRequest): AuthenticatedSession | null {
+  assertSessionSecretConfigured();
   const cookies = parseCookies(getHeader(req, "cookie"));
   const raw = cookies[SESSION_COOKIE_NAME];
   if (!raw) return null;
@@ -87,7 +94,23 @@ export function readSessionFromRequest(req: ApiRequest): AuthenticatedSession | 
  * Fails closed with 401 if no valid server-sealed session cookie is present.
  */
 export function requireSession(req: ApiRequest, res: ApiResponse): AuthenticatedSession | null {
-  const session = readSessionFromRequest(req);
+  let session: AuthenticatedSession | null;
+  try {
+    session = readSessionFromRequest(req);
+  } catch (err) {
+    if (err instanceof ServerConfigurationError) {
+      logSecurityEvent({
+        owasp: "A09",
+        event: "AUTH_CONFIG_ERROR",
+        severity: "HIGH",
+        req,
+        reason: err.message,
+      });
+      sendJson(res, 500, { error: "server_configuration_error" });
+      return null;
+    }
+    throw err;
+  }
   if (!session) {
     logSecurityEvent({
       owasp: "A07",

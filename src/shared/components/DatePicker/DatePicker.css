@@ -4,6 +4,7 @@
 }
 
 .w-datepicker__trigger {
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -12,20 +13,22 @@
   padding: 10px 12px;
   cursor: pointer;
   box-sizing: border-box;
-  transition: all 0.2s ease;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
   min-height: 38px;
+  text-align: left;
 }
 
-.w-datepicker__trigger:hover:not(.disabled) {
+.w-datepicker__trigger:hover:not(.disabled):not(:disabled) {
   border-color: var(--text-secondary);
 }
 
 .w-datepicker__trigger.open {
   border-color: var(--accent);
-  box-shadow: 0 0 8px rgba(91, 141, 239, 0.15);
+  box-shadow: 0 0 8px rgba(var(--accent-rgb), 0.18);
 }
 
-.w-datepicker__trigger.disabled {
+.w-datepicker__trigger.disabled,
+.w-datepicker__trigger:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
@@ -42,7 +45,7 @@
   transition: color 0.2s ease;
 }
 
-.w-datepicker__trigger:hover .w-datepicker__icon {
+.w-datepicker__trigger:hover:not(:disabled) .w-datepicker__icon {
   color: var(--text-primary);
 }
 
@@ -62,13 +65,12 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
-  animation: datepickerSlideDown 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  overflow: hidden;
 }
 
 .w-datepicker__popover--upward {
   top: auto;
   bottom: calc(100% + 6px);
-  animation: datepickerSlideUp 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 /* Presets Row */
@@ -90,10 +92,10 @@
   padding: 4px 2px;
   cursor: pointer;
   text-align: center;
-  transition: all 0.2s ease;
+  transition: border-color 0.2s ease, color 0.2s ease, background 0.2s ease;
 }
 
-.w-datepicker__preset-btn:hover:not(.disabled) {
+.w-datepicker__preset-btn:hover:not(.disabled):not(:disabled) {
   border-color: var(--text-secondary);
   color: var(--text-primary);
 }
@@ -101,11 +103,12 @@
 .w-datepicker__preset-btn.active {
   border-color: var(--accent);
   color: var(--accent);
-  background: rgba(91, 141, 239, 0.05);
+  background: rgba(var(--accent-rgb), 0.08);
 }
 
-.w-datepicker__preset-btn.disabled {
-  opacity: 0.25;
+.w-datepicker__preset-btn.disabled,
+.w-datepicker__preset-btn:disabled {
+  opacity: 0.28;
   cursor: not-allowed;
 }
 
@@ -134,7 +137,7 @@
   transition: color 0.2s ease;
 }
 
-.w-datepicker__nav-btn:hover {
+.w-datepicker__nav-btn:hover:not(:disabled) {
   color: var(--text-primary);
 }
 
@@ -163,7 +166,7 @@
   padding: 6px 0;
   cursor: pointer;
   box-sizing: border-box;
-  transition: all 0.15s ease;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
 }
 
 .w-datepicker__day:hover:not(.disabled):not(.empty) {
@@ -172,16 +175,21 @@
   background: rgba(255, 255, 255, 0.02);
 }
 
+.w-datepicker__day.today:not(.active) {
+  border-color: rgba(var(--accent-rgb), 0.35);
+}
+
 .w-datepicker__day.active {
   border-color: var(--accent);
   color: var(--accent);
-  background: rgba(91, 141, 239, 0.05);
+  background: rgba(var(--accent-rgb), 0.1);
   font-weight: 700;
   text-shadow: var(--text-shadow-glow);
 }
 
-.w-datepicker__day.disabled {
-  opacity: 0.2;
+.w-datepicker__day.disabled,
+.w-datepicker__day:disabled {
+  opacity: 0.25;
   cursor: not-allowed;
 }
 
@@ -190,18 +198,8 @@
   pointer-events: none;
 }
 
-.w-datepicker__nav-btn.disabled {
-  opacity: 0.2;
+.w-datepicker__nav-btn.disabled,
+.w-datepicker__nav-btn:disabled {
+  opacity: 0.25;
   cursor: not-allowed;
-  pointer-events: none;
-}
-
-@keyframes datepickerSlideDown {
-  from { opacity: 0; transform: translateY(-4px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-@keyframes datepickerSlideUp {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: translateY(0); }
 }

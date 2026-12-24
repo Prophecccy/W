@@ -1,13 +1,17 @@
 /**
  * Groq Whisper Cloud Transcription Service
  * Uses Groq's high-speed Whisper Large v3 endpoint for instant dictation.
+ * On Tauri Desktop, API requests execute strictly inside Rust using the DPAPI vault.
  */
 
 import { sanitizeText } from "../../../shared/utils/security";
-import { throwIfAborted } from "./transcriptionAbort";
+import { isTauri } from "../../../shared/utils/tauri";
+import { loadLocalGroqKey } from "../../../shared/utils/localSecretStorage";
+import { raceWithAbort, throwIfAborted } from "./transcriptionAbort";
 
 export interface GroqTranscriptionOptions {
-  apiKey: string;
+  uid?: string;
+  apiKey?: string;
   language?: string;
   prompt?: string;
   signal?: AbortSignal;
@@ -17,16 +21,36 @@ export async function transcribeWithGroq(
   audioBlob: Blob,
   options: GroqTranscriptionOptions
 ): Promise<string> {
-  const { apiKey, language, prompt, signal } = options;
+  const { uid, apiKey, language, prompt, signal } = options;
   throwIfAborted(signal);
 
-  if (!apiKey || !apiKey.trim()) {
+  if (isTauri()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const buffer = await audioBlob.arrayBuffer();
+    throwIfAborted(signal);
+    const text = await raceWithAbort(
+      invoke<string>("groq_transcribe_audio", {
+        uid: uid || "local_user",
+        audioBytes: Array.from(new Uint8Array(buffer)),
+        mimeType: audioBlob.type || "audio/webm",
+        language: language?.trim() || null,
+        prompt: prompt ? sanitizeText(prompt, 500) : null,
+      }),
+      signal
+    );
+    throwIfAborted(signal);
+    return (text || "").trim();
+  }
+
+  const resolvedKey = (apiKey && apiKey.trim()) || (uid ? (await loadLocalGroqKey(uid)).trim() : "");
+  if (!resolvedKey) {
     throw new Error("Groq API key is missing. Add your key in Settings -> Data & System.");
   }
 
   const formData = new FormData();
   // Name the file based on mime type or default to webm
-  const extension = audioBlob.type.includes("mp4") ? "mp4" : "webm";
+  const mime = (audioBlob.type || "").toLowerCase();
+  const extension = mime.includes("mp4") ? "mp4" : mime.includes("ogg") ? "ogg" : "webm";
   formData.append("file", audioBlob, `recording.${extension}`);
   formData.append("model", "whisper-large-v3");
   formData.append("response_format", "json");
@@ -46,7 +70,7 @@ export async function transcribeWithGroq(
   const response = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${apiKey.trim()}`,
+      Authorization: `Bearer ${resolvedKey}`,
     },
     body: formData,
     signal,
@@ -76,17 +100,38 @@ export async function transcribeWithGroq(
 }
 
 /**
- * Validates a Groq API key by querying the available models.
+ * Validates a Groq API key (or the DPAPI-stored vault key when candidateKey is omitted).
  */
-export async function testGroqApiKey(apiKey: string): Promise<{ valid: boolean; error?: string }> {
-  if (!apiKey || !apiKey.trim()) {
+export async function testGroqApiKey(
+  input: string | { uid?: string; candidateKey?: string }
+): Promise<{ valid: boolean; error?: string }> {
+  const uid = typeof input === "string" ? "local_user" : input.uid || "local_user";
+  const candidateKey = typeof input === "string" ? input : input.candidateKey || "";
+
+  if (isTauri()) {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      return await invoke<{ valid: boolean; error?: string }>("groq_test_key", {
+        uid,
+        candidateKey: candidateKey.trim() || null,
+      });
+    } catch (err: unknown) {
+      return {
+        valid: false,
+        error: err instanceof Error ? err.message : "Failed to verify API key via vault.",
+      };
+    }
+  }
+
+  const keyToTest = candidateKey.trim() || (typeof input !== "string" && input.uid ? (await loadLocalGroqKey(input.uid)).trim() : "");
+  if (!keyToTest) {
     return { valid: false, error: "API key is required." };
   }
 
   try {
     const res = await fetch("https://api.groq.com/openai/v1/models", {
       headers: {
-        Authorization: `Bearer ${apiKey.trim()}`,
+        Authorization: `Bearer ${keyToTest}`,
       },
     });
 

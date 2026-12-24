@@ -1,9 +1,11 @@
-import { useState, useCallback, useEffect } from 'react';
-import { EyeOff, Eye } from 'lucide-react';
-import { Habit, HabitLog } from '../../../habits/types';
-import { WidgetHabitCard } from './WidgetHabitCard';
-import { getPeriodStart, isMultiDayMetric, getTotalInRange } from '../../../../shared/utils/dateUtils';
-import { playMechanicalClick } from '../../../../shared/services/tactileAudioService';
+import { useState, useCallback, useEffect, useRef, type MouseEvent } from "react";
+import { AnimatePresence, motion } from "framer-motion";
+import { EyeOff, Eye, RotateCcw } from "lucide-react";
+import { Habit, HabitLog } from "../../../habits/types";
+import { WidgetHabitCard } from "./WidgetHabitCard";
+import { getPeriodStart, isMultiDayMetric, getTotalInRange } from "../../../../shared/utils/dateUtils";
+import { playMechanicalClick } from "../../../../shared/services/tactileAudioService";
+import { DELETE_COLLAPSE_VARIANTS, ORIGIN_MENU_VARIANTS, SPRING_LAYOUT } from "../../../../shared/constants/motion";
 
 interface WidgetHabitListProps {
   today: string;
@@ -41,14 +43,17 @@ export function WidgetHabitList({
     title: string;
     x: number;
     y: number;
+    originX: number;
+    originY: number;
   } | null>(null);
+  const [lastHiddenTitle, setLastHiddenTitle] = useState<string | null>(null);
+  const hideToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const handleCardContextMenu = useCallback((e: React.MouseEvent, habit: Habit) => {
+  const handleCardContextMenu = useCallback((e: MouseEvent, habit: Habit) => {
     e.preventDefault();
     e.stopPropagation();
 
-    // Clamp menu coordinates within the widget window
-    const menuWidth = 170;
+    const menuWidth = 176;
     const menuHeight = 44;
     const maxX = window.innerWidth - menuWidth - 8;
     const maxY = window.innerHeight - menuHeight - 8;
@@ -60,6 +65,8 @@ export function WidgetHabitList({
       title: habit.title,
       x,
       y,
+      originX: e.clientX - x,
+      originY: e.clientY - y,
     });
   }, []);
 
@@ -67,15 +74,21 @@ export function WidgetHabitList({
     if (!contextMenu) return;
     const handleClickOutside = () => setContextMenu(null);
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setContextMenu(null);
+      if (e.key === "Escape") setContextMenu(null);
     };
-    window.addEventListener('pointerdown', handleClickOutside);
-    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener("pointerdown", handleClickOutside);
+    window.addEventListener("keydown", handleKeyDown);
     return () => {
-      window.removeEventListener('pointerdown', handleClickOutside);
-      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener("pointerdown", handleClickOutside);
+      window.removeEventListener("keydown", handleKeyDown);
     };
   }, [contextMenu]);
+
+  useEffect(() => {
+    return () => {
+      if (hideToastTimerRef.current) clearTimeout(hideToastTimerRef.current);
+    };
+  }, []);
 
   const getTarget = (habit: Habit) => {
     return habit.metric?.targetValue ?? 0;
@@ -98,11 +111,8 @@ export function WidgetHabitList({
     return { sortBucket: completedToday ? 2 : 0, isCompletedToday: completedToday, doneToday: false };
   };
 
-  // Sort: active first, done-today next, fully completed at bottom
   const sortByCompletion = (habits: Habit[]) => {
-    return [...habits].sort((a, b) => {
-      return getStatus(a).sortBucket - getStatus(b).sortBucket;
-    });
+    return [...habits].sort((a, b) => getStatus(a).sortBucket - getStatus(b).sortBucket);
   };
 
   const sortedHabits = sortByCompletion(scheduledHabits);
@@ -110,29 +120,40 @@ export function WidgetHabitList({
   return (
     <div className="widget-habit-list">
       {/* Scheduled Habits */}
-      {sortedHabits.map(habit => {
-        const status = getStatus(habit);
-        const isMulti = habit.period === "weekly" || habit.period === "monthly" || habit.period === "interval";
-        const start = getPeriodStart(habit, today, weeklyResetDay);
-        const currentValue = isMulti
-          ? getTotalInRange(periodLogs, habit.id, start)
-          : (todayLog?.habits?.[habit.id]?.value || 0);
-        const completions = todayLog?.habits?.[habit.id]?.completions || [];
-        return (
-          <WidgetHabitCard
-            key={habit.id}
-            habit={habit}
-            isCompletedToday={status.isCompletedToday}
-            doneToday={status.doneToday}
-            currentValue={currentValue}
-            completions={completions}
-            onComplete={onComplete}
-            onUndo={onUndo}
-            onContextMenu={handleCardContextMenu}
-            disabled={isFrozen || isLocked}
-          />
-        );
-      })}
+      <AnimatePresence mode="popLayout" initial={false}>
+        {sortedHabits.map((habit) => {
+          const status = getStatus(habit);
+          const isMulti = habit.period === "weekly" || habit.period === "monthly" || habit.period === "interval";
+          const start = getPeriodStart(habit, today, weeklyResetDay);
+          const currentValue = isMulti
+            ? getTotalInRange(periodLogs, habit.id, start)
+            : todayLog?.habits?.[habit.id]?.value || 0;
+          const completions = todayLog?.habits?.[habit.id]?.completions || [];
+          return (
+            <motion.div
+              key={habit.id}
+              layout
+              variants={DELETE_COLLAPSE_VARIANTS}
+              initial="initial"
+              animate="animate"
+              exit="exit"
+              transition={SPRING_LAYOUT}
+            >
+              <WidgetHabitCard
+                habit={habit}
+                isCompletedToday={status.isCompletedToday}
+                doneToday={status.doneToday}
+                currentValue={currentValue}
+                completions={completions}
+                onComplete={onComplete}
+                onUndo={onUndo}
+                onContextMenu={handleCardContextMenu}
+                disabled={isFrozen || isLocked}
+              />
+            </motion.div>
+          );
+        })}
+      </AnimatePresence>
 
       {scheduledHabits.length === 0 && (
         <div className="widget-habit-list__empty t-meta">
@@ -143,44 +164,87 @@ export function WidgetHabitList({
       {/* Limiters Section */}
       {scheduledLimiters && scheduledLimiters.length > 0 && (
         <div className="widget-habit-list__limiters-section" style={{ marginTop: "16px" }}>
-          <div className="widget-habit-list__section-title t-label" style={{ color: "var(--strike-red)", marginBottom: "8px", textShadow: "var(--text-shadow-sharp)" }}>
+          <div
+            className="widget-habit-list__section-title t-label"
+            style={{ color: "var(--strike-red)", marginBottom: "8px", textShadow: "var(--text-shadow-sharp)" }}
+          >
             [ LIMITERS ]
           </div>
-          {[...scheduledLimiters]
-            .sort((a, b) => {
-              const entryA = todayLog?.habits?.[a.id];
-              const entryB = todayLog?.habits?.[b.id];
-              const intA = (entryA?.completions?.length ?? 0) > 0 || (entryA?.value ?? 0) > 0 ? 1 : 0;
-              const intB = (entryB?.completions?.length ?? 0) > 0 || (entryB?.value ?? 0) > 0 ? 1 : 0;
-              return intA - intB;
-            })
-            .map((habit: Habit) => {
-              const entry = todayLog?.habits?.[habit.id];
-              const interactedToday = (entry?.completions?.length ?? 0) > 0 || (entry?.value ?? 0) > 0;
-              const isMulti = habit.period === "weekly" || habit.period === "monthly" || habit.period === "interval";
-              const start = getPeriodStart(habit, today, weeklyResetDay);
-              const currentValue = isMulti
-                ? getTotalInRange(periodLogs, habit.id, start)
-                : (todayLog?.habits?.[habit.id]?.value || 0);
-              const completions = todayLog?.habits?.[habit.id]?.completions || [];
-              
-              return (
-                <WidgetHabitCard
-                  key={habit.id}
-                  habit={habit}
-                  isCompletedToday={false}
-                  doneToday={interactedToday}
-                  currentValue={currentValue}
-                  completions={completions}
-                  onComplete={onComplete}
-                  onUndo={onUndo}
-                  onContextMenu={handleCardContextMenu}
-                  disabled={isFrozen}
-                />
-              );
-            })}
+          <AnimatePresence mode="popLayout" initial={false}>
+            {[...scheduledLimiters]
+              .sort((a, b) => {
+                const entryA = todayLog?.habits?.[a.id];
+                const entryB = todayLog?.habits?.[b.id];
+                const intA = (entryA?.completions?.length ?? 0) > 0 || (entryA?.value ?? 0) > 0 ? 1 : 0;
+                const intB = (entryB?.completions?.length ?? 0) > 0 || (entryB?.value ?? 0) > 0 ? 1 : 0;
+                return intA - intB;
+              })
+              .map((habit: Habit) => {
+                const entry = todayLog?.habits?.[habit.id];
+                const interactedToday = (entry?.completions?.length ?? 0) > 0 || (entry?.value ?? 0) > 0;
+                const isMulti = habit.period === "weekly" || habit.period === "monthly" || habit.period === "interval";
+                const start = getPeriodStart(habit, today, weeklyResetDay);
+                const currentValue = isMulti
+                  ? getTotalInRange(periodLogs, habit.id, start)
+                  : todayLog?.habits?.[habit.id]?.value || 0;
+                const completions = todayLog?.habits?.[habit.id]?.completions || [];
+
+                return (
+                  <motion.div
+                    key={habit.id}
+                    layout
+                    variants={DELETE_COLLAPSE_VARIANTS}
+                    initial="initial"
+                    animate="animate"
+                    exit="exit"
+                    transition={SPRING_LAYOUT}
+                  >
+                    <WidgetHabitCard
+                      habit={habit}
+                      isCompletedToday={false}
+                      doneToday={interactedToday}
+                      currentValue={currentValue}
+                      completions={completions}
+                      onComplete={onComplete}
+                      onUndo={onUndo}
+                      onContextMenu={handleCardContextMenu}
+                      disabled={isFrozen || isLocked}
+                    />
+                  </motion.div>
+                );
+              })}
+          </AnimatePresence>
         </div>
       )}
+
+      {/* Hide Undo Toast */}
+      <AnimatePresence>
+        {lastHiddenTitle && onRestoreHidden && (
+          <motion.div
+            key="hide-undo-toast"
+            role="status"
+            className="widget-habit-list__undo-toast"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 6 }}
+          >
+            <span className="t-meta">HID {lastHiddenTitle.toUpperCase()}</span>
+            <button
+              type="button"
+              className="widget-habit-list__undo-toast-btn"
+              onClick={() => {
+                playMechanicalClick();
+                if (hideToastTimerRef.current) clearTimeout(hideToastTimerRef.current);
+                setLastHiddenTitle(null);
+                onRestoreHidden();
+              }}
+            >
+              <RotateCcw size={11} />
+              <span>UNDO</span>
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Restore Hidden Habits Bar */}
       {hiddenCount > 0 && onRestoreHidden && (
@@ -190,6 +254,7 @@ export function WidgetHabitList({
             className="widget-habit-list__restore-btn"
             onClick={() => {
               playMechanicalClick();
+              setLastHiddenTitle(null);
               onRestoreHidden();
             }}
           >
@@ -199,28 +264,45 @@ export function WidgetHabitList({
         </div>
       )}
 
-      {/* Context Menu Popup */}
-      {contextMenu && (
-        <div
-          className="widget-habit-context-menu"
-          style={{ top: contextMenu.y, left: contextMenu.x }}
-          onPointerDown={(e) => e.stopPropagation()}
-        >
-          <button
-            type="button"
-            className="widget-habit-context-menu__item"
-            onClick={() => {
-              const id = contextMenu.habitId;
-              setContextMenu(null);
-              playMechanicalClick();
-              onHideHabit?.(id);
+      {/* Origin-aware Context Menu Popup */}
+      <AnimatePresence>
+        {contextMenu && (
+          <motion.div
+            key="habit-context-menu"
+            role="menu"
+            aria-label={`Actions for ${contextMenu.title}`}
+            className="widget-habit-context-menu"
+            variants={ORIGIN_MENU_VARIANTS}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            style={{
+              top: contextMenu.y,
+              left: contextMenu.x,
+              transformOrigin: `${contextMenu.originX}px ${contextMenu.originY}px`,
             }}
+            onPointerDown={(e) => e.stopPropagation()}
           >
-            <EyeOff size={13} strokeWidth={2.5} />
-            <span>[ HIDE HABIT ]</span>
-          </button>
-        </div>
-      )}
+            <button
+              type="button"
+              role="menuitem"
+              className="widget-habit-context-menu__item"
+              onClick={() => {
+                const { habitId, title } = contextMenu;
+                setContextMenu(null);
+                playMechanicalClick();
+                onHideHabit?.(habitId);
+                setLastHiddenTitle(title);
+                if (hideToastTimerRef.current) clearTimeout(hideToastTimerRef.current);
+                hideToastTimerRef.current = setTimeout(() => setLastHiddenTitle(null), 5000);
+              }}
+            >
+              <EyeOff size={13} strokeWidth={2.5} />
+              <span>[ HIDE HABIT ]</span>
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

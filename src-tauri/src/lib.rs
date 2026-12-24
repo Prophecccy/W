@@ -13,12 +13,8 @@ mod secure_store;
 mod security_audit;
 
 static ALLOW_CLOSE: AtomicBool = AtomicBool::new(false);
-static HIDDEN_OWNER_HWND: OnceLock<isize> = OnceLock::new();
+static QUIT_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 static APP_MUTEX_HANDLE: OnceLock<isize> = OnceLock::new();
-
-/// Debounce timestamp (epoch millis) for SetWindowPos calls during drag.
-/// Prevents hundreds of Win32 calls per second when a window is being moved.
-static LAST_BOTTOM_PIN_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Tracks the last Moved event timestamp (always updated, no debounce).
 /// Used by the Focused handler to detect if a drag is in progress.
@@ -26,35 +22,6 @@ pub static LAST_MOVE_EVENT_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Tracks when tray-menu was last shown so Explorer taskbar focus transitions don't immediately hide it.
 static LAST_TRAY_OPEN_MS: AtomicU64 = AtomicU64::new(0);
-
-#[cfg(target_os = "windows")]
-pub fn get_hidden_owner() -> isize {
-    *HIDDEN_OWNER_HWND.get_or_init(|| {
-        use windows::core::w;
-        use windows::Win32::Foundation::HWND;
-        use windows::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, WS_POPUP, WINDOW_EX_STYLE,
-        };
-
-        unsafe {
-            let hwnd = CreateWindowExW(
-                WINDOW_EX_STYLE(0),
-                w!("STATIC"),
-                w!("W_Hidden_Owner"),
-                WS_POPUP,
-                0, 0, 0, 0,
-                HWND(std::ptr::null_mut()),
-                None,
-                None,
-                None
-            );
-            match hwnd {
-                Ok(h) => h.0 as isize,
-                Err(_) => 0,
-            }
-        }
-    })
-}
 
 /// Returns current time in milliseconds since UNIX epoch.
 pub fn now_ms() -> u64 {
@@ -206,7 +173,6 @@ fn tray_show_main(
     if let Some(win) = app.get_webview_window("tray-menu") {
         let _ = win.hide();
     }
-    trim_app_working_sets_delayed(250);
     if let Some(main_window) = app.get_webview_window("main") {
         let _ = app.emit_to("main", "window-visibility", true);
         let _ = main_window.unminimize();
@@ -303,10 +269,13 @@ fn tray_quit_app(
     if let Some(win) = app.get_webview_window("tray-menu") {
         let _ = win.hide();
     }
+    if QUIT_IN_PROGRESS.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
     let _ = app.emit("w_quit_requested", ());
     let app_clone = app.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        std::thread::sleep(std::time::Duration::from_millis(5000));
         app_clone.exit(0);
     });
     Ok(())
@@ -325,9 +294,16 @@ pub fn run() {
         use windows::Win32::System::DataExchange::COPYDATASTRUCT;
         use windows::core::w;
 
-        // Named mutex held for process lifetime to strictly prevent concurrent instances
-        let mutex = unsafe { CreateMutexW(None, true, w!("Global\\com.wapp.desktop-primary-guard")) };
-        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        // Named mutex held for process lifetime to strictly prevent concurrent instances (Local\ session scope)
+        let mutex = unsafe { CreateMutexW(None, true, w!("Local\\com.wapp.desktop-primary-guard")) };
+        let already_exists = match &mutex {
+            Ok(_) => (unsafe { GetLastError() }) == ERROR_ALREADY_EXISTS,
+            Err(e) => {
+                eprintln!("[W RUN] WARNING: CreateMutexW failed: {e}");
+                e.code().0 as u32 == ERROR_ALREADY_EXISTS.0
+            }
+        };
+        if already_exists {
             println!("[W RUN] Another instance of W is already running. Forwarding signal & terminating duplicate process immediately.");
             
             // Poll for up to 1500ms to deliver WM_COPYDATA to the existing instance or bring main window to front
@@ -398,7 +374,7 @@ pub fn run() {
             println!("[W RUN] Single instance trigger. Args: {:?}, Cwd: {:?}", args, cwd);
             if let Some(main_window) = app.get_webview_window("main") {
                 println!("[W RUN] Showing main window due to single instance trigger.");
-                let _ = main_window.emit("window-visibility", true);
+                let _ = app.emit_to("main", "window-visibility", true);
                 let _ = main_window.unminimize();
                 let _ = main_window.show();
                 let _ = main_window.set_focus();
@@ -499,7 +475,7 @@ pub fn run() {
                         } => {
                             let app = tray.app_handle();
                             if let Some(win) = app.get_webview_window("main") {
-                                let _ = win.emit("window-visibility", true);
+                                let _ = app.emit_to("main", "window-visibility", true);
                                 let _ = win.unminimize();
                                 let _ = win.show();
                                 let _ = win.set_focus();
@@ -514,7 +490,7 @@ pub fn run() {
                             let app = tray.app_handle();
                             if let Some(tray_win) = app.get_webview_window("tray-menu") {
                                 if tray_win.is_visible().unwrap_or(false) {
-                                    let _ = tray_win.emit("tray-menu-visibility", false);
+                                    let _ = app.emit_to("tray-menu", "tray-menu-visibility", false);
                                     let _ = tray_win.hide();
                                     trim_app_working_sets_delayed(250);
                                     return;
@@ -575,7 +551,7 @@ pub fn run() {
                             if let Some(tray_win) = app.get_webview_window("tray-menu") {
                                 LAST_TRAY_OPEN_MS.store(now_ms(), Ordering::Relaxed);
                                 let _ = tray_win.set_position(Position::Physical(PhysicalPosition { x: target_x, y: target_y }));
-                                let _ = tray_win.emit("tray-menu-visibility", true);
+                                let _ = app.emit_to("tray-menu", "tray-menu-visibility", true);
                                 let _ = tray_win.show();
                                 let _ = tray_win.set_focus();
                             }
@@ -622,7 +598,11 @@ pub fn run() {
             secure_store::secure_store_get,
             secure_store::secure_store_delete,
             secure_store::oauth_exchange_desktop_code,
-            secure_store::oauth_refresh_desktop_token
+            secure_store::oauth_refresh_desktop_token,
+            secure_store::groq_save_key,
+            secure_store::groq_get_key_status,
+            secure_store::groq_test_key,
+            secure_store::groq_transcribe_audio
         ])
         .on_window_event(|window, event| {
             let label = window.label().to_string();
@@ -631,9 +611,9 @@ pub fn run() {
             if label == "tray-menu" {
                 if let tauri::WindowEvent::Focused(focused) = event {
                     if *focused {
-                        let _ = window.emit("tray-menu-visibility", true);
+                        let _ = window.app_handle().emit_to("tray-menu", "tray-menu-visibility", true);
                     } else if now_ms().saturating_sub(LAST_TRAY_OPEN_MS.load(Ordering::Relaxed)) >= 300 {
-                        let _ = window.emit("tray-menu-visibility", false);
+                        let _ = window.app_handle().emit_to("tray-menu", "tray-menu-visibility", false);
                         let _ = window.hide();
                         trim_app_working_sets_delayed(250);
                     }
@@ -645,7 +625,7 @@ pub fn run() {
                 if label == "main" || label == "widget" {
                     if !ALLOW_CLOSE.load(Ordering::SeqCst) {
                         if label == "main" {
-                            let _ = window.emit("window-visibility", false);
+                            let _ = window.app_handle().emit_to("main", "window-visibility", false);
                         }
                         let _ = window.hide();
                         trim_app_working_sets_delayed(250);
@@ -657,85 +637,43 @@ pub fn run() {
             if label == "main" {
                 if let tauri::WindowEvent::Resized(_) = event {
                     if window.is_minimized().unwrap_or(false) {
-                        let _ = window.emit("window-visibility", false);
+                        let _ = window.app_handle().emit_to("main", "window-visibility", false);
                         trim_app_working_sets_delayed(250);
                     }
                 } else if let tauri::WindowEvent::Focused(true) = event {
-                    let _ = window.emit("window-visibility", true);
+                    let _ = window.app_handle().emit_to("main", "window-visibility", true);
                 }
             }
 
             // Keep the widget and sticky-overlay windows at the bottom of the Z-order
+            // without ever swapping widget below sticky-overlay.
             if label == "widget" || label == "sticky-overlay" {
                 match event {
                     tauri::WindowEvent::Focused(focused) => {
                         if *focused {
-                            // Delay HWND_BOTTOM by 300ms so startDragging() has time
-                            // to fire first. If a Moved event fires during that window,
-                            // the user is dragging and we skip the pin.
+                            // Delay Z-order check by 300ms so drag initialization has time
+                            // to record LAST_MOVE_EVENT_MS first.
                             #[cfg(target_os = "windows")]
                             {
-                                if let Ok(hwnd) = window.hwnd() {
-                                    let raw = hwnd.0 as isize;
-                                    let focus_time = now_ms();
-                                    std::thread::spawn(move || {
-                                        std::thread::sleep(std::time::Duration::from_millis(300));
-                                        // If a Moved event fired since we gained focus,
-                                        // the user is dragging — don't pin to bottom
-                                        let last_move = LAST_MOVE_EVENT_MS.load(Ordering::Relaxed);
-                                        if last_move >= focus_time {
-                                            return; // drag in progress, skip
-                                        }
-                                        use windows::Win32::UI::WindowsAndMessaging::{
-                                            SetWindowPos, SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE, HWND_BOTTOM,
-                                        };
-                                        use windows::Win32::Foundation::HWND;
-                                        unsafe {
-                                            let target = HWND(raw as *mut _);
-                                            let _ = SetWindowPos(
-                                                target,
-                                                HWND_BOTTOM,
-                                                0, 0, 0, 0,
-                                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                                            );
-                                        }
-                                    });
-                                }
+                                let app_handle = window.app_handle().clone();
+                                let focus_time = now_ms();
+                                std::thread::spawn(move || {
+                                    std::thread::sleep(std::time::Duration::from_millis(300));
+                                    let last_move = LAST_MOVE_EVENT_MS.load(Ordering::Relaxed);
+                                    if last_move >= focus_time {
+                                        return; // drag in progress, skip
+                                    }
+                                    let _ = workerw::pin_widget_bottom_inner(&app_handle);
+                                });
                             }
                         } else {
-                            // Immediately push to bottom when window loses focus
+                            // Immediately restore desktop Z-order when window loses focus
                             let _ = workerw::pin_widget_bottom_inner(&window.app_handle());
                         }
                     }
                     tauri::WindowEvent::Moved(_) => {
-                        // Always record move timestamp (for drag detection)
+                        // Record move timestamp only; avoid re-pinning mid-drag to prevent Z-order flicker.
                         LAST_MOVE_EVENT_MS.store(now_ms(), Ordering::Relaxed);
-
-                        // Debounce: only call SetWindowPos at most once per 500ms
-                        // to prevent saturating the window manager during drag
-                        let now = now_ms();
-                        let last = LAST_BOTTOM_PIN_MS.load(Ordering::Relaxed);
-                        if now.saturating_sub(last) >= 500 {
-                            LAST_BOTTOM_PIN_MS.store(now, Ordering::Relaxed);
-                            #[cfg(target_os = "windows")]
-                            {
-                                use windows::Win32::UI::WindowsAndMessaging::{
-                                    SetWindowPos, SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE, HWND_BOTTOM,
-                                };
-                                use windows::Win32::Foundation::HWND;
-                                if let Ok(hwnd) = window.hwnd() {
-                                    unsafe {
-                                        let target = HWND(hwnd.0 as *mut _);
-                                        let _ = SetWindowPos(
-                                            target,
-                                            HWND_BOTTOM,
-                                            0, 0, 0, 0,
-                                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                                        );
-                                    }
-                                }
-                            }
-                        }
                     }
                     _ => {}
                 }

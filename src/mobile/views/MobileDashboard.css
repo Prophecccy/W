@@ -8,18 +8,6 @@
   box-sizing: border-box;
 }
 
-.mobile-dashboard-loading {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 240px;
-  color: var(--text-secondary);
-  font-family: var(--font-mono);
-  font-size: 14px;
-  font-weight: 700;
-  letter-spacing: 1px;
-}
-
 /* ─── 1. Mobile Fuel Card ─────────────────────────────────────── */
 .mobile-dashboard__fuel-card {
   display: flex;
@@ -56,6 +44,9 @@
   letter-spacing: 1px;
   text-shadow: var(--text-shadow-glow);
   font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .mobile-dashboard__fuel-badge.badge--sleep {
@@ -74,11 +65,41 @@
 }
 
 .mobile-dashboard__fuel-bar {
+  position: relative;
+  overflow: hidden;
   height: 100%;
   background: linear-gradient(90deg, rgba(var(--accent-rgb), 0.7), var(--accent));
   border-radius: 5px;
   transition: width 0.4s cubic-bezier(0.16, 1, 0.3, 1);
   box-shadow: 0 0 12px rgba(var(--accent-rgb), 0.6);
+}
+
+.mobile-dashboard__fuel-bar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), transparent);
+  transform: translateX(-120%);
+  animation: mobile-fuel-sheen 4.5s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes mobile-fuel-sheen {
+  0%, 60% { transform: translateX(-120%); }
+  100% { transform: translateX(320%); }
+}
+
+body.low-graphics .mobile-dashboard__fuel-bar::after {
+  animation: none;
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mobile-dashboard__fuel-bar::after {
+    animation: none;
+    display: none;
+  }
 }
 
 .mobile-dashboard__fuel-bar.bar--critical {
@@ -135,14 +156,14 @@
   display: none;
 }
 
-/* ─── 3. Mobile Filter Tabs (Tactile Segmented Pills) ─────────── */
+/* ─── 3. Mobile Filter Tabs (Elastic Segmented Pills) ─────────── */
 .mobile-dashboard__tabs {
   display: flex;
   gap: 8px;
   overflow-x: auto;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
-  padding: 4px 0 6px 0;
+  padding: 4px 2px 6px 2px;
 }
 
 .mobile-dashboard__tabs::-webkit-scrollbar {
@@ -150,6 +171,7 @@
 }
 
 .mobile-tab-btn {
+  position: relative;
   height: 44px;
   padding: 0 18px;
   display: inline-flex;
@@ -166,27 +188,34 @@
   color: var(--text-secondary);
   white-space: nowrap;
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition: color 0.12s ease;
   box-shadow: 0 2px 4px rgba(0, 0, 0, 0.3);
   -webkit-tap-highlight-color: transparent;
+  overflow: hidden;
+  flex-shrink: 0;
 }
 
-.mobile-tab-btn:active {
-  transform: translateY(2px);
-  border-bottom-width: 1.5px;
+.mobile-tab-btn__pill {
+  position: absolute;
+  inset: 0;
+  background: rgba(var(--accent-rgb), 0.18);
+  border: 1.5px solid var(--accent);
+  border-bottom: 3.5px solid var(--accent);
+  border-radius: 10px;
+  box-shadow: 0 0 14px rgba(var(--accent-rgb), 0.25);
+  z-index: 0;
+  pointer-events: none;
+}
+
+.mobile-tab-btn__label {
+  position: relative;
+  z-index: 1;
 }
 
 .mobile-tab-btn--active {
-  background: rgba(var(--accent-rgb), 0.16);
-  border-color: var(--accent);
-  border-bottom: 3.5px solid var(--accent);
   color: var(--accent);
-  box-shadow: 0 0 14px rgba(var(--accent-rgb), 0.25);
-}
-
-.mobile-tab-btn--active:active {
-  transform: translateY(2px);
-  border-bottom-width: 1.5px;
+  border-color: transparent;
+  border-bottom-color: transparent;
 }
 
 /* ─── 4. Stream & Cards ───────────────────────────────────────── */
@@ -221,26 +250,6 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-}
-
-.mobile-empty-card {
-  padding: 32px 20px;
-  background: #13151b;
-  border: 1.5px dashed rgba(255, 255, 255, 0.12);
-  border-radius: 14px;
-  text-align: center;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-}
-
-.mobile-empty-card span {
-  font-family: var(--font-mono);
-  font-size: 13px;
-  font-weight: 800;
-  letter-spacing: 1.2px;
-  color: var(--text-muted);
 }
 
 .mobile-section--note {

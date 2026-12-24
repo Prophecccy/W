@@ -58,13 +58,17 @@ export function openExternalLink(url: string) {
   }
 
   if (isTauri()) {
-    import("@tauri-apps/plugin-opener").then((opener) => {
-      if (opener && (opener as any).open) {
-        (opener as any).open(safeUrl);
-      } else {
+    import("@tauri-apps/plugin-opener")
+      .then((opener) => {
+        if (opener && typeof opener.openUrl === "function") {
+          return opener.openUrl(safeUrl);
+        }
         window.open(safeUrl, "_blank", "noopener,noreferrer");
-      }
-    });
+      })
+      .catch((err) => {
+        console.warn("[openExternalLink] opener.openUrl failed, falling back:", err);
+        window.open(safeUrl, "_blank", "noopener,noreferrer");
+      });
   } else {
     window.open(safeUrl, "_blank", "noopener,noreferrer");
   }

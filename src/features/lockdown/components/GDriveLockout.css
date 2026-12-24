@@ -80,20 +80,29 @@
   font-size: 10px;
   letter-spacing: 2px;
   color: var(--accent);
-  background: rgba(91, 141, 239, 0.08);
-  border: 1px solid rgba(91, 141, 239, 0.3);
+  background: rgba(var(--accent-rgb), 0.08);
+  border: 1px solid rgba(var(--accent-rgb), 0.3);
   border-radius: 4px;
   cursor: pointer;
   transition: all 0.2s ease;
 }
 
 .gdrive-lockout__btn:hover {
-  background: rgba(91, 141, 239, 0.18);
-  border-color: rgba(91, 141, 239, 0.5);
-  box-shadow: 0 0 15px rgba(91, 141, 239, 0.25);
+  background: rgba(var(--accent-rgb), 0.18);
+  border-color: rgba(var(--accent-rgb), 0.5);
+  box-shadow: 0 0 15px rgba(var(--accent-rgb), 0.25);
   transform: translateY(-1px);
 }
 
 .gdrive-lockout__btn:active {
   transform: translateY(0);
+}
+
+body.low-graphics .gdrive-lockout__content {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+body.low-graphics .gdrive-lockout__icon {
+  animation: none !important;
 }

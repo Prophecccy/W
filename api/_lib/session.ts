@@ -4,11 +4,20 @@ import { getHeader } from "./http.js";
 
 export const SESSION_COOKIE_NAME = "w_bff_session";
 export const OAUTH_TX_COOKIE_NAME = "w_oauth_tx";
+export const OAUTH_MODE_COOKIE_NAME = "w_oauth_mode";
 
 const SESSION_HKDF_SALT = Buffer.from("w-bff-hkdf-salt-v2", "utf8");
 const GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs";
+const JWKS_REFRESH_COOLDOWN_MS = 30_000;
 
 export type SealedPurpose = "session" | "oauth_tx" | "generic";
+
+export class ServerConfigurationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ServerConfigurationError";
+  }
+}
 
 interface CachedJwks {
   keys: crypto.JsonWebKey[];
@@ -16,12 +25,18 @@ interface CachedJwks {
 }
 
 let jwksCache: CachedJwks | null = null;
+let lastJwksRefreshAt = 0;
 
-function derivePurposeKey(purpose: SealedPurpose): Buffer {
+export function assertSessionSecretConfigured(): void {
   const secret = process.env.BFF_SESSION_SECRET;
   if (!secret || secret.length < 32) {
-    throw new Error("BFF_SESSION_SECRET is missing or shorter than 32 characters.");
+    throw new ServerConfigurationError("BFF_SESSION_SECRET is missing or shorter than 32 characters.");
   }
+}
+
+function derivePurposeKey(purpose: SealedPurpose): Buffer {
+  assertSessionSecretConfigured();
+  const secret = process.env.BFF_SESSION_SECRET!;
   const derived = crypto.hkdfSync(
     "sha256",
     Buffer.from(secret, "utf8"),
@@ -68,12 +83,14 @@ export function unsealPayload<T extends object>(
   token: string | undefined,
   purpose: SealedPurpose = "generic"
 ): (T & { exp: number }) | null {
+  assertSessionSecretConfigured();
   if (!token || typeof token !== "string") return null;
   const parts = token.split(".");
   if (parts.length !== 4 || parts[0] !== "v2") return null;
 
+  const key = derivePurposeKey(purpose);
+
   try {
-    const key = derivePurposeKey(purpose);
     const iv = Buffer.from(parts[1], "base64url");
     const tag = Buffer.from(parts[2], "base64url");
     const ciphertext = Buffer.from(parts[3], "base64url");
@@ -88,7 +105,7 @@ export function unsealPayload<T extends object>(
     const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
     const parsed = JSON.parse(plain) as T & { exp?: unknown };
 
-    if (typeof parsed.exp !== "number" || Date.now() >= parsed.exp) {
+    if (typeof parsed.exp !== "number" || !Number.isFinite(parsed.exp) || Date.now() >= parsed.exp) {
       return null;
     }
     return parsed as T & { exp: number };
@@ -99,6 +116,7 @@ export function unsealPayload<T extends object>(
 
 /**
  * Parses Cookie header safely without throwing on malformed values.
+ * Uses first-wins semantics and ignores prototype-polluting keys.
  */
 export function parseCookies(cookieHeader: string | undefined): Record<string, string> {
   const out: Record<string, string> = {};
@@ -109,7 +127,8 @@ export function parseCookies(cookieHeader: string | undefined): Record<string, s
     if (eqIdx <= 0) continue;
     const key = part.slice(0, eqIdx).trim();
     const rawVal = part.slice(eqIdx + 1).trim();
-    if (!key) continue;
+    if (!key || key === "__proto__" || key === "constructor" || key === "prototype") continue;
+    if (Object.prototype.hasOwnProperty.call(out, key)) continue;
     try {
       out[key] = decodeURIComponent(rawVal);
     } catch {
@@ -219,19 +238,26 @@ export interface VerifiedGoogleClaims {
   exp: number;
 }
 
-async function fetchGoogleJwks(): Promise<crypto.JsonWebKey[]> {
-  if (jwksCache && Date.now() < jwksCache.expiresAt) {
+async function fetchGoogleJwks(forceRefresh = false): Promise<crypto.JsonWebKey[]> {
+  if (!forceRefresh && jwksCache && Date.now() < jwksCache.expiresAt) {
     return jwksCache.keys;
   }
 
-  const res = await fetch(GOOGLE_JWKS_URL);
+  lastJwksRefreshAt = Date.now();
+  const res = await fetch(GOOGLE_JWKS_URL, {
+    signal: AbortSignal.timeout(10_000),
+  });
   if (!res.ok) {
     throw new Error(`Failed to fetch Google JWKS (${res.status})`);
   }
 
   const cacheControl = res.headers.get("cache-control") || "";
   const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
-  const ttlMs = maxAgeMatch ? Math.min(parseInt(maxAgeMatch[1], 10) * 1000, 3_600_000) : 300_000;
+  const parsedMaxAge = maxAgeMatch ? parseInt(maxAgeMatch[1], 10) : NaN;
+  const ttlMs =
+    Number.isFinite(parsedMaxAge) && parsedMaxAge > 0
+      ? Math.min(parsedMaxAge * 1000, 3_600_000)
+      : 300_000;
 
   const data = (await res.json()) as { keys?: (crypto.JsonWebKey & { kid?: string; alg?: string })[] };
   if (!Array.isArray(data.keys) || data.keys.length === 0) {
@@ -270,9 +296,11 @@ export async function verifyGoogleIdToken(
   const keys = await fetchGoogleJwks();
   const jwk = keys.find((k) => (k as { kid?: string }).kid === header.kid);
   if (!jwk) {
-    // Force cache refresh once in case of key rotation
-    jwksCache = null;
-    const freshKeys = await fetchGoogleJwks();
+    // Enforce cooldown before forcing a JWKS cache refresh on unknown kid
+    if (Date.now() - lastJwksRefreshAt < JWKS_REFRESH_COOLDOWN_MS) {
+      throw new Error("unknown_id_token_kid");
+    }
+    const freshKeys = await fetchGoogleJwks(true);
     const freshJwk = freshKeys.find((k) => (k as { kid?: string }).kid === header.kid);
     if (!freshJwk) {
       throw new Error("unknown_id_token_kid");

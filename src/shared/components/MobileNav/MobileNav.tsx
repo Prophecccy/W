@@ -7,7 +7,7 @@ import {
   BookOpen,
   Settings,
 } from "lucide-react";
-import { SPRING_TACTILE } from "../../constants/motion";
+import { ELASTIC_PILL_TRANSITION, SPRING_TACTILE } from "../../constants/motion";
 import { playMechanicalClick } from "../../services/tactileAudioService";
 import "./MobileNav.css";
 
@@ -34,10 +34,25 @@ export function MobileNav({
 
   const navItems = [
     { to: "/", label: "Dash", icon: LayoutDashboard },
-    { to: "/habits", label: "Habits", icon: Target, count: habitsCount },
-    { to: "/todos", label: "Todos", icon: ListChecks, count: todosCount },
+    {
+      to: "/habits",
+      label: "Habits",
+      icon: Target,
+      countBadge: habitsCount > 0 ? String(habitsCount) : undefined,
+    },
+    {
+      to: "/todos",
+      label: "Todos",
+      icon: ListChecks,
+      countBadge: todosCount > 0 ? String(todosCount) : undefined,
+    },
     { to: "/logbook", label: "Logs", icon: BookOpen },
-    { to: "/settings", label: "Settings", icon: Settings, strikeBadge: strikeSystemEnabled && strikeCount > 0 ? `${strikeCount}/5` : undefined },
+    {
+      to: "/settings",
+      label: "Settings",
+      icon: Settings,
+      strikeBadge: strikeSystemEnabled && strikeCount > 0 ? `${strikeCount}/5` : undefined,
+    },
   ];
 
   return (
@@ -47,27 +62,53 @@ export function MobileNav({
           key={item.to}
           to={isLocked ? "#" : item.to}
           end={item.to === "/"}
+          aria-disabled={isLocked || undefined}
+          aria-current={isLocked ? undefined : "page"}
+          title={isLocked ? `${item.label} (locked: 5/5 strikes reached)` : item.label}
           whileTap={isLocked ? undefined : { scale: 0.94 }}
           transition={SPRING_TACTILE}
           onClick={(e) => {
-            playMechanicalClick();
             if (isLocked) {
               e.preventDefault();
+              window.dispatchEvent(
+                new CustomEvent("w:toast", {
+                  detail: "[ LOCKED — 5/5 STRIKES REACHED ]",
+                })
+              );
+              return;
             }
+            playMechanicalClick();
           }}
           className={({ isActive }) =>
             `mobile-nav__link${isActive && !isLocked ? " mobile-nav__link--active" : ""}${isLocked ? " mobile-nav__link--disabled" : ""}`
           }
         >
-          <div className="mobile-nav__icon-wrapper">
-            <item.icon size={18} strokeWidth={1.75} />
-            {item.strikeBadge && (
-              <span className={`mobile-nav__badge ${isWarning ? "mobile-nav__badge--strike" : ""}`}>
-                {item.strikeBadge}
-              </span>
-            )}
-          </div>
-          <span>{item.label}</span>
+          {({ isActive }) => (
+            <>
+              {isActive && !isLocked && (
+                <motion.span
+                  layoutId="mobile-nav-active-pill"
+                  className="mobile-nav__active-pill"
+                  transition={ELASTIC_PILL_TRANSITION}
+                  aria-hidden="true"
+                />
+              )}
+              <div className="mobile-nav__icon-wrapper">
+                <item.icon size={18} strokeWidth={1.75} aria-hidden="true" />
+                {item.strikeBadge && (
+                  <span className={`mobile-nav__badge ${isWarning ? "mobile-nav__badge--strike" : ""}`}>
+                    {item.strikeBadge}
+                  </span>
+                )}
+                {!item.strikeBadge && item.countBadge && (
+                  <span className="mobile-nav__badge mobile-nav__badge--accent">
+                    {item.countBadge}
+                  </span>
+                )}
+              </div>
+              <span>{item.label}</span>
+            </>
+          )}
         </MotionNavLink>
       ))}
     </nav>

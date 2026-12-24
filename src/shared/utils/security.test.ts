@@ -333,11 +333,12 @@ describe("Real-Time Cross-Device Google Drive Sync Architecture", () => {
     expect(content).toContain("record.notes !== latestNoteRef.current");
   });
 
-  it("verifies Layout.tsx implements 15s heartbeat and eager focus/visibility sync", () => {
+  it("verifies Layout.tsx implements 15s note heartbeat and eager focus/visibility/online sync", () => {
     const layoutPath = path.resolve(__dirname, "../../app/Layout.tsx");
     const content = fs.readFileSync(layoutPath, "utf-8");
     expect(content).toContain("15000");
-    expect(content).toContain('addEventListener("focus", triggerImmediateSync)');
+    expect(content).toContain('addEventListener("online", handleOnline)');
+    expect(content).toContain('addEventListener("focus", triggerNoteSync)');
     expect(content).toContain('document.addEventListener("visibilitychange", handleVisibilityChange)');
   });
 
@@ -647,7 +648,7 @@ describe("Strike System Zen Mode & Cross-Device Disablement Architecture", () =>
     const layoutPath = path.resolve(__dirname, "../../app/Layout.tsx");
     const content = fs.readFileSync(layoutPath, "utf-8");
     expect(content).toContain("doc.freeze?.reason === \"auto_absence\"");
-    expect(content).toContain("doc.lastActiveDate > doc.freeze.startDate");
+    expect(content).toContain("doc.lastActiveDate >= doc.freeze.startDate");
     expect(content).toContain("deactivateFreeze");
   });
 

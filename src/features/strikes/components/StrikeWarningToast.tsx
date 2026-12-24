@@ -21,7 +21,10 @@ export function StrikeWarningToast({ strikes }: StrikeWarningToastProps) {
 
     // Only warn on increment, not on initial mount or decrement (reset)
     if (curr > prev && (curr === 3 || curr === 4)) {
-      showToast(`⚠️ ${curr}/${MAX_STRIKES} STRIKES — Lockout at ${MAX_STRIKES}`);
+      const remaining = MAX_STRIKES - curr;
+      showToast(
+        `${curr}/${MAX_STRIKES} STRIKES — ${remaining} left before lockout. Enable Freeze Protocol in Settings → Discipline if you need a recovery pause.`
+      );
     }
   }, [strikes.current, showToast]);
 

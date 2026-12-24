@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   Shield, ShieldOff, Check, X, Gamepad2, MessageCircle, MessageSquare, Tv, Globe, Lock, ShoppingBag, Newspaper, Cpu, Plus, Minus, ChevronDown
 } from "lucide-react";
@@ -8,7 +9,110 @@ import { LOCKDOWN_PRESETS, LOCKDOWN_DURATIONS } from "../../lockdown/types";
 import { LockdownLogo } from "./LockdownLogo";
 import { TimeInput } from "../../../shared/components/RadialTimePicker/TimeInput";
 import { sanitizeText } from "../../../shared/utils/security";
+import { HoldToConfirmButton } from "../../../shared/components/HoldToConfirmButton/HoldToConfirmButton";
+import { OdometerNumber } from "../../../shared/components/OdometerNumber/OdometerNumber";
+import { TextDecode } from "../../../shared/components/TextDecode/TextDecode";
+import { ProgressActionButton, type ProgressActionState } from "../../../shared/components/ProgressActionButton/ProgressActionButton";
+import { EmptyState } from "../../../shared/components/EmptyState/EmptyState";
+import { DELETE_COLLAPSE_VARIANTS, ELASTIC_PILL_TRANSITION, SPRING_LAYOUT, SPRING_TACTILE } from "../../../shared/constants/motion";
 import "./LockdownPage.css";
+
+interface PresetPickerProps {
+  selectedItems: string[];
+  expandedIds: Set<string>;
+  iconMap: Record<string, typeof Gamepad2>;
+  onToggleGroup: (preset: (typeof LOCKDOWN_PRESETS)[number]) => void;
+  onToggleExpand: (presetId: string) => void;
+  onToggleItem: (item: string) => void;
+  compact?: boolean;
+}
+
+function PresetPicker({
+  selectedItems,
+  expandedIds,
+  iconMap,
+  onToggleGroup,
+  onToggleExpand,
+  onToggleItem,
+  compact = false,
+}: PresetPickerProps) {
+  return (
+    <div className={compact ? "lockdown-schedule-presets-container" : "lockdown-presets"}>
+      {LOCKDOWN_PRESETS.map((preset) => {
+        const IconComponent = iconMap[preset.icon] || Globe;
+        const allSelected = preset.items.every((item) => selectedItems.includes(item));
+        const someSelected = preset.items.some((item) => selectedItems.includes(item));
+        const expanded = expandedIds.has(preset.id);
+
+        return (
+          <div
+            key={preset.id}
+            className={`lockdown-preset-container ${expanded ? "expanded" : ""}`}
+          >
+            <div className={`lockdown-preset${someSelected ? " lockdown-preset--active" : ""}${allSelected ? " lockdown-preset--full" : ""}`}>
+              <button
+                type="button"
+                className="lockdown-preset__main"
+                aria-pressed={someSelected}
+                onClick={() => onToggleGroup(preset)}
+              >
+                <IconComponent size={compact ? 14 : 18} className="lockdown-preset__icon" />
+                <div className="lockdown-preset__info">
+                  <span className="lockdown-preset__name">{preset.label}</span>
+                  <span className="lockdown-preset__count t-meta">
+                    {preset.items.length} APPS
+                  </span>
+                </div>
+                <span className="lockdown-preset__check">
+                  {allSelected && <Check size={compact ? 12 : 14} />}
+                  {!allSelected && someSelected && <Minus size={compact ? 12 : 14} />}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="lockdown-preset__expand-btn"
+                aria-expanded={expanded}
+                aria-label={`${expanded ? "Collapse" : "Expand"} ${preset.label} apps`}
+                onClick={() => onToggleExpand(preset.id)}
+              >
+                <ChevronDown size={compact ? 12 : 14} className={`chevron-icon ${expanded ? "rotated" : ""}`} />
+              </button>
+            </div>
+
+            <AnimatePresence initial={false}>
+              {expanded && (
+                <motion.div
+                  className="lockdown-preset__apps-list"
+                  initial={{ opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: "auto" }}
+                  exit={{ opacity: 0, height: 0 }}
+                  transition={SPRING_LAYOUT}
+                  style={{ overflow: "hidden" }}
+                >
+                  {preset.items.map((item) => {
+                    const itemActive = selectedItems.includes(item);
+                    return (
+                      <button
+                        key={item}
+                        type="button"
+                        aria-pressed={itemActive}
+                        className={`lockdown-preset__app-pill ${itemActive ? "active" : ""}`}
+                        onClick={() => onToggleItem(item)}
+                      >
+                        {item}
+                      </button>
+                    );
+                  })}
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 function emitLockdownToast(detail: string) {
   window.dispatchEvent(new CustomEvent("w:toast", { detail }));
@@ -249,6 +353,8 @@ export function LockdownPage() {
   const [isSubmittingLockdown, setIsSubmittingLockdown] = useState(false);
   const [isStoppingSchedules, setIsStoppingSchedules] = useState(false);
   const [scheduleClockTick, setScheduleClockTick] = useState(0);
+  const [saveScheduleState, setSaveScheduleState] = useState<ProgressActionState>("idle");
+  const [activateState, setActivateState] = useState<ProgressActionState>("idle");
 
   // Refresh active schedule status on minute boundaries without 1Hz global rerenders
   useEffect(() => {
@@ -482,8 +588,11 @@ export function LockdownPage() {
     };
 
     const nextSchedules = [...schedules, newSchedule];
+    setSaveScheduleState("busy");
     try {
       await saveSchedules(nextSchedules);
+      setSaveScheduleState("success");
+      emitLockdownToast(`[ SCHEDULE SAVED: ${cleanName.toUpperCase()} ]`);
       // Reset form
       setShowScheduleForm(false);
       setScheduleName("");
@@ -493,9 +602,12 @@ export function LockdownPage() {
       setScheduleApps([]);
       setScheduleCustoms([]);
       setExpandedSchedulePresets(new Set());
+      setTimeout(() => setSaveScheduleState("idle"), 1200);
     } catch (err) {
       console.error("[LockdownPage] Failed to save schedule:", err);
+      setSaveScheduleState("error");
       emitLockdownToast("[ ERROR: FAILED TO SAVE SCHEDULE ]");
+      setTimeout(() => setSaveScheduleState("idle"), 2000);
     }
   };
 
@@ -567,11 +679,16 @@ export function LockdownPage() {
     const blocklist = computeBlocklist();
     if (blocklist.length === 0) return;
     setIsSubmittingLockdown(true);
+    setActivateState("busy");
     try {
       await activate(blocklist, selectedDuration);
+      setActivateState("success");
+      setTimeout(() => setActivateState("idle"), 1200);
     } catch (err) {
       console.error("[LockdownPage] Failed to activate lockdown:", err);
+      setActivateState("error");
       emitLockdownToast("[ ERROR: FAILED TO ACTIVATE LOCKDOWN ]");
+      setTimeout(() => setActivateState("idle"), 2000);
     } finally {
       setIsSubmittingLockdown(false);
     }
@@ -611,23 +728,28 @@ export function LockdownPage() {
                   {isActive && isScheduleActive ? (
                     <div style={{ display: "flex", gap: "8px", justifyContent: "center", flexWrap: "wrap" }}>
                       <span className="lockdown-hero__badge lockdown-hero__badge--active">
-                        <Shield size={12} /> MANUAL ACTIVE
+                        <Shield size={12} />
+                        <TextDecode text="MANUAL ACTIVE" triggerKey="manual-active" duration={240} />
                       </span>
                       <span className="lockdown-hero__badge lockdown-hero__badge--schedule">
-                        <Shield size={12} /> SCHEDULE ENFORCED
+                        <Shield size={12} />
+                        <TextDecode text="SCHEDULE ENFORCED" triggerKey="sched-active" duration={240} />
                       </span>
                     </div>
                   ) : isActive ? (
                     <span className="lockdown-hero__badge lockdown-hero__badge--active">
-                      <Shield size={12} /> LOCKDOWN ACTIVE
+                      <Shield size={12} />
+                      <TextDecode text="LOCKDOWN ACTIVE" triggerKey="active" duration={240} />
                     </span>
                   ) : isScheduleActive ? (
                     <span className="lockdown-hero__badge lockdown-hero__badge--schedule">
-                      <Shield size={12} /> SCHEDULE ENFORCED
+                      <Shield size={12} />
+                      <TextDecode text="SCHEDULE ENFORCED" triggerKey="schedule" duration={240} />
                     </span>
                   ) : (
                     <span className="lockdown-hero__badge lockdown-hero__badge--inactive">
-                      <ShieldOff size={12} /> LOCKDOWN INACTIVE
+                      <ShieldOff size={12} />
+                      <TextDecode text="LOCKDOWN INACTIVE" triggerKey="inactive" duration={240} />
                     </span>
                   )}
                 </div>
@@ -649,7 +771,7 @@ export function LockdownPage() {
                   timeRemaining !== null ? (
                     <>
                       <div className="lockdown-hero__timer t-display">
-                        {formatTime(timeRemaining)}
+                        <OdometerNumber value={formatTime(timeRemaining)} />
                       </div>
                       <div className="lockdown-hero__timer-label t-meta">
                         {isScheduleActive ? "MANUAL TIME REMAINING" : "TIME REMAINING"}
@@ -670,66 +792,92 @@ export function LockdownPage() {
                 {/* Primary Control Buttons */}
                 <div style={{ display: "flex", flexDirection: "column", gap: "8px", width: "100%", marginTop: "12px" }}>
                   {isScheduleActive && (
-                    <button
+                    <HoldToConfirmButton
+                      variant="danger"
                       className="lockdown-activate-btn lockdown-activate-btn--stop-schedule"
-                      onClick={() => handleStopActiveSchedules()}
+                      holdingLabel="HOLD TO STOP SCHEDULE..."
                       disabled={isStoppingSchedules}
-                      style={{ width: "100%", justifyContent: "center" }}
+                      onConfirm={() => handleStopActiveSchedules()}
                     >
                       <ShieldOff size={14} />
-                      {isStoppingSchedules
-                        ? "STOPPING SCHEDULE..."
-                        : activeSchedules.length > 1
-                          ? "STOP ACTIVE SCHEDULES"
-                          : `STOP SCHEDULE (${activeSchedules[0]?.name.toUpperCase() || "AUTOPILOT"})`}
-                    </button>
+                      <span>
+                        {isStoppingSchedules
+                          ? "STOPPING SCHEDULE..."
+                          : activeSchedules.length > 1
+                            ? "HOLD: STOP ACTIVE SCHEDULES"
+                            : `HOLD: STOP ${activeSchedules[0]?.name.toUpperCase() || "AUTOPILOT"}`}
+                      </span>
+                    </HoldToConfirmButton>
                   )}
 
                   {isActive && (
-                    <button
+                    <HoldToConfirmButton
+                      variant="danger"
                       className="lockdown-activate-btn lockdown-activate-btn--stop"
-                      onClick={handleDeactivate}
+                      holdingLabel="HOLD TO DEACTIVATE..."
                       disabled={isSubmittingLockdown}
-                      style={{ width: "100%", justifyContent: "center" }}
+                      onConfirm={handleDeactivate}
                     >
                       <ShieldOff size={14} />
-                      {isSubmittingLockdown ? "DEACTIVATING..." : "DEACTIVATE MANUAL LOCKDOWN"}
-                    </button>
+                      <span>{isSubmittingLockdown ? "DEACTIVATING..." : "HOLD: DEACTIVATE LOCKDOWN"}</span>
+                    </HoldToConfirmButton>
                   )}
                 </div>
 
                 {/* Manual Activation Area (when manual is not active) */}
                 {!isActive && (
                   <div className="lockdown-manual-activation" style={{ width: "100%", marginTop: isScheduleActive ? "16px" : "12px", borderTop: isScheduleActive ? "1px solid rgba(255,255,255,0.06)" : "none", paddingTop: isScheduleActive ? "16px" : "0" }}>
-                    <button
+                    <ProgressActionButton
                       className="lockdown-activate-btn lockdown-activate-btn--start"
+                      state={activateState}
+                      busyLabel="ACTIVATING..."
+                      successLabel="LOCKED"
+                      errorLabel="RETRY"
                       onClick={handleActivate}
                       disabled={fullBlocklist.length === 0 || isSubmittingLockdown}
                       title={fullBlocklist.length === 0 ? "Select at least one app to block below" : ""}
-                      style={{ width: "100%", justifyContent: "center", marginBottom: "16px" }}
                     >
                       <Shield size={14} />
-                      {isSubmittingLockdown
-                        ? "ACTIVATING..."
-                        : isScheduleActive
+                      <span>
+                        {isScheduleActive
                           ? "START ADDITIONAL LOCKDOWN"
                           : "ACTIVATE LOCKDOWN"}
-                    </button>
+                      </span>
+                    </ProgressActionButton>
+                    {fullBlocklist.length === 0 && (
+                      <p className="t-meta lockdown-disabled-hint">
+                        Select at least one preset or add a custom app to enable activation.
+                      </p>
+                    )}
 
                     <div className="lockdown-duration-section">
                       <div className="lockdown-section-subheading t-meta">SELECT SESSION TIMEOUT</div>
-                      <div className="lockdown-duration">
-                        {LOCKDOWN_DURATIONS.map((opt) => (
-                          <button
-                            key={opt.label}
-                            className={`lockdown-duration__chip${
-                              selectedDuration === opt.value ? " lockdown-duration__chip--selected" : ""
-                            }`}
-                            onClick={() => setSelectedDuration(opt.value)}
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
+                      <div className="lockdown-duration" role="radiogroup" aria-label="Session timeout duration">
+                        {LOCKDOWN_DURATIONS.map((opt) => {
+                          const isSelected = selectedDuration === opt.value;
+                          return (
+                            <button
+                              key={opt.label}
+                              type="button"
+                              role="radio"
+                              aria-checked={isSelected}
+                              className={`lockdown-duration__chip${
+                                isSelected ? " lockdown-duration__chip--selected" : ""
+                              }`}
+                              onClick={() => setSelectedDuration(opt.value)}
+                            >
+                              {isSelected && (
+                                <motion.span
+                                  layoutId="lockdown-duration-pill"
+                                  aria-hidden="true"
+                                  className="lockdown-chip-pill"
+                                  transition={ELASTIC_PILL_TRANSITION}
+                                />
+                              )}
+                              <span style={{ position: "relative", zIndex: 1 }}>{opt.label}</span>
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
                   </div>
@@ -739,16 +887,22 @@ export function LockdownPage() {
               {/* Stats */}
               <div className="lockdown-stats">
                 <div className="lockdown-stat">
-                  <span className="lockdown-stat__value">{state.totalSessions || 0}</span>
+                  <span className="lockdown-stat__value">
+                    <OdometerNumber value={state.totalSessions || 0} />
+                  </span>
                   <span className="lockdown-stat__label">SESSIONS</span>
                 </div>
                 <div className="lockdown-stat">
-                  <span className="lockdown-stat__value">{state.totalViolations || 0}</span>
+                  <span className="lockdown-stat__value">
+                    <OdometerNumber value={state.totalViolations || 0} />
+                  </span>
                   <span className="lockdown-stat__label">VIOLATIONS</span>
                 </div>
                 <div className="lockdown-stat">
                   <span className="lockdown-stat__value">
-                    {isAnyLockdownActive ? activeCombinedBlocklist.length : (state.blocklist?.length || 0)}
+                    <OdometerNumber
+                      value={isAnyLockdownActive ? activeCombinedBlocklist.length : (state.blocklist?.length || 0)}
+                    />
                   </span>
                   <span className="lockdown-stat__label">BLOCKED APPS</span>
                 </div>
@@ -772,290 +926,265 @@ export function LockdownPage() {
               )}
 
               {/* Creation Form */}
-              {showScheduleForm && (
-                <div className="lockdown-schedule-form" style={{ padding: "16px", background: "rgba(255,255,255,0.01)", border: "1px solid rgba(255,255,255,0.05)", borderRadius: "12px", marginBottom: "16px" }}>
-                  <div className="lockdown-section-subheading t-meta" style={{ marginBottom: "6px" }}>SCHEDULE NAME</div>
-                  <input
-                    className="lockdown-custom__input"
-                    style={{ marginBottom: "12px", width: "100%" }}
-                    type="text"
-                    placeholder="e.g. Morning Focus, Deep Work"
-                    value={scheduleName}
-                    onChange={(e) => setScheduleName(e.target.value)}
-                  />
-
-                  <div className="lockdown-schedule-form__row" style={{ display: "flex", gap: "16px", marginBottom: "12px" }}>
-                    <div style={{ flex: 1 }}>
-                      <div className="lockdown-section-subheading t-meta" style={{ marginBottom: "6px" }}>START TIME</div>
-                      <TimeInput
-                        value={scheduleStartTime}
-                        onChange={setScheduleStartTime}
-                      />
-                    </div>
-                    <div style={{ flex: 1 }}>
-                      <div className="lockdown-section-subheading t-meta" style={{ marginBottom: "6px" }}>END TIME</div>
-                      <TimeInput
-                        value={scheduleEndTime}
-                        onChange={setScheduleEndTime}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="lockdown-section-subheading t-meta" style={{ marginBottom: "6px" }}>REPEAT DAYS</div>
-                  <div className="lockdown-days-selector" style={{ display: "flex", gap: "6px", marginBottom: "12px" }}>
-                    {["S", "M", "T", "W", "T", "F", "S"].map((dayName, idx) => {
-                      const active = scheduleDays.includes(idx);
-                      return (
-                        <button
-                          key={idx}
-                          className={`lockdown-day-chip${active ? " lockdown-day-chip--active" : ""}`}
-                          onClick={() => toggleScheduleDay(idx)}
-                          style={{
-                            width: "32px",
-                            height: "32px",
-                            borderRadius: "50%",
-                            border: "1px solid rgba(255, 255, 255, 0.1)",
-                            background: active ? "var(--lockdown-color, var(--strike-red))" : "rgba(255, 255, 255, 0.03)",
-                            color: active ? "#000" : "#fff",
-                            fontWeight: "bold",
-                            cursor: "pointer",
-                            transition: "all 0.2s ease"
-                          }}
-                        >
-                          {dayName}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <div className="lockdown-section-subheading t-meta" style={{ marginBottom: "6px" }}>BLOCK PRESETS & APPS</div>
-                  <div className="lockdown-schedule-presets-container" style={{ display: "flex", flexDirection: "column", gap: "8px", marginBottom: "12px" }}>
-                    {LOCKDOWN_PRESETS.map((p) => {
-                      const IconComponent = iconMap[p.icon] || Globe;
-                      const allSelected = p.items.every((item) => scheduleApps.includes(item));
-                      const someSelected = p.items.some((item) => scheduleApps.includes(item));
-                      const expanded = expandedSchedulePresets.has(p.id);
-                      return (
-                        <div key={p.id} className="lockdown-schedule-preset-item" style={{ border: "1px solid rgba(255,255,255,0.05)", borderRadius: "6px", overflow: "hidden" }}>
-                          <div style={{ display: "flex", alignItems: "center", background: "rgba(255,255,255,0.01)" }}>
-                            <div
-                              onClick={() => toggleSchedulePresetGroup(p)}
-                              style={{ flex: 1, display: "flex", alignItems: "center", gap: "10px", padding: "8px 12px", cursor: "pointer" }}
-                            >
-                              <IconComponent size={14} className="lockdown-preset__icon" style={{ color: someSelected ? "var(--lockdown-color)" : "var(--text-secondary)" }} />
-                              <div style={{ display: "flex", flexDirection: "column" }}>
-                                <span style={{ fontSize: "10px", fontFamily: "Departure Mono, monospace", letterSpacing: "1px", color: "var(--text-primary)" }}>{p.label}</span>
-                                <span className="t-meta" style={{ fontSize: "8px", color: "var(--text-muted)", letterSpacing: "0.5px" }}>{p.items.length} APPS</span>
-                              </div>
-                              <span style={{ marginLeft: "auto", display: "flex", alignItems: "center", color: "var(--lockdown-color)" }}>
-                                {allSelected && <Check size={12} />}
-                                {!allSelected && someSelected && <Minus size={12} />}
-                              </span>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => toggleSchedulePresetExpand(p.id)}
-                              style={{ background: "transparent", border: "none", color: "rgba(255,255,255,0.4)", padding: "10px 14px", cursor: "pointer", display: "flex", alignItems: "center" }}
-                            >
-                              <ChevronDown size={12} style={{ transform: expanded ? "rotate(180deg)" : "none", transition: "transform 0.25s ease" }} />
-                            </button>
-                          </div>
-                          {expanded && (
-                            <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", padding: "10px", background: "rgba(0,0,0,0.2)", borderTop: "1px solid rgba(255,255,255,0.03)" }}>
-                              {p.items.map((item) => {
-                                const active = scheduleApps.includes(item);
-                                return (
-                                  <button
-                                    key={item}
-                                    type="button"
-                                    onClick={() => toggleScheduleApp(item)}
-                                    style={{
-                                      padding: "3px 6px",
-                                      borderRadius: "4px",
-                                      border: active ? "1px solid rgba(var(--lockdown-color-rgb), 0.3)" : "1px solid rgba(255,255,255,0.05)",
-                                      background: active ? "rgba(var(--lockdown-color-rgb), 0.08)" : "rgba(255,255,255,0.01)",
-                                      color: active ? "var(--lockdown-color)" : "var(--text-secondary)",
-                                      fontFamily: "Departure Mono, monospace",
-                                      fontSize: "8px",
-                                      letterSpacing: "0.5px",
-                                      cursor: "pointer",
-                                      transition: "all 0.15s ease"
-                                    }}
-                                  >
-                                    {item}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  <div className="lockdown-section-subheading t-meta" style={{ marginBottom: "6px" }}>CUSTOM APPS TO BLOCK</div>
-                  <div className="lockdown-custom__input-row" style={{ marginBottom: "12px" }}>
+              <AnimatePresence initial={false}>
+                {showScheduleForm && (
+                  <motion.div
+                    key="schedule-form"
+                    className="lockdown-schedule-form"
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: "auto" }}
+                    exit={{ opacity: 0, height: 0 }}
+                    transition={SPRING_LAYOUT}
+                    style={{ overflow: "hidden", padding: "16px", background: "rgba(255,255,255,0.01)", border: "1px solid rgba(255,255,255,0.05)", borderRadius: "12px", marginBottom: "16px" }}
+                  >
+                    <label htmlFor="lockdown-schedule-name" className="lockdown-section-subheading t-meta" style={{ marginBottom: "6px", display: "block" }}>
+                      SCHEDULE NAME
+                    </label>
                     <input
+                      id="lockdown-schedule-name"
                       className="lockdown-custom__input"
+                      style={{ marginBottom: "12px", width: "100%" }}
                       type="text"
-                      placeholder="e.g. steam.exe, chrome.exe"
-                      value={scheduleCustomInput}
-                      onChange={(e) => setScheduleCustomInput(e.target.value)}
-                      onKeyDown={(e) => e.key === "Enter" && handleAddScheduleCustom()}
+                      placeholder="e.g. Morning Focus, Deep Work"
+                      value={scheduleName}
+                      onChange={(e) => setScheduleName(e.target.value)}
                     />
-                    <button className="lockdown-custom__add-btn" onClick={handleAddScheduleCustom}>
-                      + ADD
-                    </button>
-                  </div>
 
-                  {scheduleCustoms.length > 0 && (
-                    <div className="lockdown-tags" style={{ marginBottom: "16px" }}>
-                      {scheduleCustoms.map((c) => (
-                        <span key={c} className="lockdown-tag">
-                          <span className="lockdown-tag__name">{c}</span>
-                          <button className="lockdown-tag__remove" onClick={() => handleRemoveScheduleCustom(c)}>
-                            <X size={10} />
-                          </button>
-                        </span>
-                      ))}
+                    <div className="lockdown-schedule-form__row" style={{ display: "flex", gap: "16px", marginBottom: "12px" }}>
+                      <div style={{ flex: 1 }}>
+                        <label htmlFor="lockdown-schedule-start" className="lockdown-section-subheading t-meta" style={{ marginBottom: "6px", display: "block" }}>
+                          START TIME
+                        </label>
+                        <TimeInput
+                          id="lockdown-schedule-start"
+                          value={scheduleStartTime}
+                          onChange={setScheduleStartTime}
+                        />
+                      </div>
+                      <div style={{ flex: 1 }}>
+                        <label htmlFor="lockdown-schedule-end" className="lockdown-section-subheading t-meta" style={{ marginBottom: "6px", display: "block" }}>
+                          END TIME
+                        </label>
+                        <TimeInput
+                          id="lockdown-schedule-end"
+                          value={scheduleEndTime}
+                          onChange={setScheduleEndTime}
+                        />
+                      </div>
                     </div>
-                  )}
 
-                  <div className="lockdown-schedule-form-actions" style={{ display: "flex", gap: "12px" }}>
-                    <button
-                      className="lockdown-activate-btn lockdown-activate-btn--start"
-                      onClick={handleSaveSchedule}
-                      disabled={!scheduleName.trim() || (scheduleApps.length === 0 && scheduleCustoms.length === 0)}
-                    >
-                      SAVE SCHEDULE
-                    </button>
-                    <button
-                      className="lockdown-activate-btn lockdown-activate-btn--stop"
-                      onClick={() => setShowScheduleForm(false)}
-                      style={{ background: "rgba(255, 255, 255, 0.05)", border: "1px solid rgba(255,255,255,0.1)" }}
-                    >
-                      CANCEL
-                    </button>
-                  </div>
-                </div>
-              )}
+                    <div className="lockdown-section-subheading t-meta" style={{ marginBottom: "6px" }}>REPEAT DAYS</div>
+                    <div className="lockdown-days-selector" style={{ display: "flex", gap: "6px", marginBottom: "12px" }}>
+                      {["S", "M", "T", "W", "T", "F", "S"].map((dayName, idx) => {
+                        const active = scheduleDays.includes(idx);
+                        return (
+                          <motion.button
+                            key={idx}
+                            type="button"
+                            aria-pressed={active}
+                            whileTap={{ scale: 0.92 }}
+                            animate={{ scale: active ? 1.04 : 1 }}
+                            transition={SPRING_TACTILE}
+                            className={`lockdown-day-chip${active ? " lockdown-day-chip--active" : ""}`}
+                            onClick={() => toggleScheduleDay(idx)}
+                          >
+                            {dayName}
+                          </motion.button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="lockdown-section-subheading t-meta" style={{ marginBottom: "6px" }}>BLOCK PRESETS &amp; APPS</div>
+                    <PresetPicker
+                      compact
+                      selectedItems={scheduleApps}
+                      expandedIds={expandedSchedulePresets}
+                      iconMap={iconMap}
+                      onToggleGroup={toggleSchedulePresetGroup}
+                      onToggleExpand={toggleSchedulePresetExpand}
+                      onToggleItem={toggleScheduleApp}
+                    />
+
+                    <label htmlFor="lockdown-schedule-custom-input" className="lockdown-section-subheading t-meta" style={{ margin: "12px 0 6px", display: "block" }}>
+                      CUSTOM APPS TO BLOCK
+                    </label>
+                    <div className="lockdown-custom__input-row" style={{ marginBottom: "12px" }}>
+                      <input
+                        id="lockdown-schedule-custom-input"
+                        className="lockdown-custom__input"
+                        type="text"
+                        placeholder="e.g. steam.exe, chrome.exe"
+                        value={scheduleCustomInput}
+                        onChange={(e) => setScheduleCustomInput(e.target.value)}
+                        onKeyDown={(e) => e.key === "Enter" && handleAddScheduleCustom()}
+                      />
+                      <button type="button" className="lockdown-custom__add-btn" onClick={handleAddScheduleCustom}>
+                        + ADD
+                      </button>
+                    </div>
+
+                    {scheduleCustoms.length > 0 && (
+                      <div className="lockdown-tags" style={{ marginBottom: "16px" }}>
+                        <AnimatePresence mode="popLayout" initial={false}>
+                          {scheduleCustoms.map((c) => (
+                            <motion.span
+                              key={c}
+                              layout
+                              variants={DELETE_COLLAPSE_VARIANTS}
+                              initial="initial"
+                              animate="animate"
+                              exit="exit"
+                              className="lockdown-tag"
+                            >
+                              <span className="lockdown-tag__name">{c}</span>
+                              <button
+                                type="button"
+                                className="lockdown-tag__remove"
+                                aria-label={`Remove ${c}`}
+                                onClick={() => handleRemoveScheduleCustom(c)}
+                              >
+                                <X size={10} />
+                              </button>
+                            </motion.span>
+                          ))}
+                        </AnimatePresence>
+                      </div>
+                    )}
+
+                    {(!scheduleName.trim() || (scheduleApps.length === 0 && scheduleCustoms.length === 0)) && (
+                      <p className="t-meta lockdown-disabled-hint" style={{ marginBottom: "10px" }}>
+                        {!scheduleName.trim()
+                          ? "Enter a schedule name to enable saving."
+                          : "Select at least one preset or add a custom app to enable saving."}
+                      </p>
+                    )}
+
+                    <div className="lockdown-schedule-form-actions" style={{ display: "flex", gap: "12px" }}>
+                      <ProgressActionButton
+                        className="lockdown-activate-btn lockdown-activate-btn--start"
+                        state={saveScheduleState}
+                        busyLabel="SAVING..."
+                        successLabel="SAVED"
+                        errorLabel="RETRY"
+                        onClick={handleSaveSchedule}
+                        disabled={!scheduleName.trim() || (scheduleApps.length === 0 && scheduleCustoms.length === 0)}
+                      >
+                        SAVE SCHEDULE
+                      </ProgressActionButton>
+                      <button
+                        type="button"
+                        className="lockdown-activate-btn lockdown-activate-btn--stop"
+                        onClick={() => setShowScheduleForm(false)}
+                        style={{ background: "rgba(255, 255, 255, 0.05)", border: "1px solid rgba(255,255,255,0.1)" }}
+                      >
+                        CANCEL
+                      </button>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
 
               {/* Schedules List */}
               <div className="lockdown-schedules-list" style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-                {schedules.map((s) => {
-                  const active = activeSchedules.some((a) => a.id === s.id);
-                  return (
-                    <div
-                      key={s.id}
-                      className="lockdown-schedule-card"
-                      style={{
-                        padding: "16px",
-                        borderRadius: "12px",
-                        background: "rgba(255, 255, 255, 0.02)",
-                        border: active ? "1px solid var(--lockdown-color, var(--strike-red))" : "1px solid rgba(255, 255, 255, 0.05)",
-                        boxShadow: active ? "0 0 15px rgba(232, 115, 108, 0.15)" : "none",
-                        transition: "all 0.3s ease"
-                      }}
-                    >
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
-                        <div>
-                          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                            <span style={{ fontWeight: "bold", fontSize: "14px", letterSpacing: "0.5px" }}>{s.name.toUpperCase()}</span>
-                            {active && (
-                              <span
-                                style={{
-                                  fontSize: "9px",
-                                  background: "var(--lockdown-color, var(--strike-red))",
-                                  color: "#000",
-                                  fontWeight: "bold",
-                                  padding: "2px 6px",
-                                  borderRadius: "10px"
-                                }}
-                              >
-                                ACTIVE
-                              </span>
-                            )}
+                <AnimatePresence mode="popLayout" initial={false}>
+                  {schedules.map((s) => {
+                    const active = activeSchedules.some((a) => a.id === s.id);
+                    return (
+                      <motion.div
+                        key={s.id}
+                        layout
+                        variants={DELETE_COLLAPSE_VARIANTS}
+                        initial="initial"
+                        animate="animate"
+                        exit="exit"
+                        className={`lockdown-schedule-card ${active ? "lockdown-schedule-card--active" : ""}`}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px", gap: "8px" }}>
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                              <span style={{ fontWeight: "bold", fontSize: "14px", letterSpacing: "0.5px" }}>{s.name.toUpperCase()}</span>
+                              {active && (
+                                <span className="lockdown-schedule-active-pill">
+                                  ACTIVE
+                                </span>
+                              )}
+                            </div>
+                            <span className="t-meta" style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "4px", display: "block" }}>
+                              {s.startTime} - {s.endTime}
+                            </span>
                           </div>
-                          <span className="t-meta" style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "4px", display: "block" }}>
-                            {s.startTime} - {s.endTime}
+
+                          <div className="lockdown-schedule-controls">
+                            {/* Enable/Disable Toggle */}
+                            <button
+                              type="button"
+                              onClick={() => handleToggleScheduleEnabled(s.id)}
+                              disabled={pendingScheduleId === s.id}
+                              aria-pressed={s.enabled}
+                              className={`lockdown-schedule-toggle ${s.enabled ? "is-enabled" : ""}`}
+                            >
+                              {pendingScheduleId === s.id ? "SYNCING..." : s.enabled ? "ENABLED" : "DISABLED"}
+                            </button>
+
+                            <span className="lockdown-schedule-controls__sep" aria-hidden="true" />
+
+                            {/* Hold-to-delete button separated from toggle */}
+                            <HoldToConfirmButton
+                              variant="danger"
+                              className="lockdown-schedule-delete"
+                              holdingLabel="HOLD"
+                              ariaLabel={`Hold to delete schedule ${s.name}`}
+                              disabled={pendingScheduleId === s.id}
+                              onConfirm={() => handleDeleteSchedule(s.id)}
+                            >
+                              <X size={13} />
+                            </HoldToConfirmButton>
+                          </div>
+                        </div>
+
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                          {/* Days indicators */}
+                          <div style={{ display: "flex", gap: "4px" }}>
+                            {["S", "M", "T", "W", "T", "F", "S"].map((d, idx) => {
+                              const activeDay = s.days.includes(idx);
+                              return (
+                                <span
+                                  key={idx}
+                                  style={{
+                                    fontSize: "9px",
+                                    fontWeight: "bold",
+                                    color: activeDay ? "var(--lockdown-color, var(--strike-red))" : "rgba(255,255,255,0.18)"
+                                  }}
+                                >
+                                  {d}
+                                </span>
+                              );
+                            })}
+                          </div>
+
+                          <span className="t-meta" style={{ fontSize: "10px", color: "var(--text-muted)" }}>
+                            {s.blocklist.length} TARGET APPS
                           </span>
                         </div>
 
-                        <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-                          {/* Enable/Disable Toggle */}
-                          <button
-                            onClick={() => handleToggleScheduleEnabled(s.id)}
-                            disabled={pendingScheduleId === s.id}
-                            style={{
-                              padding: "4px 8px",
-                              borderRadius: "4px",
-                              border: "1px solid rgba(255,255,255,0.1)",
-                              background: s.enabled ? "rgba(232, 115, 108, 0.15)" : "rgba(255,255,255,0.03)",
-                              color: s.enabled ? "var(--lockdown-color, var(--strike-red))" : "var(--text-muted)",
-                              fontSize: "10px",
-                              fontWeight: "bold",
-                              cursor: pendingScheduleId === s.id ? "wait" : "pointer",
-                              opacity: pendingScheduleId === s.id ? 0.6 : 1
-                            }}
-                          >
-                            {pendingScheduleId === s.id ? "SYNCING..." : s.enabled ? "ENABLED" : "DISABLED"}
-                          </button>
-
-                          {/* Delete Button */}
-                          <button
-                            onClick={() => handleDeleteSchedule(s.id)}
-                            disabled={pendingScheduleId === s.id}
-                            style={{
-                              background: "transparent",
-                              border: "none",
-                              color: "rgba(255,255,255,0.3)",
-                              cursor: pendingScheduleId === s.id ? "wait" : "pointer",
-                              opacity: pendingScheduleId === s.id ? 0.5 : 1
-                            }}
-                          >
-                            <X size={14} />
-                          </button>
-                        </div>
-                      </div>
-
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                        {/* Days indicators */}
-                        <div style={{ display: "flex", gap: "4px" }}>
-                          {["S", "M", "T", "W", "T", "F", "S"].map((d, idx) => {
-                            const activeDay = s.days.includes(idx);
-                            return (
-                              <span
-                                key={idx}
-                                style={{
-                                  fontSize: "9px",
-                                  fontWeight: "bold",
-                                  color: activeDay ? "var(--lockdown-color, var(--strike-red))" : "rgba(255,255,255,0.15)"
-                                }}
-                              >
-                                {d}
-                              </span>
-                            );
-                          })}
-                        </div>
-
-                        <span className="t-meta" style={{ fontSize: "10px", color: "var(--text-muted)" }}>
-                          {s.blocklist.length} TARGET APPS
-                        </span>
-                      </div>
-
-                      {s.blocklist.length > 0 && (
-                        <div style={{ marginTop: "8px", fontSize: "9px", color: "rgba(255,255,255,0.3)", fontFamily: "Departure Mono, monospace", borderTop: "1px dashed rgba(255,255,255,0.05)", paddingTop: "6px", wordBreak: "break-all", textAlign: "left" }}>
-                          BLOCKED: {s.blocklist.slice(0, 5).join(", ")}{s.blocklist.length > 5 ? `, +${s.blocklist.length - 5} more` : ""}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+                        {s.blocklist.length > 0 && (
+                          <div style={{ marginTop: "8px", fontSize: "9px", color: "rgba(255,255,255,0.38)", fontFamily: "Departure Mono, monospace", borderTop: "1px dashed rgba(255,255,255,0.06)", paddingTop: "6px", wordBreak: "break-all", textAlign: "left" }}>
+                            BLOCKED: {s.blocklist.slice(0, 5).join(", ")}{s.blocklist.length > 5 ? `, +${s.blocklist.length - 5} more` : ""}
+                          </div>
+                        )}
+                      </motion.div>
+                    );
+                  })}
+                </AnimatePresence>
 
                 {schedules.length === 0 && !showScheduleForm && (
-                  <div className="t-meta" style={{ textAlign: "center", padding: "16px 0", color: "var(--text-muted)" }}>
-                    NO SCHEDULED LOCKDOWNS CONFIGURED
-                  </div>
+                  <EmptyState
+                    icon={<Shield size={22} strokeWidth={1.2} />}
+                    title="NO SCHEDULES YET"
+                    description="Create a recurring schedule to automatically block distracting apps during focus hours."
+                    actionLabel="CREATE SCHEDULE"
+                    onAction={() => setShowScheduleForm(true)}
+                  />
                 )}
               </div>
             </div>
@@ -1155,67 +1284,23 @@ export function LockdownPage() {
           <div className="lockdown-section" id="lockdown-blocklist">
             <h2 className="lockdown-section__header t-label">[ BLOCKLIST PRESETS ]</h2>
             <div className="lockdown-section__content">
-              <div className="lockdown-presets">
-                {LOCKDOWN_PRESETS.map((preset) => {
-                  const IconComponent = iconMap[preset.icon] || Globe;
-                  const allSelected = preset.items.every((item) => selectedApps.has(item));
-                  const someSelected = preset.items.some((item) => selectedApps.has(item));
-                  const expanded = expandedPresets.has(preset.id);
-                  return (
-                    <div
-                      key={preset.id}
-                      className={`lockdown-preset-container ${expanded ? "expanded" : ""}`}
-                    >
-                      <div className={`lockdown-preset${someSelected ? " lockdown-preset--active" : ""}`}>
-                        <div className="lockdown-preset__main" onClick={() => togglePreset(preset.id)}>
-                          <IconComponent size={18} className="lockdown-preset__icon" />
-                          <div className="lockdown-preset__info">
-                            <span className="lockdown-preset__name">{preset.label}</span>
-                            <span className="lockdown-preset__count t-meta">
-                              {preset.items.length} APPS
-                            </span>
-                          </div>
-                          <span className="lockdown-preset__check">
-                            {allSelected && <Check size={14} />}
-                            {!allSelected && someSelected && <Minus size={14} />}
-                          </span>
-                        </div>
-                        
-                        <button
-                          type="button"
-                          className="lockdown-preset__expand-btn"
-                          onClick={() => toggleExpand(preset.id)}
-                        >
-                          <ChevronDown size={14} className={`chevron-icon ${expanded ? "rotated" : ""}`} />
-                        </button>
-                      </div>
-
-                      {expanded && (
-                        <div className="lockdown-preset__apps-list">
-                          {preset.items.map((item) => {
-                            const itemActive = selectedApps.has(item);
-                            return (
-                              <button
-                                key={item}
-                                type="button"
-                                className={`lockdown-preset__app-pill ${itemActive ? "active" : ""}`}
-                                onClick={() => toggleAppSelection(item)}
-                              >
-                                {item}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+              <PresetPicker
+                selectedItems={Array.from(selectedApps)}
+                expandedIds={expandedPresets}
+                iconMap={iconMap}
+                onToggleGroup={(preset) => togglePreset(preset.id)}
+                onToggleExpand={toggleExpand}
+                onToggleItem={toggleAppSelection}
+              />
 
               {/* Custom entries */}
               <div className="lockdown-custom">
+                <label htmlFor="lockdown-custom-input" className="lockdown-section-subheading t-meta" style={{ display: "block", marginBottom: "6px" }}>
+                  ADD CUSTOM EXECUTABLE OR SITE
+                </label>
                 <div className="lockdown-custom__input-row">
                   <input
+                    id="lockdown-custom-input"
                     className="lockdown-custom__input"
                     type="text"
                     placeholder="Add custom app name..."
@@ -1223,7 +1308,7 @@ export function LockdownPage() {
                     onChange={(e) => setCustomInput(e.target.value)}
                     onKeyDown={(e) => e.key === "Enter" && addCustomEntry()}
                   />
-                  <button className="lockdown-custom__add-btn" onClick={addCustomEntry}>
+                  <button type="button" className="lockdown-custom__add-btn" onClick={addCustomEntry}>
                     + ADD
                   </button>
                 </div>
@@ -1234,21 +1319,33 @@ export function LockdownPage() {
                 <div className="lockdown-tags-container">
                   <div className="lockdown-section-subheading t-meta">ACTIVE TARGETS TO BLOCK ({fullBlocklist.length})</div>
                   <div className="lockdown-tags">
-                    {fullBlocklist.map((item) => {
-                      const AppIcon = getAppIcon(item);
-                      return (
-                        <span key={item} className="lockdown-tag">
-                          <AppIcon size={12} className="lockdown-tag__icon" />
-                          <span className="lockdown-tag__name">{item}</span>
-                          <button
-                            className="lockdown-tag__remove"
-                            onClick={() => removeBlocklistItem(item)}
+                    <AnimatePresence mode="popLayout" initial={false}>
+                      {fullBlocklist.map((item) => {
+                        const AppIcon = getAppIcon(item);
+                        return (
+                          <motion.span
+                            key={item}
+                            layout
+                            variants={DELETE_COLLAPSE_VARIANTS}
+                            initial="initial"
+                            animate="animate"
+                            exit="exit"
+                            className="lockdown-tag"
                           >
-                            <X size={10} />
-                          </button>
-                        </span>
-                      );
-                    })}
+                            <AppIcon size={12} className="lockdown-tag__icon" />
+                            <span className="lockdown-tag__name">{item}</span>
+                            <button
+                              type="button"
+                              className="lockdown-tag__remove"
+                              aria-label={`Remove ${item}`}
+                              onClick={() => removeBlocklistItem(item)}
+                            >
+                              <X size={10} />
+                            </button>
+                          </motion.span>
+                        );
+                      })}
+                    </AnimatePresence>
                   </div>
                 </div>
               )}

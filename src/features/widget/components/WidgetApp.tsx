@@ -7,13 +7,13 @@ import {
   saveWidgetPosition,
   flushWidgetPosition,
   setFallbackPositionActive,
-  isFallbackPositionActive,
 } from '../services/widgetPositionStore';
 import { ShieldAlert } from 'lucide-react';
 import { getLocalWallpaper } from '../../../shared/utils/storageUtils';
 import { isTauri } from '../../../shared/utils/tauri';
 import { SleepTube } from '../../dashboard/components/SleepTube';
 import { ProgressCircle } from '../../../shared/components/ProgressCircle/ProgressCircle';
+import { SkeletonCard } from '../../../shared/components/Skeleton/Skeleton';
 import { processGap } from '../../strikes/services/gapProcessor';
 import { getTotalInRange, getPeriodStart, isMultiDayMetric } from '../../../shared/utils/dateUtils';
 import { initAudioOnUserGesture, playMechanicalClick } from '../../../shared/services/tactileAudioService';
@@ -113,6 +113,24 @@ export function WidgetApp() {
   const [isPositionInitialized, setIsPositionInitialized] = useState(false);
   const userManualHeightRef = useRef<number | null>(null);
   const isAutoResizingRef = useRef(false);
+  const timeoutIdsRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+
+  const scheduleTimeout = useCallback((fn: () => void, ms: number) => {
+    const id = setTimeout(() => {
+      timeoutIdsRef.current.delete(id);
+      fn();
+    }, ms);
+    timeoutIdsRef.current.add(id);
+    return id;
+  }, []);
+
+  useEffect(() => {
+    const ids = timeoutIdsRef.current;
+    return () => {
+      ids.forEach((id) => clearTimeout(id));
+      ids.clear();
+    };
+  }, []);
 
   useEffect(() => {
     initAudioOnUserGesture();
@@ -187,7 +205,16 @@ export function WidgetApp() {
       try {
         const monitors = await winMod.availableMonitors();
         monLen = monitors.length;
-        const mon = await winMod.monitorFromPoint(pos.x, pos.y);
+        const mon =
+          (await winMod.monitorFromPoint(pos.x, pos.y).catch(() => null)) ||
+          monitors.find(
+            (m: any) =>
+              pos.x >= m.position.x &&
+              pos.x < m.position.x + m.size.width &&
+              pos.y >= m.position.y &&
+              pos.y < m.position.y + m.size.height
+          ) ||
+          monitors[0];
         if (mon) {
           monName = mon.name || undefined;
           lastMonitorNameRef.current = mon.name || null;
@@ -558,6 +585,8 @@ export function WidgetApp() {
         const { PhysicalSize } = await import("@tauri-apps/api/dpi");
         const win = getCurrentWindow() as any;
         const scaleFactor = await win.scaleFactor();
+        const CANONICAL_LOGICAL_WIDTH = 460;
+        const targetPhysicalWidth = Math.round(CANONICAL_LOGICAL_WIDTH * scaleFactor);
         const targetPhysical = Math.round(targetLogicalHeight * scaleFactor);
 
         // If manual height was previously saved or set larger than the max 8-habit threshold, reset it
@@ -567,14 +596,19 @@ export function WidgetApp() {
         if (userManualHeightRef.current !== null) return; // Respect manual resize adjustments
 
         const currentSize = await win.innerSize();
-        if (Math.abs(currentSize.height - targetPhysical) > 2) {
+        if (
+          Math.abs(currentSize.width - targetPhysicalWidth) > 2 ||
+          Math.abs(currentSize.height - targetPhysical) > 2
+        ) {
           isAutoResizingRef.current = true;
-          await win.setSize(new PhysicalSize(currentSize.width, targetPhysical));
-          currentSizeRef.current.height = targetPhysical;
+          await win.setSize(new PhysicalSize(targetPhysicalWidth, targetPhysical));
+          currentSizeRef.current = { width: targetPhysicalWidth, height: targetPhysical };
           setTimeout(() => {
             isAutoResizingRef.current = false;
-          }, 100);
-          // Auto-resizing height to fit habit content does NOT overwrite saved window coordinates!
+          }, 150);
+          // Auto-resizing size to fit habit content does NOT overwrite saved window coordinates!
+        } else {
+          currentSizeRef.current.width = targetPhysicalWidth;
         }
       } catch {
         // Not in Tauri context
@@ -597,17 +631,8 @@ export function WidgetApp() {
         const { PhysicalPosition, PhysicalSize } = await import("@tauri-apps/api/dpi");
         const win = getCurrentWindow() as any;
         const saved = await loadWidgetPosition();
-        currentSizeRef.current = { width: saved.width, height: saved.height };
-
-        const scaleFactor = await win.scaleFactor();
-        const MIN_LOGICAL_WIDTH = 340; // updated minimum width
-        const minPhysicalWidth = Math.round(MIN_LOGICAL_WIDTH * scaleFactor);
-        if (saved.width < minPhysicalWidth) {
-          const deficit = minPhysicalWidth - saved.width;
-          saved.x = Math.max(0, saved.x - deficit);
-          saved.width = minPhysicalWidth;
-          saveWidgetPosition(saved);
-        }
+        const CANONICAL_LOGICAL_WIDTH = 460;
+        let resolvedScaleFactor = await win.scaleFactor();
 
         // Multi-Monitor Safe Placement & Fallback Detection
         let displayX = saved.x;
@@ -616,28 +641,49 @@ export function WidgetApp() {
         try {
           const { availableMonitors, primaryMonitor } = await import("@tauri-apps/api/window");
           const monitors = await availableMonitors();
-          const primary = (await primaryMonitor()) || monitors[0];
+          const primary = (await primaryMonitor().catch(() => null)) || monitors[0];
 
-          let isTargetMonitorConnected = false;
-          if (saved.monitorName) {
-            isTargetMonitorConnected = monitors.some((m: any) => m.name === saved.monitorName);
-          } else {
-            isTargetMonitorConnected = monitors.some((m: any) =>
-              saved.x >= m.position.x && saved.x < (m.position.x + m.size.width - 100) &&
-              saved.y >= m.position.y && saved.y < (m.position.y + m.size.height - 100)
-            );
-          }
+          const targetMonitor = saved.monitorName
+            ? monitors.find((m: any) => m.name === saved.monitorName)
+            : monitors.find((m: any) =>
+                saved.x >= m.position.x && saved.x < (m.position.x + m.size.width - 100) &&
+                saved.y >= m.position.y && saved.y < (m.position.y + m.size.height - 100)
+              );
 
-          if (isTargetMonitorConnected) {
-            // Target monitor is connected! Use exact saved coordinates
+          if (targetMonitor) {
+            if (typeof targetMonitor.scaleFactor === "number" && targetMonitor.scaleFactor > 0) {
+              resolvedScaleFactor = targetMonitor.scaleFactor;
+            }
+            // Target monitor is connected! Re-anchor using relative offsets when available
+            // so monitor re-enumeration across PC restarts never offsets the widget.
             setFallbackPositionActive(false);
+            if (typeof saved.relativeX === "number" && typeof saved.relativeY === "number") {
+              displayX = Math.max(
+                targetMonitor.position.x,
+                Math.min(
+                  targetMonitor.position.x + saved.relativeX,
+                  targetMonitor.position.x + targetMonitor.size.width - 100
+                )
+              );
+              displayY = Math.max(
+                targetMonitor.position.y,
+                Math.min(
+                  targetMonitor.position.y + saved.relativeY,
+                  targetMonitor.position.y + targetMonitor.size.height - 100
+                )
+              );
+            }
           } else if (monitors.length > 0 && primary) {
+            if (typeof primary.scaleFactor === "number" && primary.scaleFactor > 0) {
+              resolvedScaleFactor = primary.scaleFactor;
+            }
             // Target monitor is disconnected! Fall back to primary monitor WITHOUT overwriting saved target
             console.warn("[Widget Monitor Guard] Target monitor disconnected! Showing temporary fallback on primary screen.");
             setFallbackPositionActive(true);
+            const fallbackWidth = Math.round(CANONICAL_LOGICAL_WIDTH * resolvedScaleFactor);
             displayX = Math.max(primary.position.x + 20, Math.min(
-              primary.position.x + (saved.relativeX ?? (primary.size.width - saved.width - 40)),
-              primary.position.x + primary.size.width - saved.width - 20
+              primary.position.x + (saved.relativeX ?? (primary.size.width - fallbackWidth - 40)),
+              primary.position.x + primary.size.width - fallbackWidth - 20
             ));
             displayY = Math.max(primary.position.y + 20, Math.min(
               primary.position.y + (saved.relativeY ?? 40),
@@ -648,50 +694,89 @@ export function WidgetApp() {
           console.warn("[Widget Monitor Guard] Monitor fetch failed:", e);
         }
 
-        const currentMon = await win.currentMonitor();
-        if (currentMon) {
-          lastMonitorNameRef.current = currentMon.name;
-        }
+        try {
+          const currentMon = await win.currentMonitor();
+          if (currentMon) {
+            lastMonitorNameRef.current = currentMon.name;
+          }
+        } catch {}
 
         isAutoResizingRef.current = true;
         isProgrammaticMovingRef.current = true;
         await win.setPosition(new PhysicalPosition(displayX, displayY));
-        await win.setSize(new PhysicalSize(saved.width, saved.height));
+
+        // Re-read scaleFactor AFTER setPosition so cross-monitor WM_DPICHANGED is settled,
+        // and enforce canonical 460px logical width so the widget never shrinks or bloats.
+        const postMoveScale = (await win.scaleFactor().catch(() => resolvedScaleFactor)) || resolvedScaleFactor;
+        const canonicalPhysicalWidth = Math.round(CANONICAL_LOGICAL_WIDTH * postMoveScale);
+        if (Math.abs(saved.width - canonicalPhysicalWidth) > 2) {
+          saved.width = canonicalPhysicalWidth;
+          void saveWidgetPosition(saved, true);
+        }
+        currentSizeRef.current = { width: canonicalPhysicalWidth, height: saved.height };
+
+        await win.setSize(new PhysicalSize(canonicalPhysicalWidth, saved.height));
         // Ensure window is revealed only after exact position & size have been applied
         try {
           await win.show();
         } catch {}
-        setTimeout(() => {
+        scheduleTimeout(() => {
           isAutoResizingRef.current = false;
           isProgrammaticMovingRef.current = false;
-        }, 500);
+        }, 700);
 
         setIsPositionInitialized(true);
 
-        let throttleTimer: any = null;
+        let throttleTimer: ReturnType<typeof setTimeout> | null = null;
         const lastPendingPositionRef = { x: displayX, y: displayY };
 
         // ── Listen for monitor hardware reconnects ──
         const { listen } = await import("@tauri-apps/api/event");
         const unlistenMon = await listen("w://monitors-changed", async () => {
           if (cleanup) return;
-          console.log("[WidgetApp] Received w://monitors-changed! Checking if target monitor reconnected...");
+          console.log("[WidgetApp] Received w://monitors-changed! Re-evaluating target monitor placement...");
           try {
-            const { availableMonitors } = await import("@tauri-apps/api/window");
+            const { availableMonitors, primaryMonitor } = await import("@tauri-apps/api/window");
             const monitors = await availableMonitors();
-            const targetMon = saved.monitorName
-              ? monitors.find((m: any) => m.name === saved.monitorName)
+            const primary = (await primaryMonitor().catch(() => null)) || monitors[0];
+            const latestSaved = await loadWidgetPosition();
+            const targetMon = latestSaved.monitorName
+              ? monitors.find((m: any) => m.name === latestSaved.monitorName)
               : monitors.find((m: any) =>
-                  saved.x >= m.position.x && saved.x < (m.position.x + m.size.width - 100) &&
-                  saved.y >= m.position.y && saved.y < (m.position.y + m.size.height - 100)
+                  latestSaved.x >= m.position.x && latestSaved.x < (m.position.x + m.size.width - 100) &&
+                  latestSaved.y >= m.position.y && latestSaved.y < (m.position.y + m.size.height - 100)
                 );
 
-            if (targetMon && isFallbackPositionActive()) {
-              console.log(`[WidgetApp] Monitor ${targetMon.name} reconnected! Restoring widget to target position (${saved.x}, ${saved.y})`);
+            if (targetMon) {
+              const targetX =
+                typeof latestSaved.relativeX === "number"
+                  ? targetMon.position.x + latestSaved.relativeX
+                  : latestSaved.x;
+              const targetY =
+                typeof latestSaved.relativeY === "number"
+                  ? targetMon.position.y + latestSaved.relativeY
+                  : latestSaved.y;
               setFallbackPositionActive(false);
               isProgrammaticMovingRef.current = true;
-              await win.setPosition(new PhysicalPosition(saved.x, saved.y));
-              setTimeout(() => {
+              await win.setPosition(new PhysicalPosition(targetX, targetY));
+              scheduleTimeout(() => {
+                isProgrammaticMovingRef.current = false;
+              }, 500);
+            } else if (primary) {
+              setFallbackPositionActive(true);
+              const fbScale = (typeof primary.scaleFactor === "number" && primary.scaleFactor > 0) ? primary.scaleFactor : 1;
+              const fbWidth = Math.round(CANONICAL_LOGICAL_WIDTH * fbScale);
+              const fbX = Math.max(primary.position.x + 20, Math.min(
+                primary.position.x + (latestSaved.relativeX ?? (primary.size.width - fbWidth - 40)),
+                primary.position.x + primary.size.width - fbWidth - 20
+              ));
+              const fbY = Math.max(primary.position.y + 20, Math.min(
+                primary.position.y + (latestSaved.relativeY ?? 40),
+                primary.position.y + primary.size.height - latestSaved.height - 20
+              ));
+              isProgrammaticMovingRef.current = true;
+              await win.setPosition(new PhysicalPosition(fbX, fbY));
+              scheduleTimeout(() => {
                 isProgrammaticMovingRef.current = false;
               }, 500);
             }
@@ -716,7 +801,7 @@ export function WidgetApp() {
 
           if (throttleTimer) return;
 
-          throttleTimer = setTimeout(async () => {
+          throttleTimer = scheduleTimeout(async () => {
             throttleTimer = null;
             if (cleanup) return;
             if (isProgrammaticMovingRef.current || isUserDraggingRef.current || dragSessionRef.current) return;
@@ -734,7 +819,16 @@ export function WidgetApp() {
               const { availableMonitors, monitorFromPoint } = await import("@tauri-apps/api/window");
               const monitors = await availableMonitors();
               monLen = monitors.length;
-              const mon = await monitorFromPoint(pos.payload.x, pos.payload.y);
+              const mon =
+                (await monitorFromPoint(pos.payload.x, pos.payload.y).catch(() => null)) ||
+                monitors.find(
+                  (m: any) =>
+                    pos.payload.x >= m.position.x &&
+                    pos.payload.x < m.position.x + m.size.width &&
+                    pos.payload.y >= m.position.y &&
+                    pos.payload.y < m.position.y + m.size.height
+                ) ||
+                monitors[0];
               if (mon) {
                 monName = mon.name || undefined;
                 relX = pos.payload.x - mon.position.x;
@@ -757,11 +851,13 @@ export function WidgetApp() {
 
         const unlistenR = await win.onResized(async (size: any) => {
           if (cleanup) return;
-          if (isAutoResizingRef.current) return; // Skip if resized by auto-resizer
+          if (isAutoResizingRef.current || isProgrammaticMovingRef.current) return; // Skip programmatic/DPI resize
 
-          // User manually resized: record manual height and save config
+          const scale = (await win.scaleFactor().catch(() => 1)) || 1;
+          const canonicalWidth = Math.round(460 * scale);
+          // User manually resized height: record manual height and keep canonical 460px logical width
           userManualHeightRef.current = size.payload.height;
-          currentSizeRef.current = { width: size.payload.width, height: size.payload.height };
+          currentSizeRef.current = { width: canonicalWidth, height: size.payload.height };
 
           const pos = await win.outerPosition();
           let monName: string | undefined = undefined;
@@ -784,7 +880,7 @@ export function WidgetApp() {
           saveWidgetPosition({
             x: pos.x,
             y: pos.y,
-            width: size.payload.width,
+            width: canonicalWidth,
             height: size.payload.height,
             monitorName: monName,
             relativeX: relX,
@@ -799,7 +895,7 @@ export function WidgetApp() {
           // Debounce: wait 2s after last scale change before reloading
           // to avoid mid-drag reload when crossing between monitors
           if (scaleReloadTimer) clearTimeout(scaleReloadTimer);
-          scaleReloadTimer = setTimeout(() => {
+          scaleReloadTimer = scheduleTimeout(() => {
             console.log("[WidgetApp] Scale factor settled. Reloading...");
             window.location.reload();
           }, 2000);
@@ -861,6 +957,7 @@ export function WidgetApp() {
            url: "/todo-creator",
            decorations: false,
            transparent: true,
+           shadow: false,
            center: true,
            width: 640,
            height: 560,
@@ -882,10 +979,16 @@ export function WidgetApp() {
   if (loading) {
     return (
       <div className="widget-app widget-app--loading">
-        <span className="t-meta">LOADING...</span>
+        <div style={{ width: '100%', padding: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <SkeletonCard rows={2} height={58} />
+          <SkeletonCard rows={2} height={58} />
+          <SkeletonCard rows={1} height={46} />
+        </div>
       </div>
     );
   }
+
+  const hasOverflowHabits = scheduledHabits.length + scheduledLimiters.length > 8;
 
   return (
     <div
@@ -946,16 +1049,19 @@ export function WidgetApp() {
               </div>
             </div>
             <button
+              type="button"
               className="widget-app__add-todo t-meta"
               onPointerDown={handleCreateTodoClick}
               disabled={isLocked}
-              style={isLocked ? { opacity: 0.3, pointerEvents: 'none' } : undefined}
+              title={isLocked ? "Resolve your 5/5 strike lockout to add new todos" : "Open quick todo creator"}
+              aria-label={isLocked ? "Add todo disabled during strike lockout" : "Add todo"}
+              style={isLocked ? { opacity: 0.35, cursor: 'not-allowed' } : undefined}
             >
               [ + TODO ]
             </button>
           </div>
 
-          <div className="widget-app__habits-scroll">
+          <div className={`widget-app__habits-scroll ${hasOverflowHabits ? 'scroll-fade-y' : ''}`}>
             <WidgetHabitList
               today={today}
               scheduledHabits={scheduledHabits}
@@ -991,10 +1097,7 @@ export function WidgetApp() {
       </div>
 
       {isLocked && (
-        <div 
-          className="widget-app__lockout"
-          data-tauri-drag-region
-        >
+        <div className="widget-app__lockout">
           <div className="widget-app__lockout-vignette" />
           <div className="widget-app__lockout-body">
             <div className="widget-app__lockout-icon-ring">
@@ -1014,6 +1117,7 @@ export function WidgetApp() {
               className="widget-app__lockout-btn t-label"
               onClick={async (e) => {
                 e.stopPropagation();
+                playMechanicalClick();
                 try {
                   const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
                   const main = await WebviewWindow.getByLabel('main');

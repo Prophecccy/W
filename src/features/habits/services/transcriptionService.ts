@@ -14,6 +14,7 @@ export type TranscriptionMode = "local" | "groq";
 export interface TranscribeRequest {
   audioBlob: Blob;
   mode: TranscriptionMode;
+  uid?: string;
   localModelTier?: LocalWhisperModelTier;
   groqApiKey?: string;
   signal?: AbortSignal;
@@ -48,13 +49,10 @@ export function formatTranscribedText(rawText: string, currentNoteLength: number
  * Transcribes an audio recording using the requested mode.
  */
 export async function transcribeAudio(request: TranscribeRequest): Promise<TranscribeResult> {
-  const { audioBlob, mode, localModelTier, groqApiKey, signal, onProgress } = request;
+  const { audioBlob, mode, uid, localModelTier, groqApiKey, signal, onProgress } = request;
 
   if (mode === "groq") {
-    if (!groqApiKey || !groqApiKey.trim()) {
-      throw new Error("Groq API key not found. Add your key in Settings or switch to Local mode.");
-    }
-    const text = await transcribeWithGroq(audioBlob, { apiKey: groqApiKey, signal });
+    const text = await transcribeWithGroq(audioBlob, { uid, apiKey: groqApiKey, signal });
     return { text, source: "groq" };
   }
 

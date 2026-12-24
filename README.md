@@ -36,21 +36,30 @@ Unlike standard to-do lists, [ W ] operates as a strict, OS-level dashboard desi
 | [ DATA TYPE ] | [ STORAGE LOCATION ] | [ PURPOSE ] |
 | :--- | :--- | :--- |
 | **Session & OAuth Secrets** | 🔒 HttpOnly AES-GCM Cookie (Web) / Windows DPAPI (Desktop) | Zero-localStorage OAuth session protection via Vercel BFF or native OS vault. |
-| **Habits, Todos & Fuel** | 🔒 Local (UID-Scoped IndexedDB) | Local-first encrypted/isolated dashboard state storage. |
-| **Google Drive Sync** | ☁️ Personal Cloud (GDrive) | Ownership-verified sync of habits & AES-256-GCM notes (`groqApiKey` excluded). |
+| **Habits, Todos & Fuel** | 🔒 Local (UID-Scoped IndexedDB) | Local-first isolated storage with optional dual-layer `AES-256-GCM + XChaCha20-Poly1305` encryption (`Settings → Security`). |
+| **Google Drive Sync** | ☁️ Personal Cloud (GDrive) | Ownership-verified sync of habits & notes (`groqApiKey` excluded). Optional end-to-end encryption for `W_state.json` & `W_Logbook/*.md` (with optional plaintext revision purge), reversible anytime. |
+| **Backups & Exports** | 🔒 Local / Download | Standard SHA-256-verified JSON or optional portable encrypted envelopes restorable with your 5-word passphrase or 256-bit Recovery Key (manual CSV stays readable). |
 | **Local API Keys (Groq)** | 🔒 Local Encrypted Vault (DPAPI / Non-Extractable WebCrypto) | Strict device-only key storage; never leaves your device or enters backups. |
 | **Window Coordinates** | 🔒 Local (Disk) | Persistent layout memory. Never leaves your machine. |
 | **Lockdown Blocklists** | 🔒 Local (OS Level) | Native process blocking with caller-window guards. Never leaves your machine. |
 | **Cloud Firestore Rules** | 🛡️ Default-Deny (`allow read, write: if false`) | Direct client database access disabled across all collections. |
 
+### Optional Zero-Knowledge Vault (`Settings → Security`)
+
+W defaults to standard mode so existing logins and devices continue working with zero friction. Whenever you choose, you can enable the optional **Dual-Layer Vault**:
+
+* **Dual-Layer Cascade Encryption (`v3`):** Inner `AES-256-GCM` (native WebCrypto) wrapped by outer `XChaCha20-Poly1305` (`@noble/ciphers`), with independent `HKDF-SHA256` per-domain keys and keyed `HMAC-SHA256` verification.
+* **Dual-Slot Key Recovery:** Generates a memorable **5 distinct English words** passphrase (EFF Diceware, zero numbers, stretched with `Argon2id` at 64 MiB) **and** a **256-bit `W1-...` Recovery Key** (with typo-detecting checksum). Either credential independently unlocks W on new devices or encrypted backups.
+* **Independent Reversible Toggles:** Toggle encryption ON or OFF independently for **Local Database**, **Local Daily Notes (`v3`)**, **Google Drive State**, **Google Drive Daily Notes**, **Backups & JSON Exports**, and **Plaintext Drive Revision Purge**.
+
 ## [ ARCHITECTURE ]
 
 Built for extreme performance, zero-trust boundaries, and deep OS-level control.
 
-* **Core:** Tauri v2 (Rust) — Windows Desktop with per-window least-privilege capabilities, DPAPI vault (TLS 1.2+ zero-redirect token exchange), & rotating `security_audit.jsonl` alerting
+* **Core:** Tauri v2 (Rust) — Windows Desktop with per-window least-privilege capabilities, DPAPI vault (`gdrive_session`, `note_key`, `groq_key`, `vault_dek`, TLS 1.2+ zero-redirect token exchange), `main`-mediated encrypted DB proxy for sub-windows, & rotating `security_audit.jsonl` alerting
 * **Web & API:** React (Vite / TypeScript) + Vercel Serverless BFF (`/api/auth/*`) with `v2` HKDF/AAD AES-256-GCM HttpOnly cookies, dynamic server-side RBAC/BOLA guards, & redacted security audit logging (`api/_lib/audit.ts`)
 * **Styling:** Pure Vanilla CSS (No Tailwind, strict Design System Tokens)
-* **Data & Integrity:** Local-first (UID-scoped IndexedDB, AAD-bound note/secret encryption) + canonical `integritySha256`-verified Backup/Google Drive Sync (Default-Deny `firestore.rules`) & security-gated GitHub Actions CI
+* **Data & Integrity:** Local-first (UID-scoped IndexedDB, AAD-bound note/secret encryption, optional `v3` dual-layer `AES-256-GCM + XChaCha20-Poly1305` vault with `Argon2id` + `HKDF-SHA256`) + canonical `integritySha256` / keyed `hmacSha256`-verified Backup/Google Drive Sync (Default-Deny `firestore.rules`) & security-gated GitHub Actions CI
 * **OS APIs:** `windows-rs` for Z-order manipulation and foreground window interception.
 
 ## [ DEPLOYMENT ]

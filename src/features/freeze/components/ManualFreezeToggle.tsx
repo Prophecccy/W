@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import { Snowflake, Play, Pause } from "lucide-react";
 import {
   getFreezeState,
@@ -6,12 +7,23 @@ import {
   deactivateFreeze,
 } from "../services/freezeService";
 import { FreezeState } from "../types";
+import { SkeletonCard } from "../../../shared/components/Skeleton/Skeleton";
+import { TactileToggle } from "../../../shared/components/TactileToggle/TactileToggle";
+import {
+  ProgressActionButton,
+  ProgressActionState,
+} from "../../../shared/components/ProgressActionButton/ProgressActionButton";
+import { OdometerNumber } from "../../../shared/components/OdometerNumber/OdometerNumber";
+import { useToast } from "../../../shared/components/Toast/Toast";
+import { ICON_BLUR_SWAP_VARIANTS } from "../../../shared/constants/motion";
 import "./ManualFreezeToggle.css";
 
 export function ManualFreezeToggle() {
   const [freeze, setFreeze] = useState<FreezeState | null>(null);
   const [loading, setLoading] = useState(true);
   const [toggling, setToggling] = useState(false);
+  const [actionState, setActionState] = useState<ProgressActionState>("idle");
+  const { showToast } = useToast();
 
   useEffect(() => {
     loadFreezeState();
@@ -22,7 +34,6 @@ export function ManualFreezeToggle() {
       const state = await getFreezeState();
       setFreeze(state);
     } catch {
-      // If freeze state doesn't exist yet, treat as inactive
       setFreeze(null);
     } finally {
       setLoading(false);
@@ -30,16 +41,25 @@ export function ManualFreezeToggle() {
   }
 
   async function handleToggle() {
+    if (toggling) return;
     setToggling(true);
+    setActionState("busy");
     try {
       if (freeze?.active) {
         await deactivateFreeze();
+        showToast("[ HABIT FREEZE ENDED ]");
       } else {
         await activateFreeze("manual");
+        showToast("[ HABIT FREEZE ACTIVATED ]");
       }
       await loadFreezeState();
+      setActionState("success");
+      window.setTimeout(() => setActionState("idle"), 900);
     } catch (err) {
       console.error("Failed to toggle freeze:", err);
+      setActionState("error");
+      showToast("[ FAILED TO UPDATE FREEZE STATE ]");
+      window.setTimeout(() => setActionState("idle"), 1600);
     } finally {
       setToggling(false);
     }
@@ -48,21 +68,41 @@ export function ManualFreezeToggle() {
   if (loading) {
     return (
       <div className="freeze-toggle">
-        <span className="t-meta">LOADING FREEZE STATE...</span>
+        <SkeletonCard rows={2} height={110} />
       </div>
     );
   }
 
   const isActive = freeze?.active ?? false;
-  const frozenDays = isActive && freeze?.startDate
-    ? calculateDaysSince(freeze.startDate)
-    : 0;
+  const frozenDays =
+    isActive && freeze?.startDate ? calculateDaysSince(freeze.startDate) : 0;
 
   return (
-    <div className="freeze-toggle">
+    <div className={`freeze-toggle ${isActive ? "freeze-toggle--active" : ""}`}>
       <div className="freeze-toggle__header">
-        <Snowflake size={14} strokeWidth={1.5} />
-        <span className="t-label">[ HABIT FREEZE ]</span>
+        <div className="freeze-toggle__title-group">
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.span
+              key={isActive ? "frozen" : "live"}
+              variants={ICON_BLUR_SWAP_VARIANTS}
+              initial="initial"
+              animate="animate"
+              exit="exit"
+              className="freeze-toggle__icon"
+              aria-hidden="true"
+            >
+              <Snowflake size={14} strokeWidth={1.6} />
+            </motion.span>
+          </AnimatePresence>
+          <span className="t-label">[ HABIT FREEZE ]</span>
+        </div>
+
+        <TactileToggle
+          checked={isActive}
+          onChange={handleToggle}
+          disabled={toggling}
+          ariaLabel={isActive ? "End habit freeze" : "Activate habit freeze"}
+        />
       </div>
 
       <div className="freeze-toggle__body">
@@ -74,34 +114,51 @@ export function ManualFreezeToggle() {
           </p>
           {isActive && freeze?.startDate && (
             <p className="t-meta freeze-toggle__since">
-              FROZEN SINCE {formatDisplayDate(freeze.startDate)} — {frozenDays} DAY{frozenDays !== 1 ? "S" : ""}
+              FROZEN SINCE {formatDisplayDate(freeze.startDate)} —{" "}
+              <OdometerNumber value={frozenDays} /> DAY{frozenDays !== 1 ? "S" : ""}
             </p>
           )}
         </div>
 
-        <button
+        <ProgressActionButton
+          state={actionState}
+          busyLabel="UPDATING..."
+          successLabel={isActive ? "FROZEN" : "ACTIVE"}
+          errorLabel="RETRY"
           className={`freeze-toggle__btn ${isActive ? "freeze-toggle__btn--active" : ""}`}
           onClick={handleToggle}
           disabled={toggling}
         >
-          {isActive ? (
-            <>
-              <Play size={12} strokeWidth={2} />
-              <span>{toggling ? "..." : "[ END FREEZE ]"}</span>
-            </>
-          ) : (
-            <>
-              <Pause size={12} strokeWidth={2} />
-              <span>{toggling ? "..." : "[ ACTIVATE FREEZE ]"}</span>
-            </>
-          )}
-        </button>
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.span
+              key={isActive ? "end" : "start"}
+              variants={ICON_BLUR_SWAP_VARIANTS}
+              initial="initial"
+              animate="animate"
+              exit="exit"
+              className="freeze-toggle__btn-inner"
+            >
+              {isActive ? (
+                <>
+                  <Play size={12} strokeWidth={2} />
+                  <span>[ END FREEZE ]</span>
+                </>
+              ) : (
+                <>
+                  <Pause size={12} strokeWidth={2} />
+                  <span>[ ACTIVATE FREEZE ]</span>
+                </>
+              )}
+            </motion.span>
+          </AnimatePresence>
+        </ProgressActionButton>
       </div>
 
       {/* Freeze history count */}
       {freeze && (freeze.history?.length ?? 0) > 0 && (
         <p className="t-meta freeze-toggle__history">
-          {freeze.history.length} PREVIOUS FREEZE{freeze.history.length !== 1 ? "S" : ""}
+          <OdometerNumber value={freeze.history.length} /> PREVIOUS FREEZE
+          {freeze.history.length !== 1 ? "S" : ""}
         </p>
       )}
     </div>

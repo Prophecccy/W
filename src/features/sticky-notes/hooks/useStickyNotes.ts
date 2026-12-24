@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { db, collection, query, where, onSnapshot } from "../../../shared/config/firebase";
 import { Todo } from "../../todos/types";
 import { useAuthContext } from "../../auth/context";
-import { loadPositions, savePositionLocal } from "../services/positionStore";
+import { loadPositions, savePositionLocal, removePositionLocal } from "../services/positionStore";
 import { getToday } from "../../../shared/utils/dateUtils";
 
 interface StickyNotesReturn {
@@ -37,10 +37,31 @@ export function useStickyNotes(): StickyNotesReturn {
   const [todos, setTodos] = useState<Todo[]>([]);
   const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>({});
   const [loading, setLoading] = useState(true);
+  const [todayStr, setTodayStr] = useState(() => {
+    const dailyResetTime = typeof localStorage !== "undefined" ? localStorage.getItem("w_daily_reset_time") || undefined : undefined;
+    return getToday(undefined, dailyResetTime);
+  });
 
   // IDs currently suppressed from Firestore position overwrites
   const suppressedIdsRef = useRef<Set<string>>(new Set());
   const suppressTimersRef = useRef<Map<string, number>>(new Map());
+  const positionsRef = useRef<Record<string, { x: number; y: number }>>({});
+
+  useEffect(() => {
+    positionsRef.current = positions;
+  }, [positions]);
+
+  // Periodically check for daily reset rollover so expired disappeared notes vanish promptly
+  useEffect(() => {
+    const checkRollover = () => {
+      const dailyResetTime = typeof localStorage !== "undefined" ? localStorage.getItem("w_daily_reset_time") || undefined : undefined;
+      const freshToday = getToday(undefined, dailyResetTime);
+      setTodayStr((prev) => (prev !== freshToday ? freshToday : prev));
+    };
+    checkRollover();
+    const interval = setInterval(checkRollover, 30_000);
+    return () => clearInterval(interval);
+  }, []);
 
   const suppressSnapshot = useCallback((todoId: string) => {
     // Clear any existing timer for this ID
@@ -61,94 +82,107 @@ export function useStickyNotes(): StickyNotesReturn {
   useEffect(() => {
     console.log("[useStickyNotes] mount/user change. user:", user ? user.uid : "null");
     if (!user) {
+      setTodos([]);
+      setPositions({});
       setLoading(false);
       return;
     }
 
     // 1. Load local cache first (instant)
-    const cachedPositions = loadPositions();
-    console.log("[useStickyNotes] loaded cachedPositions:", cachedPositions);
-    setPositions(cachedPositions);
+    const initialCachedPositions = loadPositions();
+    console.log("[useStickyNotes] loaded cachedPositions:", initialCachedPositions);
+    setPositions(initialCachedPositions);
 
     // 2. Real-time Firestore listener
     const todosRef = collection(db, "users", user.uid, "todos");
     const q = query(todosRef, where("status", "==", "active"));
     console.log("[useStickyNotes] subscribing to onSnapshot for query...");
 
-    const unsub = onSnapshot(q, (snapshot) => {
-      console.log("[useStickyNotes] onSnapshot callback fired, docs size:", snapshot.size);
-      const activeTodos: Todo[] = [];
-      const firestorePositions: Record<string, { x: number; y: number }> = {};
+    const unsub = onSnapshot(
+      q,
+      (snapshot) => {
+        console.log("[useStickyNotes] onSnapshot callback fired, docs size:", snapshot.size);
+        // Always read local cache fresh so drags/unpins since mount are respected
+        const freshCachedPositions = loadPositions();
+        const activeTodos: Todo[] = [];
+        const resolvedPositions: Record<string, { x: number; y: number }> = {};
 
-      snapshot.docs.forEach((doc: any) => {
-        const todo = { id: doc.id, ...doc.data() } as Todo;
-        const localPos = cachedPositions[todo.id];
+        snapshot.docs.forEach((doc: any) => {
+          const todo = { id: doc.id, ...doc.data() } as Todo;
+          const isSuppressed = suppressedIdsRef.current.has(todo.id);
+          const localPos = freshCachedPositions[todo.id];
 
-        // Hide todo if it has expired and is configured to disappear
-        const dailyResetTime = localStorage.getItem("w_daily_reset_time") || undefined;
-        const todayStr = getToday(undefined, dailyResetTime);
-        const isExpiredAndDisappeared = todo.postDeadlineAction === "disappear" && todo.deadline && todo.deadline < todayStr;
+          // Hide todo if it has expired and is configured to disappear
+          const isExpiredAndDisappeared =
+            todo.postDeadlineAction === "disappear" && todo.deadline && todo.deadline < todayStr;
 
-        // Include todo if it has a Firestore position OR if we have a cached local position
-        if (!isExpiredAndDisappeared && (todo.stickyPosition || localPos)) {
-          // Local placement is authoritative for screen layout
-          const finalPos = localPos || todo.stickyPosition || { x: 100, y: 100 };
-          activeTodos.push({
-            ...todo,
-            stickyPosition: finalPos
+          // Include todo if it has a Firestore position OR if we have a cached local position
+          if (!isExpiredAndDisappeared && (todo.stickyPosition || localPos)) {
+            // While drag suppression is active, keep the in-memory/local position instead of stale DB coords
+            const finalPos =
+              (isSuppressed ? positionsRef.current[todo.id] : undefined) ||
+              localPos ||
+              todo.stickyPosition ||
+              { x: 100, y: 100 };
+
+            activeTodos.push({
+              ...todo,
+              stickyPosition: finalPos,
+            });
+
+            // If note is new to local cache (and not suppressed), record initial position
+            if (!localPos && !isSuppressed) {
+              savePositionLocal(todo.id, finalPos);
+            }
+            resolvedPositions[todo.id] = finalPos;
+          }
+        });
+
+        // Prune completed/deleted/unpinned positions from both local caches
+        const activeIds = new Set(activeTodos.map((t) => t.id));
+        try {
+          Object.keys(freshCachedPositions).forEach((id) => {
+            if (!activeIds.has(id)) {
+              removePositionLocal(id);
+            }
           });
-
-          // If note is new to local cache, record initial position
-          if (!localPos) {
-            savePositionLocal(todo.id, finalPos);
-          }
-          firestorePositions[todo.id] = finalPos;
+        } catch (e) {
+          console.error("Failed to prune cached sticky positions:", e);
         }
-      });
 
-      // Prune old completed/deleted positions from localStorage cache to prevent leaks
-      const activeIds = new Set(activeTodos.map(t => t.id));
-      try {
-        const cached = loadPositions();
-        let changed = false;
-        Object.keys(cached).forEach(id => {
-          if (!activeIds.has(id)) {
-            delete cached[id];
-            changed = true;
-          }
+        setTodos(activeTodos);
+
+        // Merge: respect suppressedIdsRef during active drags so notes never snap back
+        setPositions((prev) => {
+          const cleaned: Record<string, { x: number; y: number }> = {};
+          activeTodos.forEach((t) => {
+            if (suppressedIdsRef.current.has(t.id) && prev[t.id]) {
+              cleaned[t.id] = prev[t.id];
+            } else if (resolvedPositions[t.id]) {
+              cleaned[t.id] = resolvedPositions[t.id];
+            } else if (prev[t.id]) {
+              cleaned[t.id] = prev[t.id];
+            }
+          });
+          return cleaned;
         });
-        if (changed) {
-          localStorage.setItem("w_sticky_positions", JSON.stringify(cached));
-        }
-      } catch (e) {
-        console.error("Failed to prune cached sticky positions:", e);
+
+        setLoading(false);
+      },
+      (err) => {
+        console.error("[useStickyNotes] onSnapshot error:", err);
+        setLoading(false);
       }
-
-      setTodos(activeTodos);
-
-      // Merge: Firestore positions take priority (for non-suppressed IDs),
-      // local cache fills gaps
-      setPositions((prev) => {
-        const cleaned: Record<string, { x: number; y: number }> = {};
-        activeTodos.forEach((t) => {
-          if (firestorePositions[t.id]) {
-            cleaned[t.id] = firestorePositions[t.id];
-          } else if (prev[t.id]) {
-            cleaned[t.id] = prev[t.id];
-          }
-        });
-        return cleaned;
-      });
-
-      setLoading(false);
-    });
+    );
 
     return () => {
       unsub();
-      // Clean up all suppression timers
+      // Clean up all suppression timers and tracking refs
       suppressTimersRef.current.forEach((timer) => clearTimeout(timer));
+      suppressTimersRef.current.clear();
+      suppressedIdsRef.current.clear();
     };
-  }, [user]);
+  }, [user, todayStr]);
 
   return { todos, positions, loading, suppressSnapshot };
 }

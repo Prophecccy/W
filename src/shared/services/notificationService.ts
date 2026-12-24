@@ -1,6 +1,7 @@
 import { isPermissionGranted, requestPermission, sendNotification as tauriSendNotification } from '@tauri-apps/plugin-notification';
 
 export async function sendNotification(title: string, body: string, icon?: string): Promise<boolean> {
+  if (typeof window === "undefined") return false;
   const isTauri = !!(window as any).__TAURI_INTERNALS__;
   
   if (isTauri) {
@@ -20,17 +21,22 @@ export async function sendNotification(title: string, body: string, icon?: strin
     }
   }
 
-  // Fallback to web Notification API
+  // Fallback to web Notification API (guarded against mobile Chrome Illegal constructor TypeError)
   if ("Notification" in window) {
-    if (Notification.permission === "granted") {
-      new Notification(title, { body, icon });
-      return true;
-    } else if (Notification.permission !== "denied") {
-      const permission = await Notification.requestPermission();
-      if (permission === "granted") {
+    try {
+      if (Notification.permission === "granted") {
         new Notification(title, { body, icon });
         return true;
+      } else if (Notification.permission !== "denied") {
+        const permission = await Notification.requestPermission();
+        if (permission === "granted") {
+          new Notification(title, { body, icon });
+          return true;
+        }
       }
+    } catch (err) {
+      console.warn("Web Notification API unavailable or failed:", err);
+      return false;
     }
   }
 

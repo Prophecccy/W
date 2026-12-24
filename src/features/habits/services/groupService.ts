@@ -12,33 +12,56 @@ function groupsRef(userId: string) {
   return collection(db, "users", userId, "groups");
 }
 
+function hasWrappingOuterBrackets(value: string): boolean {
+  if (value.length < 2 || !value.startsWith("[") || !value.endsWith("]")) {
+    return false;
+  }
+  let depth = 0;
+  for (let i = 0; i < value.length - 1; i++) {
+    if (value[i] === "[") depth++;
+    else if (value[i] === "]") depth--;
+    if (depth === 0) return false;
+  }
+  return depth === 1;
+}
+
 export function sanitizeGroupName(name: string): string {
   let cleaned = sanitizeText(name, 50);
-  while (cleaned.startsWith("[") && cleaned.endsWith("]")) {
+  while (hasWrappingOuterBrackets(cleaned)) {
     cleaned = sanitizeText(cleaned.substring(1, cleaned.length - 1), 50);
   }
   return cleaned;
 }
 
+let groupMutationQueue: Promise<unknown> = Promise.resolve();
+
+function withGroupMutationLock<T>(fn: () => Promise<T>): Promise<T> {
+  const next = groupMutationQueue.then(fn, fn);
+  groupMutationQueue = next.then(() => {}, () => {});
+  return next;
+}
+
 export async function createGroup(name: string, order: number): Promise<HabitGroup> {
-  const userId = uid();
-  const sanitized = sanitizeGroupName(name);
-  if (!sanitized) {
-    throw new Error("Group name cannot be empty");
-  }
+  return withGroupMutationLock(async () => {
+    const userId = uid();
+    const sanitized = sanitizeGroupName(name);
+    if (!sanitized) {
+      throw new Error("Group name cannot be empty");
+    }
 
-  const existing = await getGroups();
-  const lower = sanitized.toLowerCase();
-  if (existing.some((g) => sanitizeGroupName(g.name).toLowerCase() === lower)) {
-    throw new Error("Group name already exists");
-  }
+    const existing = await getGroups();
+    const lower = sanitized.toLowerCase();
+    if (existing.some((g) => sanitizeGroupName(g.name).toLowerCase() === lower)) {
+      throw new Error("Group name already exists");
+    }
 
-  const ref = await addDoc(groupsRef(userId), {
-    name: sanitized,
-    order,
-    createdAt: Date.now(),
+    const ref = await addDoc(groupsRef(userId), {
+      name: sanitized,
+      order,
+      createdAt: Date.now(),
+    });
+    return { id: ref.id, name: sanitized, order };
   });
-  return { id: ref.id, name: sanitized, order };
 }
 
 export async function getGroups(): Promise<HabitGroup[]> {
@@ -56,56 +79,48 @@ export async function getGroups(): Promise<HabitGroup[]> {
 }
 
 export async function updateGroup(id: string, name: string): Promise<void> {
-  const userId = uid();
-  const sanitized = sanitizeGroupName(name);
-  if (!sanitized) {
-    throw new Error("Group name cannot be empty");
-  }
+  return withGroupMutationLock(async () => {
+    const userId = uid();
+    const sanitized = sanitizeGroupName(name);
+    if (!sanitized) {
+      throw new Error("Group name cannot be empty");
+    }
 
-  const existing = await getGroups();
-  const lower = sanitized.toLowerCase();
-  if (existing.some((g) => g.id !== id && sanitizeGroupName(g.name).toLowerCase() === lower)) {
-    throw new Error("Group name already exists");
-  }
+    const existing = await getGroups();
+    const lower = sanitized.toLowerCase();
+    if (existing.some((g) => g.id !== id && sanitizeGroupName(g.name).toLowerCase() === lower)) {
+      throw new Error("Group name already exists");
+    }
 
-  await updateDoc(doc(db, "users", userId, "groups", id), { name: sanitized });
+    await updateDoc(doc(db, "users", userId, "groups", id), { name: sanitized });
+  });
 }
 
 export async function deleteGroup(id: string): Promise<void> {
   const userId = uid();
+
+  // Clear habit and todo references BEFORE deleting the group; propagate any error
+  const habitsColl = collection(db, "users", userId, "habits");
+  const habitsSnap = await getDocs(query(habitsColl, where("group", "==", id)));
+  if (!habitsSnap.empty) {
+    const batch = writeBatch(db);
+    habitsSnap.docs.forEach((d) => {
+      batch.update(d.ref, { group: null });
+    });
+    await batch.commit();
+  }
+
+  const todosColl = collection(db, "users", userId, "todos");
+  const todosSnap = await getDocs(query(todosColl, where("group", "==", id)));
+  if (!todosSnap.empty) {
+    const batch = writeBatch(db);
+    todosSnap.docs.forEach((d) => {
+      batch.update(d.ref, { group: null });
+    });
+    await batch.commit();
+  }
+
   await deleteDoc(doc(db, "users", userId, "groups", id));
-
-  // Cascade clear group field on all habits matching group ID
-  try {
-    const habitsColl = collection(db, "users", userId, "habits");
-    const q = query(habitsColl, where("group", "==", id));
-    const snap = await getDocs(q);
-    if (!snap.empty) {
-      const batch = writeBatch(db);
-      snap.docs.forEach((d) => {
-        batch.update(d.ref, { group: null });
-      });
-      await batch.commit();
-    }
-  } catch (err) {
-    console.error("Failed to clear group reference on habits:", err);
-  }
-
-  // Cascade clear group field on all todos matching group ID
-  try {
-    const todosColl = collection(db, "users", userId, "todos");
-    const q = query(todosColl, where("group", "==", id));
-    const snap = await getDocs(q);
-    if (!snap.empty) {
-      const batch = writeBatch(db);
-      snap.docs.forEach((d) => {
-        batch.update(d.ref, { group: null });
-      });
-      await batch.commit();
-    }
-  } catch (err) {
-    console.error("Failed to clear group reference on todos:", err);
-  }
 }
 
 export async function reorderGroups(groups: HabitGroup[]): Promise<void> {

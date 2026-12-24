@@ -7,8 +7,11 @@ import { initAudioOnUserGesture } from "./shared/services/tactileAudioService";
 initAudioOnUserGesture();
 
 // Transparent Tauri windows need body to be transparent from first paint
-const transparentRoutes = ["/sticky-canvas", "/widget", "/tray-menu"];
-const isTransparent = transparentRoutes.some((route) => window.location.href.includes(route));
+const transparentRoutes = ["/sticky-canvas", "/widget", "/tray-menu", "/todo-creator", "/block-overlay"];
+const currentPathname = window.location.pathname.replace(/\/+$/, "") || "/";
+const isTransparent = transparentRoutes.some(
+  (route) => currentPathname === route || currentPathname.startsWith(`${route}/`)
+);
 if (isTransparent) {
   document.body.classList.add("transparent-window");
   document.documentElement.classList.add("transparent-window");

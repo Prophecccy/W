@@ -1,6 +1,7 @@
 import type { Habit } from "../../features/habits/types";
 import type { Todo, TodoPriority } from "../../features/todos/types";
 import { PRIORITY_CONFIG } from "../../features/todos/types";
+import { getToday } from "./dateUtils";
 
 export type ParsedActionType =
   | "CREATE_TODO"
@@ -33,10 +34,18 @@ function formatDate(date: Date): string {
 }
 
 const DAYS_OF_WEEK = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+const MAX_RELATIVE_DAYS = 36500; // ~100 years
 
-function parseRelativeDate(text: string): { cleanedText: string; dueDate?: string; label?: string } {
+function resolveBaseDate(todayStr?: string): Date {
+  const candidate = todayStr && /^\d{4}-\d{2}-\d{2}$/.test(todayStr) ? todayStr : getToday();
+  const [y, m, d] = candidate.split("-").map(Number);
+  const parsed = new Date(y, m - 1, d, 12, 0, 0, 0);
+  return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+}
+
+function parseRelativeDate(text: string, todayStr?: string): { cleanedText: string; dueDate?: string; label?: string } {
   const lower = text.toLowerCase();
-  const now = new Date();
+  const now = resolveBaseDate(todayStr);
 
   // 1. "today" or "tonight"
   if (/\b(today|tonight)\b/i.test(lower)) {
@@ -55,15 +64,20 @@ function parseRelativeDate(text: string): { cleanedText: string; dueDate?: strin
   // 3. "in X days"
   const inDaysMatch = lower.match(/\bin\s+(\d+)\s+days?\b/i);
   if (inDaysMatch) {
-    const daysToAdd = parseInt(inDaysMatch[1], 10);
-    const target = new Date(now);
-    target.setDate(target.getDate() + daysToAdd);
-    const cleaned = text.replace(new RegExp(`\\b(in\\s+${daysToAdd}\\s+days?)\\b`, "gi"), "").trim();
-    return {
-      cleanedText: cleaned,
-      dueDate: formatDate(target),
-      label: `In ${daysToAdd} days (${formatDate(target)})`,
-    };
+    const rawDays = inDaysMatch[1];
+    const daysToAdd = Number(rawDays);
+    if (Number.isSafeInteger(daysToAdd) && daysToAdd >= 0 && daysToAdd <= MAX_RELATIVE_DAYS) {
+      const target = new Date(now);
+      target.setDate(target.getDate() + daysToAdd);
+      if (Number.isFinite(target.getTime())) {
+        const cleaned = text.replace(new RegExp(`\\bin\\s+${rawDays}\\s+days?\\b`, "gi"), "").trim();
+        return {
+          cleanedText: cleaned,
+          dueDate: formatDate(target),
+          label: `In ${daysToAdd} days (${formatDate(target)})`,
+        };
+      }
+    }
   }
 
   // 4. "by/on/this/next [day of week]"
@@ -179,7 +193,8 @@ function findBestTodo(targetName: string, todos: Todo[]): Todo | undefined {
 export function parseNaturalCommand(
   rawQuery: string,
   habits: Habit[] = [],
-  todos: Todo[] = []
+  todos: Todo[] = [],
+  todayStr?: string
 ): ParsedCommand | null {
   const input = rawQuery.trim();
   if (input.length < 3) return null;
@@ -329,7 +344,7 @@ export function parseNaturalCommand(
       const { cleanedText: textNoPriority, priority } = parsePriority(rest);
 
       // Extract Relative Date
-      const { cleanedText: textNoDate, dueDate, label: dateLabel } = parseRelativeDate(textNoPriority);
+      const { cleanedText: textNoDate, dueDate, label: dateLabel } = parseRelativeDate(textNoPriority, todayStr);
 
       // Clean remaining text for the title
       const cleanTitle = textNoDate.replace(/\s+/g, " ").trim();

@@ -29,28 +29,35 @@ export function useTimeLeft(
       const bedVal = bedTime || "23:00";
 
       const [wakeH, wakeM] = (wakeVal.includes(':') ? wakeVal : "07:00").split(':').map(Number);
-      const wakeMinutes = (isNaN(wakeH) ? 7 : wakeH) * 60 + (isNaN(wakeM) ? 0 : wakeM);
+      const wakeMinutes =
+        (Number.isFinite(wakeH) ? wakeH : 7) * 60 + (Number.isFinite(wakeM) ? wakeM : 0);
 
       const [bedH, bedM] = (bedVal.includes(':') ? bedVal : "23:00").split(':').map(Number);
-      let bedMinutes = (isNaN(bedH) ? 23 : bedH) * 60 + (isNaN(bedM) ? 0 : bedM);
+      const rawBedMinutes =
+        (Number.isFinite(bedH) ? bedH : 23) * 60 + (Number.isFinite(bedM) ? bedM : 0);
+      let bedMinutes = rawBedMinutes;
 
-      // Night-Owl Logic: if bedTime is earlier than wakeUpTime, it means it's the next day
-      if (bedMinutes <= wakeMinutes) {
-        bedMinutes += 24 * 60;
+      // Night-Owl Logic: if bedTime is earlier than wakeUpTime, it falls on the next day.
+      // When bedTime === wakeUpTime, treat explicitly as a 24-hour waking cycle (1440m).
+      if (rawBedMinutes === wakeMinutes) {
+        bedMinutes = wakeMinutes + 24 * 60;
+      } else if (rawBedMinutes < wakeMinutes) {
+        bedMinutes = rawBedMinutes + 24 * 60;
       }
 
       let totalAwakeMinutes = bedMinutes - wakeMinutes;
-      if (isNaN(totalAwakeMinutes) || totalAwakeMinutes <= 0) {
+      if (!Number.isFinite(totalAwakeMinutes) || totalAwakeMinutes <= 0) {
         totalAwakeMinutes = 960; // Default to 16 hours awake fallback
       }
       
       // Calculate current position relative to the wake window
       let adjustedNow = currentMinutes;
       
-      // If we are currently before the wake time BUT the window ends after midnight,
-      // and we are currently in that "after midnight" portion or within a 1-hour past-bedtime buffer
+      // If we are currently before the wake time BUT the window ends after midnight
+      // (or within a 1-hour past-bedtime buffer crossing midnight, e.g. 23:01-00:00),
+      // shift now forward by 24h only when still inside that post-midnight window.
       if (currentMinutes < wakeMinutes && bedMinutes + 60 > 1440) {
-        const bedtimeMinutes = bedMinutes > 1440 ? bedMinutes - 1440 : bedMinutes;
+        const bedtimeMinutes = bedMinutes - 1440;
         if (currentMinutes < bedtimeMinutes + 60) {
           adjustedNow += 24 * 60;
         }
@@ -82,8 +89,16 @@ export function useTimeLeft(
     };
 
     calculate();
-    const interval = setInterval(calculate, 60000); // Update every minute
-    return () => clearInterval(interval);
+    let interval: ReturnType<typeof setInterval> | null = null;
+    const msUntilNextMinute = 60000 - (Date.now() % 60000);
+    const alignTimeout = setTimeout(() => {
+      calculate();
+      interval = setInterval(calculate, 60000);
+    }, msUntilNextMinute);
+    return () => {
+      clearTimeout(alignTimeout);
+      if (interval) clearInterval(interval);
+    };
   }, [wakeUpTime, bedTime]);
 
   return data;

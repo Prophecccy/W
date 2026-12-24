@@ -37,11 +37,12 @@ export interface LevelInfo {
  * next level, and thresholds for rendering a progress bar.
  */
 export function calculateLevel(totalCompletions: number): LevelInfo {
+  const safeTotal = Number.isFinite(totalCompletions) ? Math.max(0, totalCompletions) : 0;
   let currentLevel = LEVEL_TABLE[0];
   let nextLevel = LEVEL_TABLE[1];
 
   for (let i = LEVEL_TABLE.length - 1; i >= 0; i--) {
-    if (totalCompletions >= LEVEL_TABLE[i].minCompletions) {
+    if (safeTotal >= LEVEL_TABLE[i].minCompletions) {
       currentLevel = LEVEL_TABLE[i];
       nextLevel = LEVEL_TABLE[Math.min(i + 1, LEVEL_TABLE.length - 1)];
       break;
@@ -53,7 +54,7 @@ export function calculateLevel(totalCompletions: number): LevelInfo {
     return {
       level: 10,
       label: currentLevel.label,
-      progress: totalCompletions - currentLevel.minCompletions,
+      progress: safeTotal - currentLevel.minCompletions,
       nextThreshold: 0,
       progressPercent: 100,
     };
@@ -61,7 +62,7 @@ export function calculateLevel(totalCompletions: number): LevelInfo {
 
   const levelBase = currentLevel.minCompletions;
   const levelCap = nextLevel.minCompletions;
-  const progress = totalCompletions - levelBase;
+  const progress = safeTotal - levelBase;
   const span = levelCap - levelBase;
   const progressPercent = Math.min(100, Math.round((progress / span) * 100));
 

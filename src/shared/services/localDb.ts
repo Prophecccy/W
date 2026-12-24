@@ -1,8 +1,35 @@
 import { get as idbGet, set as idbSet } from "idb-keyval";
-import { emit, listen } from "@tauri-apps/api/event";
-import { decryptNote, resetEncryptionKeyCache } from "../utils/noteCrypto";
-import { computePayloadSha256, sanitizeStrikesShape, verifyPayloadSha256 } from "../utils/integrity";
-import { isSyncCapableContext } from "../utils/tauri";
+import { emit, emitTo, listen } from "@tauri-apps/api/event";
+import {
+  decryptNote,
+  getActiveVaultDek,
+  resetEncryptionKeyCache,
+} from "../utils/noteCrypto";
+import {
+  applyRemoteEncryptionMetadata,
+  exportRemoteEncryptionMetadata,
+  getEncryptionPolicy,
+  getStoredVaultEnvelope,
+  hasAnyEncryptionEnabled,
+  saveStoredVaultEnvelope,
+  updateEncryptionPolicy,
+} from "../utils/encryptionPolicy";
+import {
+  decryptDualString,
+  deriveIntegrityHmacKey,
+  encryptDualString,
+  isDualEncryptedPayload,
+  validateVaultEnvelope,
+  type DualEncryptedPayload,
+} from "../utils/vaultCrypto";
+import {
+  computePayloadHmacSha256,
+  computePayloadSha256,
+  sanitizeStrikesShape,
+  verifyPayloadHmacSha256,
+  verifyPayloadSha256,
+} from "../utils/integrity";
+import { isPrimaryTauriWindow, isSyncCapableContext, isTauri, withTimeout } from "../utils/tauri";
 import { 
   getValidAccessToken, 
   uploadStateToDrive, 
@@ -199,26 +226,389 @@ function localDbLogDebug(msg: string) {
   }
 }
 
-async function getCollectionMap(path: string): Promise<Record<string, any>> {
-  const key = `w_col_${path}`;
-  localDbLogDebug(`getCollectionMap idbGet: ${key}`);
-  const val = await idbGet(key);
-  return val || {};
+const collectionWriteQueues = new Map<string, Promise<unknown>>();
+
+/**
+ * Serializes read-modify-write updates per lock key so concurrent
+ * writes (e.g. multi-day timetable updates) never clobber sibling documents.
+ */
+function withCollectionWriteLock<T>(parentPath: string, task: () => Promise<T>): Promise<T> {
+  const prev = collectionWriteQueues.get(parentPath) ?? Promise.resolve();
+  const next = prev.then(task, task);
+  const cleanup = next
+    .then(() => undefined, () => undefined)
+    .finally(() => {
+      if (collectionWriteQueues.get(parentPath) === cleanup) {
+        collectionWriteQueues.delete(parentPath);
+      }
+    });
+  collectionWriteQueues.set(parentPath, cleanup);
+  return next;
 }
 
-async function saveCollectionMap(path: string, map: Record<string, any>): Promise<void> {
+/**
+ * Global FIFO write lock serializing setDoc, updateDoc, deleteDoc, writeBatch,
+ * runTransaction, and pullAndMergeFromGoogleDrive read-merge-write phases.
+ */
+function withDbWriteLock<T>(task: () => Promise<T>): Promise<T> {
+  return withCollectionWriteLock("__db_write__", task);
+}
+
+// ─── Optional v3 Dual-Layer LocalDB Encryption & Sub-Window Proxy ──
+
+interface EncryptedDbRecord {
+  __wEncryptedDb: true;
+  encrypted: DualEncryptedPayload;
+}
+
+const ALLOWED_SUBWINDOW_SOURCES = new Set([
+  "widget",
+  "sticky-overlay",
+  "tray-menu",
+  "todo-creator",
+]);
+
+const ALLOWED_SUBCOLLECTIONS = new Set([
+  "groups",
+  "habits",
+  "logs",
+  "todos",
+  "sticky-notes",
+  "undoHistory",
+  "timetable",
+]);
+
+function isEncryptedDbRecord(val: unknown): val is EncryptedDbRecord {
+  if (!val || typeof val !== "object" || Array.isArray(val)) return false;
+  const rec = val as Record<string, unknown>;
+  return rec.__wEncryptedDb === true && isDualEncryptedPayload(rec.encrypted);
+}
+
+function extractUidFromStorageKey(storageKey: string): string | null {
+  if (storageKey.startsWith("w_doc_users/")) {
+    const rest = storageKey.slice("w_doc_users/".length);
+    const uid = rest.split("/")[0];
+    return uid || null;
+  }
+  if (storageKey.startsWith("w_col_users/")) {
+    const rest = storageKey.slice("w_col_users/".length);
+    const uid = rest.split("/")[0];
+    return uid || null;
+  }
+  return null;
+}
+
+function extractUidFromPath(path: string): string | null {
+  const parts = path.split("/");
+  if (parts[0] === "users" && parts.length >= 2 && parts[1]) {
+    return parts[1];
+  }
+  return null;
+}
+
+function getCurrentWindowLabel(): string {
+  try {
+    if (typeof window !== "undefined") {
+      return (window as any).__TAURI_INTERNALS__?.metadata?.currentWindow?.label || "main";
+    }
+  } catch {
+    // ignore
+  }
+  return "main";
+}
+
+function shouldProxyThroughMain(path: string): boolean {
+  if (!isTauri() || isPrimaryTauriWindow()) return false;
+  const uid = extractUidFromPath(path);
+  if (!uid) return false;
+  return getEncryptionPolicy(uid).localDbEncrypted;
+}
+
+function syncRemoteCloudMetadataSafely(uid: string, rawMeta: unknown): void {
+  if (!rawMeta || typeof rawMeta !== "object" || Array.isArray(rawMeta)) return;
+  const meta = rawMeta as { policy?: Record<string, unknown>; vaultEnvelope?: unknown };
+  const localPolicy = getEncryptionPolicy(uid);
+  const localEnvelope = getStoredVaultEnvelope(uid);
+
+  if (!localEnvelope && !localPolicy.vaultEnabled) {
+    // Fresh device with no local vault yet: adopt cloud vault flags only (keep device-local storage flags false until migrated)
+    if (meta.vaultEnvelope) {
+      try {
+        const validEnv = validateVaultEnvelope(meta.vaultEnvelope);
+        applyRemoteEncryptionMetadata(uid, {
+          vaultEnvelope: validEnv,
+          policy: {
+            version: 1,
+            vaultEnabled: meta.policy?.vaultEnabled === true,
+            localDbEncrypted: false,
+            localNotesDualLayer: false,
+            driveStateEncrypted: meta.policy?.driveStateEncrypted === true,
+            driveNotesEncrypted: meta.policy?.driveNotesEncrypted === true,
+            backupEncrypted: false,
+            purgePlaintextDriveRevisions: meta.policy?.purgePlaintextDriveRevisions !== false,
+            updatedAt: typeof meta.policy?.updatedAt === "number" ? meta.policy.updatedAt : Date.now(),
+          },
+        });
+      } catch {
+        // ignore invalid remote vault metadata
+      }
+    }
+    return;
+  }
+
+  // Existing device: propagate rotated vaultEnvelope if newer, and cloud-only Drive flags if remote policy is newer.
+  // Never flip device-local flags (localDbEncrypted / localNotesDualLayer / backupEncrypted) remotely without local migration!
+  if (meta.vaultEnvelope) {
+    try {
+      const validEnv = validateVaultEnvelope(meta.vaultEnvelope);
+      if (!localEnvelope || validEnv.updatedAt >= localEnvelope.updatedAt) {
+        saveStoredVaultEnvelope(uid, validEnv);
+      }
+    } catch {
+      // ignore invalid remote vault envelope
+    }
+  }
+  const remoteUpdatedAt =
+    typeof meta.policy?.updatedAt === "number" && Number.isFinite(meta.policy.updatedAt)
+      ? meta.policy.updatedAt
+      : 0;
+  if (remoteUpdatedAt > localPolicy.updatedAt && meta.policy) {
+    try {
+      const nextDriveState =
+        typeof meta.policy.driveStateEncrypted === "boolean"
+          ? meta.policy.driveStateEncrypted
+          : localPolicy.driveStateEncrypted;
+      const nextDriveNotes =
+        typeof meta.policy.driveNotesEncrypted === "boolean"
+          ? meta.policy.driveNotesEncrypted
+          : localPolicy.driveNotesEncrypted;
+      const nextPurge =
+        typeof meta.policy.purgePlaintextDriveRevisions === "boolean"
+          ? meta.policy.purgePlaintextDriveRevisions
+          : localPolicy.purgePlaintextDriveRevisions;
+      if (
+        nextDriveState !== localPolicy.driveStateEncrypted ||
+        nextDriveNotes !== localPolicy.driveNotesEncrypted ||
+        nextPurge !== localPolicy.purgePlaintextDriveRevisions
+      ) {
+        updateEncryptionPolicy(uid, {
+          driveStateEncrypted: nextDriveState,
+          driveNotesEncrypted: nextDriveNotes,
+          purgePlaintextDriveRevisions: nextPurge,
+        });
+      }
+    } catch {
+      // keep existing local policy if invariant check fails
+    }
+  }
+}
+
+function emitVaultUnlockRequired(uid: string, source: "drive-state" | "drive-notes" | "local-db"): void {
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+    try {
+      window.dispatchEvent(
+        new CustomEvent("w:vault-unlock-required", {
+          detail: {
+            uid,
+            source,
+            vaultEnvelope: getStoredVaultEnvelope(uid),
+          },
+        })
+      );
+    } catch {
+      // ignore minimal test window stubs
+    }
+  }
+}
+
+function isAllowedSubwindowDbPath(path: string): boolean {
+  const activeUid = auth.currentUser?.uid;
+  if (!activeUid) return false;
+  if (!path || path.includes("..") || path.includes("\\") || path.length > 300) return false;
+  const parts = path.split("/");
+  if (parts[0] !== "users" || parts[1] !== activeUid) return false;
+  if (parts.length === 2) return true;
+  if (parts.length === 3) return ALLOWED_SUBCOLLECTIONS.has(parts[2]);
+  if (parts.length === 4) return ALLOWED_SUBCOLLECTIONS.has(parts[2]) && parts[3].length > 0;
+  return false;
+}
+
+async function decodeStoredDbValue<T>(storageKey: string, raw: unknown, fallback: T): Promise<T> {
+  if (raw === undefined || raw === null) return fallback;
+  if (!isEncryptedDbRecord(raw)) {
+    return raw as T;
+  }
+  const dek = await getActiveVaultDek();
+  if (!dek) {
+    const uid = extractUidFromStorageKey(storageKey);
+    if (uid) emitVaultUnlockRequired(uid, "local-db");
+    throw new Error(`[localDb Vault] Vault is locked; cannot decrypt "${storageKey}".`);
+  }
+  const plaintext = await decryptDualString(
+    raw.encrypted,
+    dek,
+    "local-db",
+    `idb:${storageKey}`
+  );
+  return JSON.parse(plaintext) as T;
+}
+
+async function encodeDbValueForStorage(
+  storageKey: string,
+  plain: unknown,
+  forceEncrypt?: boolean
+): Promise<unknown> {
+  const uid = extractUidFromStorageKey(storageKey);
+  const shouldEncrypt =
+    forceEncrypt !== undefined
+      ? forceEncrypt
+      : Boolean(uid && getEncryptionPolicy(uid).localDbEncrypted);
+
+  if (!shouldEncrypt) {
+    return plain;
+  }
+
+  const dek = await getActiveVaultDek();
+  if (!dek) {
+    if (uid) emitVaultUnlockRequired(uid, "local-db");
+    throw new Error(`[localDb Vault] Vault is locked; refusing plaintext write to "${storageKey}".`);
+  }
+
+  const encrypted = await encryptDualString(
+    JSON.stringify(plain),
+    dek,
+    "local-db",
+    `idb:${storageKey}`
+  );
+  return {
+    __wEncryptedDb: true,
+    encrypted,
+  } satisfies EncryptedDbRecord;
+}
+
+async function readDbDocUnlocked(uid: string): Promise<any | null> {
+  const key = `w_doc_users/${uid}`;
+  const raw = await idbGet(key);
+  return decodeStoredDbValue<any | null>(key, raw, null);
+}
+
+async function writeDbDocUnlocked(
+  uid: string,
+  data: any,
+  forceEncrypt?: boolean
+): Promise<void> {
+  const key = `w_doc_users/${uid}`;
+  const stored = await encodeDbValueForStorage(key, data, forceEncrypt);
+  await idbSet(key, stored);
+}
+
+// ─── Sub-Window Main-Mediated Proxy Client (Zero Key Exposure) ───
+
+interface VaultDbProxyRequest {
+  reqId: string;
+  source: string;
+  op: "getDoc" | "getCollection" | "setDoc" | "updateDoc" | "deleteDoc";
+  path: string;
+  data?: unknown;
+  options?: { merge?: boolean };
+}
+
+interface VaultDbProxyResponse {
+  reqId: string;
+  ok: boolean;
+  data?: unknown;
+  error?: string;
+}
+
+const pendingProxyRequests = new Map<
+  string,
+  { resolve: (val: any) => void; reject: (err: Error) => void }
+>();
+let proxyResponseListenerReady = false;
+
+async function ensureProxyResponseListener(): Promise<void> {
+  if (proxyResponseListenerReady) return;
+  proxyResponseListenerReady = true;
+  await listen<VaultDbProxyResponse>("w_vault_db_res", (event) => {
+    const payload = event.payload;
+    if (!payload?.reqId) return;
+    const entry = pendingProxyRequests.get(payload.reqId);
+    if (!entry) return;
+    pendingProxyRequests.delete(payload.reqId);
+    if (payload.ok) {
+      entry.resolve(payload.data);
+    } else {
+      entry.reject(new Error(payload.error || "[localDb Proxy] Operation denied or failed."));
+    }
+  });
+}
+
+async function callMainDbProxy<T>(
+  op: VaultDbProxyRequest["op"],
+  path: string,
+  data?: unknown,
+  options?: { merge?: boolean }
+): Promise<T> {
+  await ensureProxyResponseListener();
+  const reqId = generateCryptoId();
+  const source = getCurrentWindowLabel();
+  if (!ALLOWED_SUBWINDOW_SOURCES.has(source)) {
+    throw new Error(`[localDb Proxy] Window "${source}" is not authorized for DB proxy.`);
+  }
+
+  const responsePromise = new Promise<T>((resolve, reject) => {
+    pendingProxyRequests.set(reqId, { resolve, reject });
+  });
+
+  await emitTo("main", "w_vault_db_req", {
+    reqId,
+    source,
+    op,
+    path,
+    data,
+    options,
+  } satisfies VaultDbProxyRequest);
+
+  try {
+    return await withTimeout(responsePromise, 4000, `localDbProxy.${op}(${path})`);
+  } catch (err) {
+    pendingProxyRequests.delete(reqId);
+    throw err;
+  }
+}
+
+async function getCollectionMap(path: string): Promise<Record<string, any>> {
+  if (shouldProxyThroughMain(path)) {
+    const proxied = await callMainDbProxy<Record<string, any>>("getCollection", path);
+    return proxied || {};
+  }
+  const key = `w_col_${path}`;
+  localDbLogDebug(`getCollectionMap idbGet: ${key}`);
+  const raw = await idbGet(key);
+  return decodeStoredDbValue<Record<string, any>>(key, raw, {});
+}
+
+async function saveCollectionMap(
+  path: string,
+  map: Record<string, any>,
+  forceEncrypt?: boolean
+): Promise<void> {
   const key = `w_col_${path}`;
   localDbLogDebug(`saveCollectionMap start idbSet: ${key}`);
-  await idbSet(key, map);
+  const stored = await encodeDbValueForStorage(key, map, forceEncrypt);
+  await idbSet(key, stored);
   localDbLogDebug(`saveCollectionMap end idbSet: ${key}`);
 }
 
-async function getDocumentData(path: string): Promise<any | null> {
+async function getDocumentDataUnlocked(path: string): Promise<any | null> {
   localDbLogDebug(`getDocumentData: ${path}`);
+  if (shouldProxyThroughMain(path)) {
+    return callMainDbProxy<any | null>("getDoc", path);
+  }
   if (path.startsWith("users/") && path.split("/").length === 2) {
     const key = `w_doc_${path}`;
-    const res = await idbGet(key);
-    return res || null;
+    const raw = await idbGet(key);
+    return decodeStoredDbValue<any | null>(key, raw, null);
   }
 
   const parts = path.split("/");
@@ -232,12 +622,17 @@ async function getDocumentData(path: string): Promise<any | null> {
   return null;
 }
 
-async function saveDocumentData(path: string, data: any): Promise<void> {
+async function getDocumentData(path: string): Promise<any | null> {
+  return getDocumentDataUnlocked(path);
+}
+
+async function saveDocumentDataUnlocked(path: string, data: any): Promise<void> {
   localDbLogDebug(`saveDocumentData entry: ${path}`);
   if (path.startsWith("users/") && path.split("/").length === 2) {
     const key = `w_doc_${path}`;
     localDbLogDebug(`saveDocumentData users start idbSet: ${key}`);
-    await idbSet(key, data);
+    const stored = await encodeDbValueForStorage(key, data);
+    await idbSet(key, stored);
     localDbLogDebug(`saveDocumentData users end idbSet: ${key}`);
     return;
   }
@@ -253,12 +648,18 @@ async function saveDocumentData(path: string, data: any): Promise<void> {
   }
 }
 
-async function deleteDocumentData(path: string): Promise<void> {
+async function deleteDocumentDataUnlocked(path: string): Promise<void> {
   if (path.startsWith("users/") && path.split("/").length === 2) {
     const key = `w_doc_${path}`;
-    const current = await idbGet(key);
+    const raw = await idbGet(key);
+    const current = await decodeStoredDbValue<any | null>(key, raw, null);
     if (current) {
-      await idbSet(key, { ...current, deleted: true, updatedAt: Date.now() });
+      const stored = await encodeDbValueForStorage(key, {
+        ...current,
+        deleted: true,
+        updatedAt: Date.now(),
+      });
+      await idbSet(key, stored);
     }
     return;
   }
@@ -271,10 +672,81 @@ async function deleteDocumentData(path: string): Promise<void> {
     map[docId] = {
       ...(map[docId] || {}),
       deleted: true,
-      updatedAt: Date.now()
+      updatedAt: Date.now(),
     };
     await saveCollectionMap(parentPath, map);
   }
+}
+
+async function deleteDocumentData(path: string): Promise<void> {
+  await withDbWriteLock(() => deleteDocumentDataUnlocked(path));
+}
+
+// LocalDB Proxy Server (runs strictly inside primary `main` window — DEK never leaves `main`)
+if (typeof window !== "undefined" && isTauri() && isPrimaryTauriWindow()) {
+  listen<VaultDbProxyRequest>("w_vault_db_req", async (event) => {
+    const req = event.payload;
+    if (!req || typeof req.reqId !== "string" || !ALLOWED_SUBWINDOW_SOURCES.has(req.source)) {
+      return;
+    }
+    const reply = async (res: Omit<VaultDbProxyResponse, "reqId">) => {
+      await emitTo(req.source, "w_vault_db_res", { reqId: req.reqId, ...res }).catch(() => {});
+    };
+
+    if (!isAllowedSubwindowDbPath(req.path)) {
+      await reply({ ok: false, error: "[localDb Proxy] Unauthorized document path." });
+      return;
+    }
+
+    try {
+      if (req.op === "getDoc") {
+        const data = await getDocumentDataUnlocked(req.path);
+        await reply({ ok: true, data });
+      } else if (req.op === "getCollection") {
+        const parts = req.path.split("/");
+        if (parts.length !== 3) {
+          await reply({ ok: false, error: "[localDb Proxy] Invalid collection path." });
+          return;
+        }
+        const map = await getCollectionMap(req.path);
+        await reply({ ok: true, data: map });
+      } else if (req.op === "setDoc") {
+        const validated = validateDocumentPayload(req.data, req.path);
+        const docRef: DocumentReference = {
+          type: "document",
+          id: req.path.split("/").pop() || "",
+          path: req.path,
+        };
+        await withDbWriteLock(() => applySetUnlocked(docRef, validated, req.options));
+        triggerListeners(req.path);
+        triggerSync();
+        await reply({ ok: true });
+      } else if (req.op === "updateDoc") {
+        const validated = validateDocumentPayload(req.data, req.path);
+        const docRef: DocumentReference = {
+          type: "document",
+          id: req.path.split("/").pop() || "",
+          path: req.path,
+        };
+        await withDbWriteLock(() => applyUpdateUnlocked(docRef, validated));
+        triggerListeners(req.path);
+        triggerSync();
+        await reply({ ok: true });
+      } else if (req.op === "deleteDoc") {
+        await deleteDocumentData(req.path);
+        triggerListeners(req.path);
+        triggerSync();
+        await reply({ ok: true });
+      } else {
+        await reply({ ok: false, error: "[localDb Proxy] Unsupported operation." });
+      }
+    } catch (err) {
+      await reply({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }).catch(() => {});
 }
 
 // ─── Field Value Builders ────────────────────────────────────────
@@ -288,6 +760,31 @@ export function arrayUnion(...elements: any[]) {
 }
 
 const DANGEROUS_PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function serializeArrayUnionItem(val: any): string {
+  if (val === null) return "null";
+  if (typeof val === "object") {
+    try {
+      return `obj:${JSON.stringify(val)}`;
+    } catch {
+      return `ref:${String(val)}`;
+    }
+  }
+  return `${typeof val}:${String(val)}`;
+}
+
+function applyArrayUnion(existing: unknown, elements: any[]): any[] {
+  const result = Array.isArray(existing) ? [...existing] : [];
+  const seen = new Set<string>(result.map(serializeArrayUnionItem));
+  for (const el of elements) {
+    const key = serializeArrayUnionItem(el);
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(el);
+    }
+  }
+  return result;
+}
 
 function setNestedField(obj: any, path: string, value: any) {
   const keys = path.split(".");
@@ -307,9 +804,7 @@ function setNestedField(obj: any, path: string, value: any) {
 
   const lastKey = keys[keys.length - 1];
   if (value instanceof ArrayUnionFieldValue) {
-    const existingArray = Array.isArray(current[lastKey]) ? current[lastKey] : [];
-    const newElements = value.elements.filter(el => !existingArray.includes(el));
-    current[lastKey] = [...existingArray, ...newElements];
+    current[lastKey] = applyArrayUnion(current[lastKey], value.elements);
   } else {
     current[lastKey] = value;
   }
@@ -425,7 +920,11 @@ export function validateDocumentPayload<T = any>(data: unknown, path: string): T
       throw new Error(`[localDb Security] Write rejected at "${path}": Nesting depth exceeds maximum (20).`);
     }
     if (current == null || typeof current !== "object") return current;
-    if (current instanceof ArrayUnionFieldValue) return current;
+    if (current instanceof ArrayUnionFieldValue) {
+      return new ArrayUnionFieldValue(
+        current.elements.map((el) => sanitizeDeep(el, depth + 1))
+      );
+    }
     if (Array.isArray(current)) {
       return current.map(item => sanitizeDeep(item, depth + 1));
     }
@@ -462,17 +961,68 @@ export function validateDocumentPayload<T = any>(data: unknown, path: string): T
   return cleanData as T;
 }
 
-export async function setDoc(docRef: DocumentReference, data: any, options?: { merge?: boolean }): Promise<void> {
-  const validated = validateDocumentPayload(data, docRef.path);
+/**
+ * Validates each document inside a merged subcollection individually so large
+ * collections never trip the single-document 500KB payload cap.
+ */
+function validateMergedCollection(map: unknown, colPath: string): Record<string, any> {
+  if (!map || typeof map !== "object" || Array.isArray(map)) {
+    return {};
+  }
+  const cleanMap: Record<string, any> = {};
+  for (const [docId, docVal] of Object.entries(map as Record<string, unknown>)) {
+    if (
+      !docId ||
+      DANGEROUS_PROTO_KEYS.has(docId) ||
+      docId.includes("..") ||
+      docId.includes("/") ||
+      docId.includes("\\")
+    ) {
+      console.warn(`[localDb Security] Dropped invalid document key "${docId}" in "${colPath}".`);
+      continue;
+    }
+    cleanMap[docId] = validateDocumentPayload(docVal, `${colPath}/${docId}`);
+  }
+  return cleanMap;
+}
+
+async function applySetUnlocked(docRef: DocumentReference, validated: any, options?: { merge?: boolean }): Promise<void> {
   const now = Date.now();
   const dataWithTime = { ...validated, updatedAt: now };
-
   if (options?.merge) {
-    const current = await getDocumentData(docRef.path) || {};
-    await saveDocumentData(docRef.path, { ...current, ...dataWithTime });
+    const current = (await getDocumentDataUnlocked(docRef.path)) || {};
+    await saveDocumentDataUnlocked(docRef.path, { ...current, ...dataWithTime });
   } else {
-    await saveDocumentData(docRef.path, dataWithTime);
+    await saveDocumentDataUnlocked(docRef.path, dataWithTime);
   }
+}
+
+async function applyUpdateUnlocked(docRef: DocumentReference, validated: Record<string, any>): Promise<void> {
+  const now = Date.now();
+  const currentData = (await getDocumentDataUnlocked(docRef.path)) || {};
+  const updatedData = { ...currentData, updatedAt: now };
+
+  for (const [key, value] of Object.entries(validated)) {
+    if (key.includes(".")) {
+      setNestedField(updatedData, key, value);
+    } else if (value instanceof ArrayUnionFieldValue) {
+      updatedData[key] = applyArrayUnion(updatedData[key], value.elements);
+    } else {
+      updatedData[key] = value;
+    }
+  }
+
+  await saveDocumentDataUnlocked(docRef.path, updatedData);
+}
+
+export async function setDoc(docRef: DocumentReference, data: any, options?: { merge?: boolean }): Promise<void> {
+  const validated = validateDocumentPayload(data, docRef.path);
+  if (shouldProxyThroughMain(docRef.path)) {
+    await callMainDbProxy("setDoc", docRef.path, validated, options);
+    triggerListeners(docRef.path);
+    return;
+  }
+  await withDbWriteLock(() => applySetUnlocked(docRef, validated, options));
 
   triggerListeners(docRef.path);
   triggerSync();
@@ -480,37 +1030,30 @@ export async function setDoc(docRef: DocumentReference, data: any, options?: { m
 
 export async function updateDoc(docRef: DocumentReference, updates: Record<string, any>): Promise<void> {
   const validated = validateDocumentPayload(updates, docRef.path);
-  const now = Date.now();
-  const currentData = await getDocumentData(docRef.path) || {};
-  const updatedData = { ...currentData, updatedAt: now };
-
-  for (const [key, value] of Object.entries(validated)) {
-    if (key.includes(".")) {
-      setNestedField(updatedData, key, value);
-    } else {
-      if (value instanceof ArrayUnionFieldValue) {
-        const existingArray = Array.isArray(updatedData[key]) ? updatedData[key] : [];
-        const newElements = value.elements.filter(el => !existingArray.includes(el));
-        updatedData[key] = [...existingArray, ...newElements];
-      } else {
-        updatedData[key] = value;
-      }
-    }
+  if (shouldProxyThroughMain(docRef.path)) {
+    await callMainDbProxy("updateDoc", docRef.path, validated);
+    triggerListeners(docRef.path);
+    return;
   }
+  await withDbWriteLock(() => applyUpdateUnlocked(docRef, validated));
 
-  await saveDocumentData(docRef.path, updatedData);
   triggerListeners(docRef.path);
   triggerSync();
 }
 
 export async function deleteDoc(docRef: DocumentReference): Promise<void> {
+  if (shouldProxyThroughMain(docRef.path)) {
+    await callMainDbProxy("deleteDoc", docRef.path);
+    triggerListeners(docRef.path);
+    return;
+  }
   await deleteDocumentData(docRef.path);
   triggerListeners(docRef.path);
   triggerSync();
 }
 
 export async function addDoc(colRef: CollectionReference, data: any): Promise<DocumentReference> {
-  const id = crypto.randomUUID();
+  const id = generateCryptoId();
   const docRef = doc(db, colRef.path, id);
   await setDoc(docRef, { ...data, id });
   return docRef;
@@ -522,6 +1065,7 @@ interface ActiveListener {
   path: string;
   isCollection: boolean;
   callback: (snapshot: any) => void;
+  onError?: (err: Error) => void;
   queryConstraints?: Constraint[];
 }
 
@@ -552,25 +1096,28 @@ export function onSnapshot(
     path,
     isCollection,
     callback: onNext,
+    onError,
     queryConstraints,
   };
 
   activeListeners.add(listener);
 
   // Trigger initial load
-  triggerInitialLoad(listener, onError);
+  triggerInitialLoad(listener);
 
   return () => {
     activeListeners.delete(listener);
   };
 }
 
-async function triggerInitialLoad(listener: ActiveListener, onError?: (err: Error) => void) {
+async function triggerInitialLoad(listener: ActiveListener) {
   try {
     const snap = await fetchSnapshotData(listener.path, listener.isCollection, listener.queryConstraints);
+    if (!activeListeners.has(listener)) return;
     listener.callback(snap);
   } catch (err) {
-    if (onError) onError(err as Error);
+    if (!activeListeners.has(listener)) return;
+    if (listener.onError) listener.onError(err as Error);
   }
 }
 
@@ -694,6 +1241,7 @@ export function triggerLocalListenersForEverything(uid: string) {
   runLocalListeners(`users/${uid}/todos`);
   runLocalListeners(`users/${uid}/sticky-notes`);
   runLocalListeners(`users/${uid}/undoHistory`);
+  runLocalListeners(`users/${uid}/timetable`);
 }
 
 export function notifyDataChanged(uid: string) {
@@ -727,47 +1275,131 @@ if (typeof window !== "undefined") {
 // ─── Batches & Transactions ───────────────────────────────────────
 
 export function writeBatch(_dbInstance: any) {
-  const operations: (() => Promise<void>)[] = [];
+  const operations: {
+    type: "set" | "update" | "delete";
+    docRef: DocumentReference;
+    data?: any;
+    options?: { merge?: boolean };
+  }[] = [];
+
   return {
     set(docRef: DocumentReference, data: any, options?: { merge?: boolean }) {
-      operations.push(() => setDoc(docRef, data, options));
+      operations.push({ type: "set", docRef, data, options });
     },
     update(docRef: DocumentReference, data: any) {
-      operations.push(() => updateDoc(docRef, data));
+      operations.push({ type: "update", docRef, data });
     },
     delete(docRef: DocumentReference) {
-      operations.push(() => deleteDoc(docRef));
+      operations.push({ type: "delete", docRef });
     },
     async commit() {
-      for (const op of operations) {
-        await op();
+      // Pre-validate every operation before mutating storage to minimize partial writes
+      const validatedOps = operations.map((op) => {
+        if (op.type === "delete") {
+          if (!op.docRef.path || op.docRef.path.includes("..") || op.docRef.path.includes("\\")) {
+            throw new Error(`[localDb Security] Delete rejected: Invalid path "${op.docRef.path}".`);
+          }
+          return { ...op, validated: undefined };
+        }
+        return {
+          ...op,
+          validated: validateDocumentPayload(op.data, op.docRef.path),
+        };
+      });
+
+      await withDbWriteLock(async () => {
+        for (const op of validatedOps) {
+          if (op.type === "set") {
+            await applySetUnlocked(op.docRef, op.validated, op.options);
+          } else if (op.type === "update") {
+            await applyUpdateUnlocked(op.docRef, op.validated);
+          } else {
+            await deleteDocumentDataUnlocked(op.docRef.path);
+          }
+        }
+      });
+
+      const paths = new Set(validatedOps.map((op) => op.docRef.path));
+      for (const p of paths) {
+        triggerListeners(p);
       }
-    }
+      if (validatedOps.length > 0) {
+        triggerSync();
+      }
+    },
   };
 }
 
 export async function runTransaction(_dbInstance: any, callback: (transaction: any) => Promise<any>) {
-  const updates: { ref: DocumentReference; data: any; isSet?: boolean; options?: any }[] = [];
-  const transaction = {
-    async get(docRef: DocumentReference) {
-      return getDoc(docRef);
-    },
-    update(docRef: DocumentReference, data: any) {
-      updates.push({ ref: docRef, data });
-    },
-    set(docRef: DocumentReference, data: any, options?: any) {
-      updates.push({ ref: docRef, data, isSet: true, options });
-    }
-  };
+  const modifiedPaths: string[] = [];
 
-  const result = await callback(transaction);
+  const result = await withDbWriteLock(async () => {
+    const updates: {
+      ref: DocumentReference;
+      data?: any;
+      isSet?: boolean;
+      isDelete?: boolean;
+      options?: any;
+    }[] = [];
 
-  for (const item of updates) {
-    if (item.isSet) {
-      await setDoc(item.ref, item.data, item.options);
-    } else {
-      await updateDoc(item.ref, item.data);
+    const transaction = {
+      async get(docRef: DocumentReference): Promise<DocumentSnapshot> {
+        const data = await getDocumentDataUnlocked(docRef.path);
+        const exists = data !== null && !data.deleted;
+        return {
+          id: docRef.id,
+          exists: () => exists,
+          data: () => (exists ? data : null),
+          ref: docRef,
+        };
+      },
+      update(docRef: DocumentReference, data: any) {
+        updates.push({ ref: docRef, data });
+      },
+      set(docRef: DocumentReference, data: any, options?: any) {
+        updates.push({ ref: docRef, data, isSet: true, options });
+      },
+      delete(docRef: DocumentReference) {
+        updates.push({ ref: docRef, isDelete: true });
+      },
+    };
+
+    const txResult = await callback(transaction);
+
+    // Pre-validate all queued writes before committing
+    const validatedUpdates = updates.map((item) => {
+      if (item.isDelete) {
+        if (!item.ref.path || item.ref.path.includes("..") || item.ref.path.includes("\\")) {
+          throw new Error(`[localDb Security] Transaction delete rejected: Invalid path "${item.ref.path}".`);
+        }
+        return { ...item, validated: undefined };
+      }
+      return {
+        ...item,
+        validated: validateDocumentPayload(item.data, item.ref.path),
+      };
+    });
+
+    for (const item of validatedUpdates) {
+      if (item.isDelete) {
+        await deleteDocumentDataUnlocked(item.ref.path);
+      } else if (item.isSet) {
+        await applySetUnlocked(item.ref, item.validated, item.options);
+      } else {
+        await applyUpdateUnlocked(item.ref, item.validated);
+      }
+      modifiedPaths.push(item.ref.path);
     }
+
+    return txResult;
+  });
+
+  if (modifiedPaths.length > 0) {
+    const uniquePaths = new Set(modifiedPaths);
+    for (const p of uniquePaths) {
+      triggerListeners(p);
+    }
+    triggerSync();
   }
 
   return result;
@@ -852,11 +1484,21 @@ export async function signInAnonymously(_authInstance: any) {
 }
 
 export async function signOut() {
+  // Invalidate any in-flight syncs/pulls so they cannot repopulate IDB after idbClear()
+  dbGeneration++;
+  if (syncTimeout) {
+    window.clearTimeout(syncTimeout);
+    syncTimeout = null;
+  }
+  hasPendingSync = false;
+
   localStorage.removeItem("w_auth_user");
   localStorage.removeItem("w-auth-mock");
   localStorage.removeItem("driveLinked");
   localStorage.removeItem("w_gdrive_state_modified_time");
   localStorage.removeItem("w_gdrive_state_last_sync");
+  localStorage.removeItem("w_gdrive_last_poll");
+  localStorage.removeItem("w_daily_reset_time");
   
   // Clear OAuth credentials and in-memory crypto key handles
   resetEncryptionKeyCache();
@@ -880,9 +1522,11 @@ export async function deleteUser(_user: LocalUser): Promise<void> {
 
 // ─── Google Drive Data Syncing & Merging Engine ───────────────────
 
+let dbGeneration = 0;
 let syncTimeout: number | null = null;
 let isSyncing = false;
 let hasPendingSync = false;
+let activeSyncPromise: Promise<any> | null = null;
 
 export function triggerSync() {
   if (syncTimeout) window.clearTimeout(syncTimeout);
@@ -892,8 +1536,43 @@ export function triggerSync() {
   }, 250);
 }
 
-export async function syncToGoogleDrive() {
+/**
+ * Flushes any debounced state upload and pending Drive notes immediately (e.g. on app quit).
+ */
+export async function flushSyncNow(): Promise<void> {
+  if (!isSyncCapableContext()) return;
+
+  let hadPendingTimeout = false;
+  if (syncTimeout) {
+    window.clearTimeout(syncTimeout);
+    syncTimeout = null;
+    hadPendingTimeout = true;
+  }
+
+  if (activeSyncPromise) {
+    await activeSyncPromise.catch(() => {});
+  }
+
+  if (!auth.currentUser || localStorage.getItem("driveLinked") !== "true") {
+    return;
+  }
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    return;
+  }
+
+  if (hadPendingTimeout || hasPendingSync) {
+    await syncToGoogleDrive();
+  }
+
+  const { runBackgroundSync } = await import("./googleDriveService");
+  await runBackgroundSync();
+}
+
+export async function syncToGoogleDrive(options?: { purgeRevisions?: boolean }) {
   if (!isSyncCapableContext()) {
+    return;
+  }
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
     return;
   }
   if (isSyncing) {
@@ -906,76 +1585,214 @@ export async function syncToGoogleDrive() {
   const isLinked = localStorage.getItem("driveLinked") === "true";
   if (!isLinked) return;
 
+  const myGen = dbGeneration;
+  const expectedUid = user.uid;
   isSyncing = true;
-  try {
-    do {
-      hasPendingSync = false;
-      const accessToken = await getValidAccessToken();
-      if (!accessToken) {
-        console.warn("[LocalDB] State upload aborted: No valid access token. User must re-authenticate.");
-        if (typeof window !== "undefined") {
-          window.dispatchEvent(new CustomEvent("w:gdrive-session-expired"));
+
+  let currentPromise: Promise<void> | null = null;
+  currentPromise = (async () => {
+    try {
+      do {
+        if (dbGeneration !== myGen || auth.currentUser?.uid !== expectedUid) {
+          break;
         }
-        break;
+        hasPendingSync = false;
+        const accessToken = await getValidAccessToken();
+        if (dbGeneration !== myGen || auth.currentUser?.uid !== expectedUid) {
+          break;
+        }
+        if (!accessToken) {
+          console.warn("[LocalDB] State upload aborted: No valid access token.");
+          break;
+        }
+
+        const uid = user.uid;
+        const policy = getEncryptionPolicy(uid);
+        const rawUserDoc = await readDbDocUnlocked(uid);
+        if (dbGeneration !== myGen || auth.currentUser?.uid !== expectedUid) {
+          break;
+        }
+        if (!rawUserDoc) {
+          break;
+        }
+
+        // Security: Never sync local API credentials (groqApiKey) to cloud Drive state
+        const userDoc = { ...rawUserDoc };
+        if (userDoc.settings && typeof userDoc.settings === "object") {
+          const { groqApiKey: _stripped, ...safeSettings } = userDoc.settings;
+          userDoc.settings = safeSettings;
+        }
+
+        const groups = await getCollectionMap(`users/${uid}/groups`);
+        const habits = await getCollectionMap(`users/${uid}/habits`);
+        const logs = await getCollectionMap(`users/${uid}/logs`);
+        const todos = await getCollectionMap(`users/${uid}/todos`);
+        const stickyNotes = await getCollectionMap(`users/${uid}/sticky-notes`);
+        const undoHistory = await getCollectionMap(`users/${uid}/undoHistory`);
+        const timetable = await getCollectionMap(`users/${uid}/timetable`);
+
+        if (dbGeneration !== myGen || auth.currentUser?.uid !== expectedUid) {
+          break;
+        }
+
+        const statePayload = {
+          version: 2,
+          ownerEmail: user.email || null,
+          ownerUid: user.uid,
+          user: userDoc,
+          groups,
+          habits,
+          logs,
+          todos,
+          stickyNotes,
+          undoHistory,
+          timetable,
+          updatedAt: Date.now(),
+        };
+
+        const shouldAttachEncryptionMeta =
+          policy.vaultEnabled || hasAnyEncryptionEnabled(policy) || policy.updatedAt > 0;
+        const encryptionMeta = shouldAttachEncryptionMeta
+          ? exportRemoteEncryptionMetadata(uid)
+          : undefined;
+
+        let uploadContent: string;
+        if (policy.driveStateEncrypted) {
+          const normalizedOwnerEmail = (user.email || "").toLowerCase().trim();
+          if (!normalizedOwnerEmail) {
+            console.error("[LocalDB] SECURITY ABORT: Cannot upload encrypted v3 state without verified ownerEmail.");
+            break;
+          }
+          const dek = await getActiveVaultDek();
+          if (!dek || !encryptionMeta?.vaultEnvelope) {
+            console.warn("[LocalDB] Encrypted Drive upload aborted: Vault is locked or missing envelope.");
+            emitVaultUnlockRequired(uid, "drive-state");
+            break;
+          }
+          const encrypted = await encryptDualString(
+            JSON.stringify(statePayload),
+            dek,
+            "drive-state",
+            `drive-state:${normalizedOwnerEmail}`
+          );
+          const unsignedEnvelope = {
+            version: 3 as const,
+            ownerEmail: user.email || null,
+            ownerUid: user.uid,
+            encrypted,
+            encryptionMeta,
+            updatedAt: Date.now(),
+          };
+          const hmacKey = await deriveIntegrityHmacKey(dek, ["sign"]);
+          const hmacSha256 = await computePayloadHmacSha256(unsignedEnvelope, hmacKey);
+          uploadContent = JSON.stringify({ ...unsignedEnvelope, hmacSha256 }, null, 2);
+        } else if (encryptionMeta) {
+          const unsignedPlain = { ...statePayload, encryptionMeta };
+          const integritySha256 = await computePayloadSha256(unsignedPlain);
+          uploadContent = JSON.stringify({ ...unsignedPlain, integritySha256 }, null, 2);
+        } else {
+          const integritySha256 = await computePayloadSha256(statePayload);
+          uploadContent = JSON.stringify({ ...statePayload, integritySha256 }, null, 2);
+        }
+
+        const modifiedTime = await uploadStateToDrive(accessToken, uploadContent, options);
+
+        if (dbGeneration !== myGen || auth.currentUser?.uid !== expectedUid) {
+          break;
+        }
+        localStorage.setItem("w_gdrive_state_last_sync", Date.now().toString());
+        localStorage.setItem("w_gdrive_state_modified_time", modifiedTime);
+        console.info("[LocalDB] State uploaded successfully at", new Date().toLocaleTimeString());
+      } while (hasPendingSync && dbGeneration === myGen);
+    } catch (err) {
+      console.error("[LocalDB] Background state upload to Google Drive failed:", err);
+    } finally {
+      isSyncing = false;
+      if (activeSyncPromise === currentPromise) {
+        activeSyncPromise = null;
       }
-
-      const uid = user.uid;
-      const rawUserDoc = await idbGet(`w_doc_users/${uid}`);
-      if (!rawUserDoc) {
-        break;
+      if (hasPendingSync && dbGeneration === myGen) {
+        hasPendingSync = false;
+        setTimeout(() => {
+          syncToGoogleDrive().catch(console.error);
+        }, 50);
       }
-
-      // Security: Never sync local API credentials (groqApiKey) to cloud Drive state
-      const userDoc = { ...rawUserDoc };
-      if (userDoc.settings && typeof userDoc.settings === "object") {
-        const { groqApiKey: _stripped, ...safeSettings } = userDoc.settings;
-        userDoc.settings = safeSettings;
-      }
-
-      const groups = await idbGet(`w_col_users/${uid}/groups`) || {};
-      const habits = await idbGet(`w_col_users/${uid}/habits`) || {};
-      const logs = await idbGet(`w_col_users/${uid}/logs`) || {};
-      const todos = await idbGet(`w_col_users/${uid}/todos`) || {};
-      const stickyNotes = await idbGet(`w_col_users/${uid}/sticky-notes`) || {};
-      const undoHistory = await idbGet(`w_col_users/${uid}/undoHistory`) || {};
-
-      const statePayload = {
-        version: 2,
-        ownerEmail: user.email || null,
-        ownerUid: user.uid,
-        user: userDoc,
-        groups,
-        habits,
-        logs,
-        todos,
-        stickyNotes,
-        undoHistory,
-        updatedAt: Date.now(),
-      };
-      const integritySha256 = await computePayloadSha256(statePayload);
-
-      const uploadContent = JSON.stringify({ ...statePayload, integritySha256 }, null, 2);
-      const modifiedTime = await uploadStateToDrive(accessToken, uploadContent);
-
-      localStorage.setItem("w_gdrive_state_last_sync", Date.now().toString());
-      localStorage.setItem("w_gdrive_state_modified_time", modifiedTime);
-      console.info("[LocalDB] State uploaded successfully at", new Date().toLocaleTimeString());
-    } while (hasPendingSync);
-  } catch (err) {
-    console.error("[LocalDB] Background state upload to Google Drive failed:", err);
-  } finally {
-    isSyncing = false;
-    if (hasPendingSync) {
-      hasPendingSync = false;
-      setTimeout(() => {
-        syncToGoogleDrive().catch(console.error);
-      }, 50);
     }
+  })();
+
+  activeSyncPromise = currentPromise;
+  await currentPromise;
+}
+
+/**
+ * Forces an immediate Drive state upload with optional file replacement to purge
+ * older plaintext Google Drive revision history.
+ */
+export async function reuploadDriveStateNow(options?: {
+  purgeRevisions?: boolean;
+}): Promise<void> {
+  if (activeSyncPromise) {
+    await activeSyncPromise.catch(() => {});
   }
+  await syncToGoogleDrive(options);
+}
+
+/**
+ * Migrates all local IndexedDB records for `uid` between encrypted v3 dual-layer
+ * and standard plaintext format, verifying every roundtrip before committing.
+ */
+export async function migrateLocalDbEncryption(
+  uid: string,
+  enable: boolean
+): Promise<{ migratedKeys: number }> {
+  const dek = await getActiveVaultDek();
+  if (enable && !dek) {
+    throw new Error("[localDb Vault] Unlock or create a Vault before enabling local DB encryption.");
+  }
+
+  return withDbWriteLock(async () => {
+    let migratedKeys = 0;
+    const subcollections = [
+      "groups",
+      "habits",
+      "logs",
+      "todos",
+      "sticky-notes",
+      "undoHistory",
+      "timetable",
+    ];
+
+    const userKey = `w_doc_users/${uid}`;
+    const rawUser = await idbGet(userKey);
+    if (rawUser !== undefined && rawUser !== null) {
+      const plainUser = await decodeStoredDbValue<any>(userKey, rawUser, null);
+      if (plainUser !== null) {
+        const nextStored = await encodeDbValueForStorage(userKey, plainUser, enable);
+        await idbSet(userKey, nextStored);
+        migratedKeys++;
+      }
+    }
+
+    for (const col of subcollections) {
+      const colPath = `users/${uid}/${col}`;
+      const colKey = `w_col_${colPath}`;
+      const rawCol = await idbGet(colKey);
+      if (rawCol === undefined || rawCol === null) continue;
+      const plainCol = await decodeStoredDbValue<Record<string, any>>(colKey, rawCol, {});
+      const nextStored = await encodeDbValueForStorage(colKey, plainCol, enable);
+      await idbSet(colKey, nextStored);
+      migratedKeys++;
+    }
+
+    return { migratedKeys };
+  });
 }
 
 export async function pullAndMergeFromGoogleDrive(force = false): Promise<boolean> {
   if (!isSyncCapableContext()) {
+    return false;
+  }
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
     return false;
   }
   if (isSyncing) {
@@ -996,162 +1813,290 @@ export async function pullAndMergeFromGoogleDrive(force = false): Promise<boolea
   const isLinked = localStorage.getItem("driveLinked") === "true";
   if (!isLinked) return false;
 
+  const myGen = dbGeneration;
+  const expectedUid = user.uid;
   isSyncing = true;
-  try {
-    const accessToken = await getValidAccessToken();
-    if (!accessToken) {
-      console.warn("[LocalDB] State pull aborted: No valid access token. User must re-authenticate.");
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent("w:gdrive-session-expired"));
-      }
-      isSyncing = false;
-      return false;
-    }
 
-    const uid = user.uid;
-    const localUserDoc = await idbGet(`w_doc_users/${uid}`);
-    const isLocallyLocked = localUserDoc?.strikes?.current >= 5;
-
-    // If force is true or user is currently locked out locally, bypass modifiedTime check
-    const ifModifiedSince = (force || isLocallyLocked)
-      ? undefined
-      : (localStorage.getItem("w_gdrive_state_modified_time") || undefined);
-
-    const remoteData = await downloadStateFromDrive(accessToken, ifModifiedSince, force || isLocallyLocked);
-    if (!remoteData || remoteData.notModified) {
-      isSyncing = false;
-      return false;
-    }
-
-    const { content, modifiedTime } = remoteData;
-    const lastRemoteModifiedTime = localStorage.getItem("w_gdrive_state_modified_time");
-
-    if (!force && !isLocallyLocked && lastRemoteModifiedTime && lastRemoteModifiedTime === modifiedTime) {
-      console.info("[LocalDB] Google Drive state is already in sync. Skipping pull.");
-      isSyncing = false;
-      return false;
-    }
-
-    let remoteState: any = null;
-    const parsedEnvelope = JSON.parse(content);
-    if (parsedEnvelope && parsedEnvelope.encrypted) {
-      const decryptedText = await decryptNote(parsedEnvelope.encrypted);
-      if (decryptedText) {
-        try {
-          remoteState = JSON.parse(decryptedText);
-        } catch {
-          // ignore
-        }
-      }
-    }
-
-    if (!remoteState && parsedEnvelope && typeof parsedEnvelope === "object") {
-      remoteState = (parsedEnvelope.habits !== undefined || parsedEnvelope.todos !== undefined || parsedEnvelope.user !== undefined)
-        ? parsedEnvelope
-        : (parsedEnvelope.state || null);
-    }
-
-    if (!remoteState) {
-      console.warn("[LocalDB] Unrecognized remote state format or decryption failed.");
-      isSyncing = false;
-      return false;
-    }
-
-    // ─── Integrity Verification (OWASP A08) ───
-    if (typeof remoteState.integritySha256 === "string") {
-      const { integritySha256, ...unsignedState } = remoteState;
-      const digestValid = await verifyPayloadSha256(unsignedState, integritySha256);
-      if (!digestValid) {
-        console.error("[LocalDB] SECURITY ABORT: Remote state integritySha256 verification failed.");
-        isSyncing = false;
+  let currentPromise: Promise<boolean> | null = null;
+  currentPromise = (async (): Promise<boolean> => {
+    try {
+      const accessToken = await getValidAccessToken();
+      if (dbGeneration !== myGen || auth.currentUser?.uid !== expectedUid) {
         return false;
       }
-    }
+      if (!accessToken) {
+        console.warn("[LocalDB] State pull aborted: No valid access token.");
+        return false;
+      }
 
-    const normalizedRemoteEmail = typeof remoteState.ownerEmail === "string"
-      ? remoteState.ownerEmail.toLowerCase().trim()
-      : "";
-    const normalizedLocalEmail = typeof user.email === "string"
-      ? user.email.toLowerCase().trim()
-      : "";
+      const uid = user.uid;
+      let localUserDoc: any = null;
+      try {
+        localUserDoc = await readDbDocUnlocked(uid);
+      } catch (err) {
+        console.warn("[LocalDB] Local user doc cannot be read (vault locked):", err);
+        return false;
+      }
+      if (dbGeneration !== myGen || auth.currentUser?.uid !== expectedUid) {
+        return false;
+      }
+      const isLocallyLocked = localUserDoc?.strikes?.current >= 5;
 
-    if (normalizedRemoteEmail && normalizedLocalEmail && normalizedRemoteEmail !== normalizedLocalEmail) {
-      console.error("[LocalDB] SECURITY ABORT: Remote state ownerEmail does not match authenticated user.");
-      isSyncing = false;
-      return false;
-    }
+      // If force is true or user is currently locked out locally, bypass modifiedTime check
+      const ifModifiedSince = (force || isLocallyLocked)
+        ? undefined
+        : (localStorage.getItem("w_gdrive_state_modified_time") || undefined);
 
-    const hasVerifiedEmailMatch = Boolean(normalizedRemoteEmail && normalizedLocalEmail && normalizedRemoteEmail === normalizedLocalEmail);
-    if (remoteState.ownerUid && user.uid && remoteState.ownerUid !== user.uid && !hasVerifiedEmailMatch) {
-      console.error("[LocalDB] SECURITY ABORT: Remote state ownerUid mismatch without verified email match.");
-      isSyncing = false;
-      return false;
-    }
+      const remoteData = await downloadStateFromDrive(accessToken, ifModifiedSince, force || isLocallyLocked);
+      if (dbGeneration !== myGen || auth.currentUser?.uid !== expectedUid) {
+        return false;
+      }
+      if (!remoteData || remoteData.notModified) {
+        return false;
+      }
 
-    if (remoteState.version === 2 && !normalizedRemoteEmail) {
-      console.error("[LocalDB] SECURITY ABORT: v2 remote state missing ownerEmail.");
-      isSyncing = false;
-      return false;
-    }
+      const { content, modifiedTime } = remoteData;
+      const lastRemoteModifiedTime = localStorage.getItem("w_gdrive_state_modified_time");
 
-    const freshLocalUserDoc = await idbGet(`w_doc_users/${uid}`);
-    const localGroups = await idbGet(`w_col_users/${uid}/groups`) || {};
-    const localHabits = await idbGet(`w_col_users/${uid}/habits`) || {};
-    const localLogs = await idbGet(`w_col_users/${uid}/logs`) || {};
-    const localTodos = await idbGet(`w_col_users/${uid}/todos`) || {};
-    const localStickyNotes = await idbGet(`w_col_users/${uid}/sticky-notes`) || {};
-    const localUndoHistory = await idbGet(`w_col_users/${uid}/undoHistory`) || {};
+      if (!force && !isLocallyLocked && lastRemoteModifiedTime && lastRemoteModifiedTime === modifiedTime) {
+        console.info("[LocalDB] Google Drive state is already in sync. Skipping pull.");
+        return false;
+      }
 
-    const mergedUser = mergeObject(freshLocalUserDoc, remoteState.user);
-    if (mergedUser && typeof mergedUser === "object") {
-      // Preserve local-only groqApiKey if present; never accept remote groqApiKey injection
-      if (mergedUser.settings && typeof mergedUser.settings === "object") {
-        delete mergedUser.settings.groqApiKey;
-        if (freshLocalUserDoc?.settings?.groqApiKey) {
-          mergedUser.settings.groqApiKey = freshLocalUserDoc.settings.groqApiKey;
+      let remoteState: any = null;
+      const parsedEnvelope = JSON.parse(content);
+      const localPolicy = getEncryptionPolicy(uid);
+      const normalizedLocalEmail = typeof user.email === "string"
+        ? user.email.toLowerCase().trim()
+        : "";
+
+      // ─── v3 Dual-Layer Encrypted Drive Envelope ───
+      if (parsedEnvelope && parsedEnvelope.version === 3 && isDualEncryptedPayload(parsedEnvelope.encrypted)) {
+        const normalizedOuterEmail = typeof parsedEnvelope.ownerEmail === "string"
+          ? parsedEnvelope.ownerEmail.toLowerCase().trim()
+          : "";
+        if (!normalizedOuterEmail || (normalizedLocalEmail && normalizedOuterEmail !== normalizedLocalEmail)) {
+          console.error("[LocalDB] SECURITY ABORT: v3 remote state ownerEmail mismatch.");
+          return false;
+        }
+
+        // Sync public vault envelope safely without overwriting device-local storage toggles
+        if (parsedEnvelope.encryptionMeta) {
+          syncRemoteCloudMetadataSafely(uid, parsedEnvelope.encryptionMeta);
+        }
+
+        const dek = await getActiveVaultDek();
+        if (!dek) {
+          console.info("[LocalDB] Encrypted v3 Drive state detected; awaiting vault unlock.");
+          emitVaultUnlockRequired(uid, "drive-state");
+          return false;
+        }
+
+        // Verify keyed HMAC-SHA256 before decrypting
+        if (typeof parsedEnvelope.hmacSha256 !== "string") {
+          console.error("[LocalDB] SECURITY ABORT: v3 remote state missing required hmacSha256.");
+          return false;
+        }
+        const { hmacSha256, ...unsignedEnvelope } = parsedEnvelope;
+        const hmacKey = await deriveIntegrityHmacKey(dek, ["verify"]);
+        const hmacValid = await verifyPayloadHmacSha256(unsignedEnvelope, hmacSha256, hmacKey);
+        if (!hmacValid) {
+          console.error("[LocalDB] SECURITY ABORT: v3 remote state hmacSha256 verification failed.");
+          return false;
+        }
+
+        try {
+          const decryptedText = await decryptDualString(
+            parsedEnvelope.encrypted,
+            dek,
+            "drive-state",
+            `drive-state:${normalizedOuterEmail}`
+          );
+          remoteState = JSON.parse(decryptedText);
+          // Prevent inner/outer ownerEmail substitution
+          const innerEmail = typeof remoteState?.ownerEmail === "string"
+            ? remoteState.ownerEmail.toLowerCase().trim()
+            : "";
+          if (innerEmail && innerEmail !== normalizedOuterEmail) {
+            console.error("[LocalDB] SECURITY ABORT: v3 inner ownerEmail mismatch.");
+            return false;
+          }
+        } catch (err) {
+          console.error("[LocalDB] v3 Drive state decryption failed:", err);
+          return false;
+        }
+      } else {
+        // Anti-downgrade guard: reject unexpected plaintext Drive state when local policy requires encryption
+        if (localPolicy.driveStateEncrypted) {
+          const remoteMeta = parsedEnvelope?.encryptionMeta;
+          const remoteUpdatedAt = Number(remoteMeta?.policy?.updatedAt || 0);
+          const remoteExplicitlyDisabled =
+            remoteMeta?.policy?.driveStateEncrypted === false &&
+            remoteUpdatedAt > localPolicy.updatedAt;
+          if (!remoteExplicitlyDisabled) {
+            console.error("[LocalDB] SECURITY ABORT: Refused plaintext Drive state while driveStateEncrypted is enabled.");
+            if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+              window.dispatchEvent(new CustomEvent("w:vault-sync-conflict", { detail: { uid, source: "drive-state" } }));
+            }
+            return false;
+          }
+        }
+
+        if (parsedEnvelope && parsedEnvelope.encrypted) {
+          const decryptedText = await decryptNote(parsedEnvelope.encrypted);
+          if (decryptedText) {
+            try {
+              remoteState = JSON.parse(decryptedText);
+            } catch {
+              // ignore
+            }
+          }
+        }
+
+        if (!remoteState && parsedEnvelope && typeof parsedEnvelope === "object") {
+          remoteState = (parsedEnvelope.habits !== undefined || parsedEnvelope.todos !== undefined || parsedEnvelope.user !== undefined)
+            ? parsedEnvelope
+            : (parsedEnvelope.state || null);
+        }
+
+        if (!remoteState) {
+          console.warn("[LocalDB] Unrecognized remote state format or decryption failed.");
+          return false;
+        }
+
+        // ─── Integrity Verification (OWASP A08) for legacy/plaintext states ───
+        if ("integritySha256" in remoteState && remoteState.integritySha256 !== undefined) {
+          if (typeof remoteState.integritySha256 !== "string") {
+            console.error("[LocalDB] SECURITY ABORT: Remote state integritySha256 has invalid type.");
+            return false;
+          }
+          const { integritySha256, ...unsignedState } = remoteState;
+          const digestValid = await verifyPayloadSha256(unsignedState, integritySha256);
+          if (!digestValid) {
+            console.error("[LocalDB] SECURITY ABORT: Remote state integritySha256 verification failed.");
+            return false;
+          }
+        }
+
+        // Propagate valid remote vault envelope & cloud flags without overwriting device-local toggles
+        if (parsedEnvelope?.encryptionMeta) {
+          syncRemoteCloudMetadataSafely(uid, parsedEnvelope.encryptionMeta);
         }
       }
-      const boundedStrikes = sanitizeStrikesShape(mergedUser.strikes);
-      if (boundedStrikes) {
-        mergedUser.strikes = boundedStrikes;
+
+      if (!remoteState) {
+        console.warn("[LocalDB] Unrecognized remote state format or decryption failed.");
+        return false;
+      }
+
+      const normalizedRemoteEmail = typeof remoteState.ownerEmail === "string"
+        ? remoteState.ownerEmail.toLowerCase().trim()
+        : "";
+
+      if (normalizedRemoteEmail && normalizedLocalEmail && normalizedRemoteEmail !== normalizedLocalEmail) {
+        console.error("[LocalDB] SECURITY ABORT: Remote state ownerEmail does not match authenticated user.");
+        return false;
+      }
+
+      const hasVerifiedEmailMatch = Boolean(normalizedRemoteEmail && normalizedLocalEmail && normalizedRemoteEmail === normalizedLocalEmail);
+      if (remoteState.ownerUid && user.uid && remoteState.ownerUid !== user.uid && !hasVerifiedEmailMatch) {
+        console.error("[LocalDB] SECURITY ABORT: Remote state ownerUid mismatch without verified email match.");
+        return false;
+      }
+
+      if (remoteState.version === 2 && !normalizedRemoteEmail) {
+        console.error("[LocalDB] SECURITY ABORT: v2 remote state missing ownerEmail.");
+        return false;
+      }
+
+      // Serialize local read-merge-write under the global DB write lock
+      const mergedCommitted = await withDbWriteLock(async () => {
+        if (dbGeneration !== myGen || auth.currentUser?.uid !== expectedUid) {
+          return false;
+        }
+
+        const freshLocalUserDoc = await readDbDocUnlocked(uid);
+        const localGroups = await getCollectionMap(`users/${uid}/groups`);
+        const localHabits = await getCollectionMap(`users/${uid}/habits`);
+        const localLogs = await getCollectionMap(`users/${uid}/logs`);
+        const localTodos = await getCollectionMap(`users/${uid}/todos`);
+        const localStickyNotes = await getCollectionMap(`users/${uid}/sticky-notes`);
+        const localUndoHistory = await getCollectionMap(`users/${uid}/undoHistory`);
+        const localTimetable = await getCollectionMap(`users/${uid}/timetable`);
+
+        if (dbGeneration !== myGen || auth.currentUser?.uid !== expectedUid) {
+          return false;
+        }
+
+        const mergedUser = mergeObject(freshLocalUserDoc, remoteState.user);
+        if (mergedUser && typeof mergedUser === "object") {
+          // Preserve local-only groqApiKey if present; never accept remote groqApiKey injection
+          if (mergedUser.settings && typeof mergedUser.settings === "object") {
+            delete mergedUser.settings.groqApiKey;
+            if (freshLocalUserDoc?.settings?.groqApiKey) {
+              mergedUser.settings.groqApiKey = freshLocalUserDoc.settings.groqApiKey;
+            }
+          }
+          const boundedStrikes = sanitizeStrikesShape(mergedUser.strikes);
+          if (boundedStrikes) {
+            mergedUser.strikes = boundedStrikes;
+          }
+        }
+
+        const sanitizedUser = mergedUser ? validateDocumentPayload(mergedUser, `users/${uid}`) : null;
+        const mergedGroups = validateMergedCollection(mergeCollection(localGroups, remoteState.groups), `users/${uid}/groups`);
+        const mergedHabits = validateMergedCollection(mergeCollection(localHabits, remoteState.habits), `users/${uid}/habits`);
+        const mergedLogs = validateMergedCollection(mergeLogsCollection(localLogs, remoteState.logs), `users/${uid}/logs`);
+        const mergedTodos = validateMergedCollection(mergeCollection(localTodos, remoteState.todos), `users/${uid}/todos`);
+        const mergedStickyNotes = validateMergedCollection(mergeCollection(localStickyNotes, remoteState.stickyNotes), `users/${uid}/sticky-notes`);
+        const mergedUndoHistory = validateMergedCollection(mergeCollection(localUndoHistory, remoteState.undoHistory), `users/${uid}/undoHistory`);
+        const mergedTimetable = validateMergedCollection(mergeCollection(localTimetable, remoteState.timetable || {}), `users/${uid}/timetable`);
+
+        if (dbGeneration !== myGen || auth.currentUser?.uid !== expectedUid) {
+          return false;
+        }
+
+        await writeDbDocUnlocked(uid, sanitizedUser);
+        await saveCollectionMap(`users/${uid}/groups`, mergedGroups);
+        await saveCollectionMap(`users/${uid}/habits`, mergedHabits);
+        await saveCollectionMap(`users/${uid}/logs`, mergedLogs);
+        await saveCollectionMap(`users/${uid}/todos`, mergedTodos);
+        await saveCollectionMap(`users/${uid}/sticky-notes`, mergedStickyNotes);
+        await saveCollectionMap(`users/${uid}/undoHistory`, mergedUndoHistory);
+        await saveCollectionMap(`users/${uid}/timetable`, mergedTimetable);
+        return true;
+      });
+
+      if (!mergedCommitted || dbGeneration !== myGen || auth.currentUser?.uid !== expectedUid) {
+        return false;
+      }
+
+      localStorage.setItem("w_gdrive_state_modified_time", modifiedTime);
+      localStorage.setItem("w_gdrive_state_last_sync", Date.now().toString());
+      localStorage.setItem(`w_migrated_v2_${uid}`, "true");
+
+      console.info("[LocalDB] Google Drive state pulled and merged successfully.");
+      notifyDataChanged(uid);
+      return true;
+    } catch (err) {
+      console.error("[LocalDB] Background state pull/merge failed:", err);
+      return false;
+    } finally {
+      isSyncing = false;
+      if (activeSyncPromise === currentPromise) {
+        activeSyncPromise = null;
+      }
+      if (hasPendingSync && dbGeneration === myGen) {
+        hasPendingSync = false;
+        setTimeout(() => {
+          syncToGoogleDrive().catch(console.error);
+        }, 50);
       }
     }
+  })();
 
-    const sanitizedUser = mergedUser ? validateDocumentPayload(mergedUser, `users/${uid}`) : null;
-    const mergedGroups = validateDocumentPayload(mergeCollection(localGroups, remoteState.groups), `users/${uid}/groups`);
-    const mergedHabits = validateDocumentPayload(mergeCollection(localHabits, remoteState.habits), `users/${uid}/habits`);
-    const mergedLogs = validateDocumentPayload(mergeLogsCollection(localLogs, remoteState.logs), `users/${uid}/logs`);
-    const mergedTodos = validateDocumentPayload(mergeCollection(localTodos, remoteState.todos), `users/${uid}/todos`);
-    const mergedStickyNotes = validateDocumentPayload(mergeCollection(localStickyNotes, remoteState.stickyNotes), `users/${uid}/sticky-notes`);
-    const mergedUndoHistory = validateDocumentPayload(mergeCollection(localUndoHistory, remoteState.undoHistory), `users/${uid}/undoHistory`);
-
-    await idbSet(`w_doc_users/${uid}`, sanitizedUser);
-    await idbSet(`w_col_users/${uid}/groups`, mergedGroups);
-    await idbSet(`w_col_users/${uid}/habits`, mergedHabits);
-    await idbSet(`w_col_users/${uid}/logs`, mergedLogs);
-    await idbSet(`w_col_users/${uid}/todos`, mergedTodos);
-    await idbSet(`w_col_users/${uid}/sticky-notes`, mergedStickyNotes);
-    await idbSet(`w_col_users/${uid}/undoHistory`, mergedUndoHistory);
-
-    localStorage.setItem("w_gdrive_state_modified_time", modifiedTime);
-    localStorage.setItem("w_gdrive_state_last_sync", Date.now().toString());
-    localStorage.setItem(`w_migrated_v2_${uid}`, "true");
-
-    console.info("[LocalDB] Google Drive state pulled and merged successfully.");
-    notifyDataChanged(uid);
-    return true;
-  } catch (err) {
-    console.error("[LocalDB] Background state pull/merge failed:", err);
-    return false;
-  } finally {
-    isSyncing = false;
-    if (hasPendingSync) {
-      hasPendingSync = false;
-      setTimeout(() => {
-        syncToGoogleDrive().catch(console.error);
-      }, 50);
-    }
-  }
+  activeSyncPromise = currentPromise;
+  return currentPromise;
 }
 
 function mergeObject(local: any, remote: any): any {
@@ -1167,13 +2112,23 @@ function mergeObject(local: any, remote: any): any {
 
   // Deep-merge settings so individual remote/local settings aren't wiped out by shallow object spread
   if (remote.settings || local.settings) {
-    const newerSettings = remoteTime > localTime
+    const remoteSettingsTime = remote.settings?.updatedAt ?? remoteTime;
+    const localSettingsTime = local.settings?.updatedAt ?? localTime;
+    const newerSettings = remoteSettingsTime > localSettingsTime
       ? { ...(local.settings || {}), ...(remote.settings || {}) }
       : { ...(remote.settings || {}), ...(local.settings || {}) };
 
-    // Explicit opt-out of strike system must be respected across devices
+    // Respect updatedAt before letting a stale side disable strikeSystemEnabled
     if (remote.settings?.strikeSystemEnabled === false || local.settings?.strikeSystemEnabled === false) {
-      newerSettings.strikeSystemEnabled = false;
+      const remoteDisables = remote.settings?.strikeSystemEnabled === false;
+      const localDisables = local.settings?.strikeSystemEnabled === false;
+      if (remoteDisables && localDisables) {
+        newerSettings.strikeSystemEnabled = false;
+      } else if (remoteDisables && remoteSettingsTime >= localSettingsTime) {
+        newerSettings.strikeSystemEnabled = false;
+      } else if (localDisables && localSettingsTime > remoteSettingsTime) {
+        newerSettings.strikeSystemEnabled = false;
+      }
     }
 
     merged.settings = newerSettings;
@@ -1187,25 +2142,40 @@ function mergeObject(local: any, remote: any): any {
     };
   }
 
-  // If remote shows the lockout was cleared (strikes.current === 0),
-  // prevent a stale local gap run from re-locking the account
-  if (remote.strikes && remote.strikes.current === 0 && merged.strikes && merged.strikes.current > 0) {
+  const remoteLastActive = remote.lastActiveDate || "";
+  const localLastActive = local.lastActiveDate || "";
+  const remoteStrikesTime = remote.strikes?.updatedAt ?? remoteTime;
+  const localStrikesTime = local.strikes?.updatedAt ?? localTime;
+
+  // Prevent a stale remote snapshot from wiping newer local strikes or regressing lastActiveDate
+  const remoteCanResetStrikes =
+    remoteStrikesTime > localStrikesTime ||
+    (remoteStrikesTime === localStrikesTime && remoteLastActive >= localLastActive);
+  if (
+    remote.strikes &&
+    remote.strikes.current === 0 &&
+    merged.strikes &&
+    merged.strikes.current > 0 &&
+    remoteCanResetStrikes
+  ) {
     console.info("[LocalDB] Remote lockout resolution detected. Resetting current strikes to 0.");
     merged.strikes = {
       ...merged.strikes,
       current: 0,
     };
-    if (remote.lastActiveDate) {
+    if (remoteLastActive && remoteLastActive > (merged.lastActiveDate || "")) {
       merged.lastActiveDate = remote.lastActiveDate;
     }
   }
 
   // ── Multi-Device Freeze Reconciliation ──────────────────────────
-  const remoteLastActive = remote.lastActiveDate || "";
-  const localLastActive = local.lastActiveDate || "";
+  const remoteIsNewer = remoteTime >= localTime || remoteLastActive > localLastActive;
 
   // If remote shows freeze is not active, but local was falsely auto-frozen by dormant absence:
-  if (remote.freeze && remote.freeze.active === false && local.freeze?.reason === "auto_absence") {
+  if (
+    remote.freeze && remote.freeze.active === false && local.freeze?.reason === "auto_absence" &&
+    (remoteIsNewer || remoteLastActive >= (local.freeze.startDate || ""))
+  ) {
     console.info("[LocalDB] Remote active state detected. Overriding false local auto-absence freeze.");
     merged.freeze = {
       ...(local.freeze || {}),
@@ -1214,10 +2184,15 @@ function mergeObject(local: any, remote: any): any {
       startDate: null,
       endDate: null,
     };
-    if (remote.lastActiveDate) {
+    if (remoteLastActive && remoteLastActive > (merged.lastActiveDate || "")) {
       merged.lastActiveDate = remote.lastActiveDate;
     }
-  } else if ((!remote.freeze || remote.freeze.active === false) && local.freeze?.reason === "auto_absence" && remoteLastActive >= (local.freeze.startDate || "")) {
+  } else if (
+    (!remote.freeze || remote.freeze.active === false) &&
+    local.freeze?.reason === "auto_absence" &&
+    Boolean(remoteLastActive) &&
+    remoteLastActive >= (local.freeze.startDate || "")
+  ) {
     console.info("[LocalDB] Remote active state without freeze detected. Overriding false local auto-absence freeze.");
     merged.freeze = {
       ...(local.freeze || {}),
@@ -1226,7 +2201,7 @@ function mergeObject(local: any, remote: any): any {
       startDate: null,
       endDate: null,
     };
-    if (remote.lastActiveDate) {
+    if (remoteLastActive && remoteLastActive > (merged.lastActiveDate || "")) {
       merged.lastActiveDate = remote.lastActiveDate;
     }
   } else if (remoteLastActive > localLastActive && remote.freeze) {
@@ -1244,6 +2219,11 @@ function mergeObject(local: any, remote: any): any {
       };
     }
     merged.lastActiveDate = remote.lastActiveDate;
+  }
+
+  // Guarantee lastActiveDate never regresses to an older remote value
+  if (localLastActive > (merged.lastActiveDate || "")) {
+    merged.lastActiveDate = localLastActive;
   }
 
   return merged;
@@ -1397,6 +2377,22 @@ if (typeof window !== "undefined" && isSyncCapableContext()) {
     scheduleNextPoll();
   });
 
+  window.addEventListener("w:gdrive-session-valid", () => {
+    if (isSessionExpired) {
+      isSessionExpired = false;
+      pollIntervalMs = 2_500;
+      scheduleNextPoll();
+    }
+  });
+
+  window.addEventListener("w:gdrive-token-refreshed", () => {
+    if (isSessionExpired) {
+      isSessionExpired = false;
+      pollIntervalMs = 2_500;
+      scheduleNextPoll();
+    }
+  });
+
   window.addEventListener("w:gdrive-session-expired", () => {
     isSessionExpired = true;
     pollIntervalMs = 60_000; // Back off to 60s when session expires to prevent hammering
@@ -1414,6 +2410,10 @@ if (typeof window !== "undefined" && isSyncCapableContext()) {
       if (!isLinked || isSessionExpired) {
         // Stop high-frequency polling if not linked or session has expired
         pollIntervalMs = 60_000;
+        scheduleNextPoll();
+        return;
+      }
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
         scheduleNextPoll();
         return;
       }

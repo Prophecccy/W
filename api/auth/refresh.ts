@@ -1,4 +1,4 @@
-import { logSecurityEvent } from "../_lib/audit.js";
+import { flushSecurityAlerts, logSecurityEvent } from "../_lib/audit.js";
 import { enforceCorsAndCsrf } from "../_lib/cors.js";
 import { sendJson, type ApiRequest, type ApiResponse } from "../_lib/http.js";
 import { MAX_ABSOLUTE_SESSION_MS, requireSession, resolveServerRole } from "../_lib/rbac.js";
@@ -14,19 +14,19 @@ import {
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 export default async function handler(req: ApiRequest, res: ApiResponse): Promise<void> {
-  if (!enforceCorsAndCsrf(req, res, { methods: ["POST", "OPTIONS"], requireSameOriginFetch: true })) {
-    return;
-  }
-
-  if (req.method !== "POST") {
-    sendJson(res, 405, { error: "method_not_allowed" });
-    return;
-  }
-
-  const session = requireSession(req, res);
-  if (!session) return;
-
   try {
+    if (!enforceCorsAndCsrf(req, res, { methods: ["POST", "OPTIONS"], requireSameOriginFetch: true })) {
+      return;
+    }
+
+    if (req.method !== "POST") {
+      sendJson(res, 405, { error: "method_not_allowed" });
+      return;
+    }
+
+    const session = requireSession(req, res);
+    if (!session) return;
+
     const { clientId, clientSecret } = getServerOAuthConfig();
 
     const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
@@ -38,14 +38,19 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
         refresh_token: session.refreshToken,
         grant_type: "refresh_token",
       }),
+      signal: AbortSignal.timeout(10_000),
     });
 
-    const data = (await tokenRes.json().catch(() => ({}))) as {
-      access_token?: string;
-      refresh_token?: string;
-      expires_in?: number;
-      error?: string;
-    };
+    const rawData = await tokenRes.json().catch(() => null);
+    const data =
+      rawData && typeof rawData === "object" && !Array.isArray(rawData)
+        ? (rawData as {
+            access_token?: string;
+            refresh_token?: string;
+            expires_in?: number;
+            error?: string;
+          })
+        : {};
 
     if (!tokenRes.ok || !data.access_token) {
       if (data.error === "invalid_grant") {
@@ -110,6 +115,11 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       });
     }
 
+    const expiresIn =
+      typeof data.expires_in === "number" && Number.isFinite(data.expires_in) && data.expires_in > 0
+        ? data.expires_in
+        : 3600;
+
     sendJson(res, 200, {
       user: {
         uid: session.uid,
@@ -119,10 +129,12 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
         role: session.role,
       },
       accessToken: data.access_token,
-      expiresIn: typeof data.expires_in === "number" ? data.expires_in : 3600,
+      expiresIn,
     });
   } catch (err) {
     console.error("[api/auth/refresh] Execution error:", err);
     sendJson(res, 500, { error: "internal_error" });
+  } finally {
+    await flushSecurityAlerts();
   }
 }

@@ -8,14 +8,45 @@
   max-width: 600px;
 }
 
+.group-manager__header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.group-manager__close {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  min-height: 36px;
+}
+
+.group-manager__close:hover {
+  color: var(--text-primary);
+}
+
+.group-manager__subtitle {
+  color: var(--text-muted);
+  margin-bottom: 20px;
+  margin-top: 6px;
+}
+
 .group-manager__add {
   display: flex;
   gap: 12px;
-  margin-bottom: 24px;
+  margin-bottom: 8px;
+}
+
+.group-manager__hint {
+  color: var(--text-muted);
+  margin-bottom: 18px;
 }
 
 .group-manager__input {
   flex: 1;
+  min-width: 0;
   background-color: var(--bg-base);
   border: 1px solid var(--border-subtle);
   color: var(--text-primary);
@@ -26,26 +57,28 @@
 
 .group-manager__input:focus {
   outline: none;
-  border-color: var(--accent-primary);
+  border-color: var(--accent);
 }
 
 .group-manager__btn {
   background: transparent;
-  color: var(--accent-primary);
-  border: 1px solid var(--accent-primary);
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  min-height: 44px;
   padding: 0 16px;
   border-radius: 4px;
   cursor: pointer;
-  transition: all var(--transition-fast);
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+  white-space: nowrap;
 }
 
 .group-manager__btn:hover:not(:disabled) {
-  background: var(--accent-primary);
-  color: #000;
+  background: var(--accent);
+  color: var(--bg-base);
 }
 
 .group-manager__btn:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
@@ -53,21 +86,67 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
 }
 
 .group-manager__item {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 12px 16px;
+  gap: 12px;
+  padding: 10px 14px;
   background-color: var(--bg-base);
   border: 1px solid var(--border-subtle);
   border-radius: 4px;
+  list-style: none;
+}
+
+.group-manager__item-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+}
+
+.group-manager__drag-handle {
+  color: var(--text-muted);
+  cursor: grab;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.group-manager__drag-handle:active {
+  cursor: grabbing;
+}
+
+.group-manager__item-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .group-manager__actions {
   display: flex;
-  gap: 12px;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.group-manager__reorder-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.group-manager__actions-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--border-default);
+  margin: 0 4px;
 }
 
 .group-manager__actions button {
@@ -78,16 +157,48 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  min-width: 32px;
+  min-height: 32px;
   padding: 4px;
   border-radius: 4px;
-  transition: color var(--transition-fast);
+  transition: color var(--transition-fast), background-color var(--transition-fast);
 }
 
 .group-manager__actions button:hover:not(:disabled) {
   color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.group-manager__delete-btn {
+  color: var(--strike-red) !important;
+}
+
+.group-manager__delete-btn:hover:not(:disabled) {
+  background: rgba(232, 115, 108, 0.14) !important;
 }
 
 .group-manager__actions button:disabled {
   opacity: 0.3;
   cursor: not-allowed;
+}
+
+@media (max-width: 768px) {
+  .group-manager {
+    padding: 16px;
+  }
+
+  .group-manager__item {
+    flex-wrap: wrap;
+    padding: 10px 12px;
+  }
+
+  .group-manager__actions button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .group-manager__close {
+    min-height: 44px;
+    padding: 0 10px;
+  }
 }

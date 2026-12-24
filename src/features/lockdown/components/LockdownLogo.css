@@ -238,3 +238,12 @@
     opacity: 0;
   }
 }
+
+/* ─── Low Graphics Mode Safety ─── */
+body.low-graphics .logo-hud-ring-outer,
+body.low-graphics .logo-hud-ring-middle,
+body.low-graphics .logo-hud-ring-inner,
+body.low-graphics .logo-hazard-stripes,
+body.low-graphics .logo-scanline {
+  animation: none !important;
+}

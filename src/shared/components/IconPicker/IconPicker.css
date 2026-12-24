@@ -8,26 +8,56 @@
   overflow: hidden;
 }
 
+.icon-picker__search-wrap {
+  position: relative;
+  width: 100%;
+  flex-shrink: 0;
+}
+
 .icon-picker__search {
   width: 100%;
   background: rgba(255, 255, 255, 0.03);
   backdrop-filter: blur(10px);
   border: 1px solid rgba(255, 255, 255, 0.1);
   color: var(--text-primary);
-  padding: 14px 16px;
+  padding: 14px 40px 14px 16px;
   border-radius: 8px;
   outline: none;
   font-family: 'Departure Mono', monospace;
   font-size: 14px;
-  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background 0.2s ease;
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.2);
-  flex-shrink: 0;
+  box-sizing: border-box;
 }
 
 .icon-picker__search:focus {
   background: rgba(255, 255, 255, 0.05);
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(91, 141, 239, 0.2), 0 4px 20px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.22), 0 4px 20px rgba(0, 0, 0, 0.4);
+}
+
+.icon-picker__clear-btn {
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.icon-picker__clear-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--accent);
+  background: rgba(var(--accent-rgb), 0.12);
 }
 
 .icon-picker__scroll-area {
@@ -129,10 +159,24 @@
 }
 
 .icon-picker__btn--active {
-  background: rgba(91, 141, 239, 0.08) !important;
+  background: rgba(var(--accent-rgb), 0.1) !important;
   color: var(--accent) !important;
   border-color: var(--accent) !important;
-  box-shadow: 0 0 20px rgba(91, 141, 239, 0.15);
+  box-shadow: 0 0 20px rgba(var(--accent-rgb), 0.18);
+}
+
+.icon-picker__active-check {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  background: var(--accent);
+  color: #0b0c0e;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .icon-picker__btn svg {

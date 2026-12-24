@@ -79,7 +79,7 @@
   border-radius: inherit;
 }
 
-/* Crisp static meniscus surface (avoids continuous 60 FPS GPU box-shadow repaints) */
+/* Crisp static meniscus surface (fallback for widget / low-graphics / reduced motion) */
 .sleep-tube__meniscus {
   position: absolute;
   top: 0;
@@ -90,6 +90,67 @@
   box-shadow: 0 0 8px #ffffff, 0 0 14px var(--accent);
   border-radius: 2px 2px 0 0;
   z-index: 2;
+}
+
+/* Signature subtle SVG liquid meniscus wave inside vertical desktop tube only */
+.sleep-tube__wave-clip {
+  position: absolute;
+  top: -7px;
+  left: 0;
+  right: 0;
+  height: 10px;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.sleep-tube__wave {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 200%;
+  height: 100%;
+  pointer-events: none;
+  filter: none !important;
+  transform: translate3d(0, 0, 0);
+  animation: sleepTubeWaveSlosh 4.2s linear infinite;
+  will-change: transform;
+}
+
+.sleep-tube__wave-path {
+  fill: rgba(255, 255, 255, 0.88);
+}
+
+.sleep-tube__marker {
+  z-index: 3;
+}
+
+@keyframes sleepTubeWaveSlosh {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(-50%, 0, 0); }
+}
+
+/* Explicit low-graphics & reduced-motion overrides */
+body.low-graphics .sleep-tube__wave-clip,
+body.low-graphics .sleep-tube__wave,
+.sleep-tube--widget .sleep-tube__wave-clip,
+.sleep-tube--widget .sleep-tube__wave {
+  display: none !important;
+  animation: none !important;
+}
+
+body.low-graphics .sleep-tube__fill,
+body.low-graphics .sleep-tube__meniscus {
+  box-shadow: none !important;
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sleep-tube__wave-clip,
+  .sleep-tube__wave {
+    display: none !important;
+    animation: none !important;
+  }
 }
 
 .sleep-tube__fill.is-sleeping {
@@ -254,6 +315,11 @@
     box-shadow: 0 0 10px var(--accent);
     border-radius: 3px;
     background: var(--accent);
+  }
+
+  .sleep-tube:not(.sleep-tube--widget) .sleep-tube__wave {
+    display: none !important;
+    animation: none !important;
   }
 
   .sleep-tube:not(.sleep-tube--widget) .sleep-tube__marker {

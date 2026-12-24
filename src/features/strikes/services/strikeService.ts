@@ -30,11 +30,36 @@ export async function getStrikes(): Promise<StrikeState> {
 
 // ─── Add Strike ──────────────────────────────────────────────────
 
+type OfflineStrikeEntry = {
+  habitId: string;
+  habitTitle: string;
+  reason: "missed" | "manual" | "lockdown_violation" | "snoozed_high_stakes" | "limiter_exceeded";
+  date: string;
+  timestamp?: number;
+};
+
+let flushOfflinePromise: Promise<void> | null = null;
+
+function offlineStrikeKey(strike: Partial<OfflineStrikeEntry>): string {
+  return `${strike.habitId ?? ""}|${strike.date ?? ""}|${strike.reason ?? ""}|${strike.timestamp ?? ""}`;
+}
+
+function historyStrikeKey(strike: { habitId?: string; date?: string; reason?: string }): string {
+  return `${strike.habitId ?? ""}|${strike.date ?? ""}|${strike.reason ?? ""}`;
+}
+
+function isMalformedOfflineStrike(strike: unknown): boolean {
+  if (!strike || typeof strike !== "object") return true;
+  const s = strike as Record<string, unknown>;
+  return typeof s.habitId !== "string" || !s.habitId || typeof s.reason !== "string" || !s.reason;
+}
+
 function queueOfflineStrike(strike: { habitId: string; habitTitle: string; reason: string; date: string }) {
   if (typeof localStorage === "undefined") return;
   try {
     const raw = localStorage.getItem("w_offline_strikes");
-    const queue = raw ? JSON.parse(raw) : [];
+    const parsed = raw ? JSON.parse(raw) : [];
+    const queue = Array.isArray(parsed) ? parsed : [];
     const exists = queue.some(
       (s: any) => s.habitId === strike.habitId && s.date === strike.date && s.reason === strike.reason
     );
@@ -49,37 +74,80 @@ function queueOfflineStrike(strike: { habitId: string; habitTitle: string; reaso
 }
 
 export async function flushOfflineStrikes(): Promise<void> {
-  if (typeof localStorage === "undefined" || !navigator.onLine) return;
-  try {
-    const raw = localStorage.getItem("w_offline_strikes");
-    if (!raw) return;
-    const queue = JSON.parse(raw);
-    if (queue.length === 0) return;
+  if (typeof localStorage === "undefined" || (typeof navigator !== "undefined" && !navigator.onLine)) return;
+  if (flushOfflinePromise) return flushOfflinePromise;
 
-    console.info(`[strikeService] Flushing ${queue.length} offline strikes...`);
-    const remaining = [];
+  const run = async () => {
+    try {
+      const raw = localStorage.getItem("w_offline_strikes");
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed) || parsed.length === 0) return;
 
-    for (const strike of queue) {
+      console.info(`[strikeService] Flushing ${parsed.length} offline strikes...`);
+
+      // Deduplicate against strikes.history before re-applying
+      let existingKeys: Set<string>;
       try {
-        await addStrike(strike.habitId, strike.habitTitle, strike.reason);
-      } catch (err: any) {
-        if (err.code === "unavailable" || !navigator.onLine) {
-          remaining.push(strike);
-        } else {
-          console.warn("[strikeService] Discarding un-flushable offline strike:", strike, err);
+        const currentStrikes = await getStrikes();
+        existingKeys = new Set(
+          (Array.isArray(currentStrikes.history) ? currentStrikes.history : []).map((h) => historyStrikeKey(h))
+        );
+      } catch (err) {
+        console.warn("[strikeService] Could not fetch strikes history before flush; retaining queue:", err);
+        return;
+      }
+
+      const toRemove = new Set<string>();
+
+      for (const strike of parsed as OfflineStrikeEntry[]) {
+        const entryKey = offlineStrikeKey(strike);
+        if (isMalformedOfflineStrike(strike)) {
+          console.warn("[strikeService] Discarding malformed offline strike:", strike);
+          toRemove.add(entryKey);
+          continue;
+        }
+
+        const dedupKey = historyStrikeKey(strike);
+        if (existingKeys.has(dedupKey)) {
+          toRemove.add(entryKey);
+          continue;
+        }
+
+        try {
+          const result = await addStrike(strike.habitId, strike.habitTitle, strike.reason, strike.date);
+          existingKeys.add(dedupKey);
+          toRemove.add(entryKey);
+          if (!result.added) {
+            console.info("[strikeService] Offline strike resolved as no-op:", strike);
+          }
+        } catch (err: any) {
+          // Keep failed entries so transient errors are never silently discarded
+          console.warn("[strikeService] Retaining offline strike after flush error:", strike, err);
         }
       }
-    }
 
-    if (remaining.length > 0) {
-      localStorage.setItem("w_offline_strikes", JSON.stringify(remaining));
-    } else {
-      localStorage.removeItem("w_offline_strikes");
-      console.info("[strikeService] All offline strikes flushed successfully.");
+      // Re-read latest queue and diff so newly queued strikes during flush are never wiped
+      const latestRaw = localStorage.getItem("w_offline_strikes");
+      const latestParsed = latestRaw ? JSON.parse(latestRaw) : [];
+      const latestQueue = Array.isArray(latestParsed) ? latestParsed : [];
+      const remaining = latestQueue.filter((item: OfflineStrikeEntry) => !toRemove.has(offlineStrikeKey(item)));
+
+      if (remaining.length > 0) {
+        localStorage.setItem("w_offline_strikes", JSON.stringify(remaining));
+      } else {
+        localStorage.removeItem("w_offline_strikes");
+        console.info("[strikeService] All offline strikes flushed successfully.");
+      }
+    } catch (err) {
+      console.error("[strikeService] Error flushing offline strikes:", err);
     }
-  } catch (err) {
-    console.error("[strikeService] Error flushing offline strikes:", err);
-  }
+  };
+
+  flushOfflinePromise = run().finally(() => {
+    flushOfflinePromise = null;
+  });
+  return flushOfflinePromise;
 }
 
 export async function addStrike(
@@ -87,12 +155,14 @@ export async function addStrike(
   habitTitle: string,
   reason: "missed" | "manual" | "lockdown_violation" | "snoozed_high_stakes" | "limiter_exceeded" = "missed",
   strikeDate?: string
-): Promise<StrikeState> {
+): Promise<StrikeState & { added: boolean }> {
   const userId = uid();
   const ref = userRef(userId);
 
   try {
-    return await runTransaction(db, async (transaction) => {
+    let pendingNotification: { title: string; body: string } | null = null;
+
+    const result = await runTransaction(db, async (transaction) => {
       const snap = await transaction.get(ref);
       if (!snap.exists()) throw new Error("User doc not found");
       
@@ -107,7 +177,7 @@ export async function addStrike(
 
       // If user disabled the strike system in settings, never accrue strikes
       if (!strikeSystemEnabled) {
-        return current;
+        return { ...current, added: false };
       }
 
       const resetTime = userData.settings?.dailyResetTime;
@@ -115,7 +185,7 @@ export async function addStrike(
       const dateToRecord = strikeDate || today;
 
       // Don't exceed max — they're already locked
-      if (current.current >= MAX_STRIKES) return current;
+      if (current.current >= MAX_STRIKES) return { ...current, added: false };
 
       const entry: StrikeHistoryEntry = {
         habitId,
@@ -126,7 +196,7 @@ export async function addStrike(
       };
 
       const newCurrent = Math.min(current.current + 1, MAX_STRIKES);
-      const updatedHistory = [...(current.history ?? []), entry];
+      const updatedHistory = [...(Array.isArray(current.history) ? current.history : []), entry];
 
       transaction.update(ref, {
         "strikes.current": newCurrent,
@@ -135,22 +205,20 @@ export async function addStrike(
         "strikes.history": updatedHistory,
       });
 
-      // Pull user settings for notification
+      // Capture notification payload to fire AFTER transaction commits
       const settings = userData.settings;
       if (settings?.notifications) {
-        import("../../../shared/services/notificationService").then(({ sendNotification }) => {
-          if (newCurrent === MAX_STRIKES && settings.lockoutAlert) {
-            sendNotification(
-              "⚠️ APP LOCKED", 
-              "You have reached 5 strikes. A punishment is required to regain access."
-            );
-          } else if ((newCurrent === 3 || newCurrent === 4) && settings.strikeWarnings) {
-            sendNotification(
-              "🚨 STRIKE WARNING", 
-              `You've accrued ${newCurrent}/${MAX_STRIKES} strikes. Be careful!`
-            );
-          }
-        });
+        if (newCurrent === MAX_STRIKES && settings.lockoutAlert) {
+          pendingNotification = {
+            title: "⚠️ APP LOCKED",
+            body: "You have reached 5 strikes. A punishment is required to regain access.",
+          };
+        } else if ((newCurrent === 3 || newCurrent === 4) && settings.strikeWarnings) {
+          pendingNotification = {
+            title: "🚨 STRIKE WARNING",
+            body: `You've accrued ${newCurrent}/${MAX_STRIKES} strikes. Be careful!`,
+          };
+        }
       }
 
       return {
@@ -158,11 +226,21 @@ export async function addStrike(
         total: current.total + 1,
         lastStrikeDate: today,
         history: updatedHistory,
+        added: true,
       };
     });
+
+    if (pendingNotification) {
+      const { title, body } = pendingNotification;
+      import("../../../shared/services/notificationService")
+        .then(({ sendNotification }) => sendNotification(title, body).catch(() => {}))
+        .catch(() => {});
+    }
+
+    return result;
   } catch (err: any) {
     console.error("[strikeService] addStrike transaction failed, checking offline status:", err);
-    if (!navigator.onLine || err.code === "unavailable" || err.message?.includes("offline")) {
+    if ((typeof navigator !== "undefined" && !navigator.onLine) || err?.code === "unavailable" || err?.message?.includes("offline")) {
       const today = getToday();
       queueOfflineStrike({ habitId, habitTitle, reason, date: strikeDate || today });
     }
@@ -222,10 +300,16 @@ export async function removeLimiterStrike(habitId: string): Promise<void> {
 
     const newCurrent = Math.max(0, current.current - 1);
     const newTotal = Math.max(0, current.total - 1);
+    const newLastStrikeDate = newHistory.reduce<string | null>((latest, entry) => {
+      if (!entry?.date) return latest;
+      if (!latest || entry.date > latest) return entry.date;
+      return latest;
+    }, null);
 
     transaction.update(ref, {
       "strikes.current": newCurrent,
       "strikes.total": newTotal,
+      "strikes.lastStrikeDate": newLastStrikeDate,
       "strikes.history": newHistory,
     });
   });

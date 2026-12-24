@@ -26,6 +26,92 @@
   padding: 0 24px 24px 24px;
 }
 
+.todos-page__loading {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 800px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.todos-empty-wrapper {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  max-width: 800px;
+  margin: 0 auto;
+}
+
+.todos-completed-toggle {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  width: 100%;
+  min-height: 40px;
+}
+
+.todos-completed-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.todos-completed-meta {
+  margin-left: auto;
+  opacity: 0.5;
+}
+
+.todos-completed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  overflow: hidden;
+  opacity: 0.78;
+}
+
+.todos-completed-item {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  min-height: 44px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.todos-completed-item:hover {
+  border-color: var(--border-default);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.todos-completed-title {
+  text-decoration: line-through;
+  color: var(--text-muted);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.todos-completed-cta {
+  color: var(--text-muted);
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
 @media (max-width: 768px) {
   .todos-page__header {
     display: flex;

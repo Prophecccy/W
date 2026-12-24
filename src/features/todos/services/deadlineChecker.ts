@@ -17,11 +17,12 @@ export async function checkDeadlines(
 ): Promise<number> {
   let strikesAdded = 0;
   
-  let freezeState: any = null;
+  let freezeState;
   try {
     freezeState = await getFreezeState();
   } catch (err) {
-    console.warn("[deadlineChecker] Failed to fetch freeze state:", err);
+    console.warn("[deadlineChecker] Failed to fetch freeze state, aborting deadline check:", err);
+    return 0;
   }
   
   for (const todo of todos) {
@@ -35,43 +36,55 @@ export async function checkDeadlines(
     if (todo.deadline < today) {
       // BUG 6: Skip applying strikes or clearing deadlines if the deadline date is within a freeze range.
       // Update the deadline to today (first active day) to clear the permanent overdue state.
-      if (freezeState && isDateInFreezeRange(freezeState, todo.deadline)) {
+      if (isDateInFreezeRange(freezeState, todo.deadline)) {
         await updateTodo(todo.id, { deadline: today });
         todo.deadline = today;
         continue;
       }
       try {
+        // Apply strike FIRST so strikeIssued is only recorded after addStrike succeeds
+        const strikeResult = await addStrike(todo.id, todo.title, "missed", today);
+        if (strikeResult.added) {
+          strikesAdded++;
+        }
+
         const completedTimestamp = new Date(today + "T12:00:00").getTime();
-        // Handle post-deadline action (Update DB first to prevent duplicate strikes on write timeouts)
         if (todo.postDeadlineAction === "disappear") {
-          // Vanish: mark as done and record strikeIssued to prevent future checks
-          const updates: any = { status: "done", completedAt: completedTimestamp, strikeIssued: true };
-          if (todo.type === "numbered" && todo.numbered) {
-            updates.numbered = {
-              ...todo.numbered,
-              current: todo.numbered.target
-            };
+          const updates: any = { strikeIssued: true };
+          let transitionedToDone = false;
+          if (todo.status !== "done") {
+            updates.status = "done";
+            if (!todo.completedAt) {
+              updates.completedAt = completedTimestamp;
+            }
+            if (todo.type === "numbered" && todo.numbered) {
+              updates.numbered = {
+                ...todo.numbered,
+                current: todo.numbered.target
+              };
+            }
+            transitionedToDone = true;
           }
           await updateTodo(todo.id, updates);
-          todo.status = "done";
-          todo.completedAt = completedTimestamp;
           todo.strikeIssued = true;
-          if (todo.type === "numbered" && todo.numbered) {
-            todo.numbered = {
-              ...todo.numbered,
-              current: todo.numbered.target
-            };
+          if (transitionedToDone) {
+            todo.status = "done";
+            if (!todo.completedAt) {
+              todo.completedAt = completedTimestamp;
+            }
+            if (todo.type === "numbered" && todo.numbered) {
+              todo.numbered = {
+                ...todo.numbered,
+                current: todo.numbered.target
+              };
+            }
+            await purgeOldCompletedTodos();
           }
-          await purgeOldCompletedTodos();
         } else {
-          // Keep: keep on board (active + keeps deadline), but mark strikeIssued to prevent duplicate strikes
+          // Keep: keep on board (active + keeps deadline), mark strikeIssued to prevent duplicate strikes
           await updateTodo(todo.id, { strikeIssued: true });
           todo.strikeIssued = true;
         }
-
-        // Apply strike after successful database state lock
-        await addStrike(todo.id, todo.title, "missed");
-        strikesAdded++;
       } catch (e) {
         console.error("Failed to process missed todo:", todo.title, e);
       }

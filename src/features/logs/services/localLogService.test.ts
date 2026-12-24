@@ -33,7 +33,23 @@ vi.mock("../../../shared/utils/noteCrypto", () => ({
   encryptNote: vi.fn((text: string) =>
     Promise.resolve({ iv: "mock-iv", ct: `enc:${text}` })
   ),
+  encryptDualNote: vi.fn((text: string) =>
+    Promise.resolve({
+      v: 3,
+      alg: "AES-256-GCM+XChaCha20-Poly1305",
+      dom: "notes",
+      n: "mock-n",
+      iv: "mock-iv",
+      ct: `enc:${text}`,
+    })
+  ),
   decryptNote: vi.fn((payload: any) => {
+    if (payload.ct && payload.ct.startsWith("enc:")) {
+      return Promise.resolve(payload.ct.replace("enc:", ""));
+    }
+    return Promise.resolve(null);
+  }),
+  decryptAnyNote: vi.fn((payload: any) => {
     if (payload.ct && payload.ct.startsWith("enc:")) {
       return Promise.resolve(payload.ct.replace("enc:", ""));
     }
@@ -42,6 +58,10 @@ vi.mock("../../../shared/utils/noteCrypto", () => ({
   isEncryptedRecord: vi.fn(
     (rec: any) => !!(rec && rec.encrypted && rec.encrypted.ct)
   ),
+  isAnyEncryptedRecord: vi.fn(
+    (rec: any) => !!(rec && rec.encrypted && rec.encrypted.ct)
+  ),
+  getActiveVaultDek: vi.fn(() => Promise.resolve(null)),
 }));
 
 describe("localLogService - getLocalNoteHistory", () => {

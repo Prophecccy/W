@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { useState, useRef } from "react";
+import { AnimatePresence, motion } from "framer-motion";
+import { Check } from "lucide-react";
 import { IconPicker } from "../../../../shared/components/IconPicker/IconPicker";
 import { HabitPeriod, HabitType, HabitMetric, HabitDuration, HabitGroup } from "../../types";
 import {
@@ -8,6 +10,7 @@ import {
 import { getToday, addDays } from "../../../../shared/utils/dateUtils";
 import { sanitizeText } from "../../../../shared/utils/security";
 import { DatePicker } from "../../../../shared/components/DatePicker/DatePicker";
+import { ELASTIC_PILL_TRANSITION, SPRING_TACTILE } from "../../../../shared/constants/motion";
 import "./HabitForm.css";
 
 interface HabitFormData {
@@ -40,13 +43,14 @@ const DEFAULT_DURATION: HabitDuration = { type: "continuing" };
 
 export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTime }: HabitFormProps) {
   const [step, setStep] = useState(0);
+  const directionRef = useRef<1 | -1>(1);
   const [data, setData] = useState<HabitFormData>({
     title: "",
     description: "",
     period: "daily",
     type: "standard",
     frequency: 1,
-    daysOfWeek: [0, 1, 2, 3, 4, 5, 6], // All 7 days default
+    daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
     intervalDays: 2,
     metric: null,
     duration: DEFAULT_DURATION,
@@ -107,90 +111,84 @@ export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTi
     setError(null);
   };
 
-  const currentStepIsValid = () => {
+  const getStepValidationMessage = (): string | null => {
     switch (step) {
       case 0: {
-        if (data.title.trim() === "") return false;
+        if (data.title.trim() === "") return "Enter a habit title to continue.";
         if (data.period === "interval") {
           const days = Number(intervalDays);
-          if (intervalDays.trim() === "" || isNaN(days) || days < 2) return false;
+          if (intervalDays.trim() === "" || isNaN(days) || days < 2) {
+            return "Interval must be at least 2 days.";
+          }
         }
         if (data.period === "specific_days") {
-          if (!data.daysOfWeek || data.daysOfWeek.length === 0) return false;
+          if (!data.daysOfWeek || data.daysOfWeek.length === 0) {
+            return "Select at least one day of the week.";
+          }
         }
         if (data.type === "metric" || data.type === "limiter") {
-          if (!data.metric) return false;
+          if (!data.metric) return "Metric target and label are required.";
           const targetVal = Number(data.metric.targetValue);
           const unit = data.metric.unit.trim();
           const minTarget = data.type === "limiter" ? 1 : 2;
-          if (isNaN(targetVal) || targetVal < minTarget || unit === "") return false;
+          if (isNaN(targetVal) || targetVal < minTarget) {
+            return `Target must be at least ${minTarget}.`;
+          }
+          if (unit === "") {
+            return "Enter a metric label (e.g. pages, ml, sessions).";
+          }
         }
         if (data.duration.type === "endpoint") {
-          if (!data.duration.endDate || data.duration.endDate < data.startDate) return false;
+          if (!data.duration.endDate || data.duration.endDate < data.startDate) {
+            return "End date must be on or after the start date.";
+          }
         }
-        return !!data.startDate;
+        if (!data.startDate) return "Choose a start date.";
+        return null;
       }
-      case 1: return !!data.icon; // Appearance
-      case 2: return true; // Group (optional)
-      default: return true;
+      case 1:
+        return !data.icon ? "Select an icon to continue." : null;
+      case 2:
+        return null;
+      default:
+        return null;
     }
   };
 
+  const validationMessage = getStepValidationMessage();
+  const isStepValid = validationMessage === null;
+
   const handleNext = () => {
-    if (step === 0) {
-      const updates: Partial<HabitFormData> = {};
-      if (data.period === "interval") {
-        const days = Number(intervalDays);
-        if (intervalDays.trim() === "" || isNaN(days) || days < 2) {
-          setError("Interval must be a number greater than 1 day.");
-          return;
-        }
-        updates.intervalDays = days;
-      }
-
-      if (data.period === "specific_days") {
-        if (!data.daysOfWeek || data.daysOfWeek.length === 0) {
-          setError("Please select at least one scheduled day of the week.");
-          return;
-        }
-      }
-      
-      if (data.type === "metric" || data.type === "limiter") {
-        if (!data.metric) {
-          setError("Metric configuration is required.");
-          return;
-        }
-        const targetVal = Number(data.metric.targetValue);
-        const unit = data.metric.unit.trim();
-        const minTarget = data.type === "limiter" ? 1 : 2;
-        if (isNaN(targetVal) || targetVal < minTarget || unit === "") {
-          setError(data.type === "limiter" ? "Target must be at least 1 and metric label must not be empty." : "Target must be at least 2 and metric label must not be empty.");
-          return;
-        }
-      }
-
-      if (data.duration.type === "endpoint") {
-        if (!data.duration.endDate || data.duration.endDate < data.startDate) {
-          setError("End date must be greater than or equal to start date.");
-          return;
-        }
-      }
-      setError(null);
-      update(updates);
+    if (validationMessage) {
+      setError(validationMessage);
+      return;
     }
-    if (step < 2) setStep(step + 1);
-    else handleSubmit();
+    if (step === 0 && data.period === "interval") {
+      update({ intervalDays: Number(intervalDays) });
+    }
+    setError(null);
+    if (step < 2) {
+      directionRef.current = 1;
+      setStep(step + 1);
+    } else {
+      handleSubmit();
+    }
   };
 
   const handleBack = () => {
     setError(null);
-    if (step > 0) setStep(step - 1);
-    else onCancel();
+    if (step > 0) {
+      directionRef.current = -1;
+      setStep(step - 1);
+    } else {
+      onCancel();
+    }
   };
 
   const handleSubmit = async () => {
     if (isSubmitting) return;
     setIsSubmitting(true);
+    setError(null);
     try {
       await onSubmit({
         ...data,
@@ -200,6 +198,7 @@ export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTi
       });
     } catch (err) {
       console.error("Submission failed:", err);
+      setError(err instanceof Error ? err.message : "Failed to save habit. Please try again.");
       setIsSubmitting(false);
     }
   };
@@ -213,26 +212,31 @@ export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTi
               {/* Column 1: Basics */}
               <div className="habit-form__col">
                 <h2 className="t-label">[ 1. BASICS ]</h2>
-                
+
                 <div className="habit-form__field">
-                  <label className="t-meta">TITLE</label>
-                  <input 
-                    type="text" 
-                    className="t-data habit-form__input" 
-                    placeholder="E.g. Morning Read" 
-                    value={data.title} 
-                    onChange={e => update({ title: e.target.value })}
+                  <label htmlFor="habit-form-title" className="t-meta">TITLE</label>
+                  <input
+                    id="habit-form-title"
+                    type="text"
+                    className="t-data habit-form__input"
+                    placeholder="E.g. Morning Read"
+                    value={data.title}
+                    onChange={(e) => {
+                      update({ title: e.target.value });
+                      setError(null);
+                    }}
                     autoFocus
                   />
                 </div>
 
                 <div className="habit-form__field">
-                  <label className="t-meta">DESCRIPTION (OPTIONAL)</label>
-                  <textarea 
-                    className="t-body habit-form__input habit-form__textarea" 
+                  <label htmlFor="habit-form-desc" className="t-meta">DESCRIPTION (OPTIONAL)</label>
+                  <textarea
+                    id="habit-form-desc"
+                    className="t-body habit-form__input habit-form__textarea"
                     placeholder="Why are you doing this?"
-                    value={data.description} 
-                    onChange={e => update({ description: e.target.value })}
+                    value={data.description}
+                    onChange={(e) => update({ description: e.target.value })}
                   />
                 </div>
               </div>
@@ -242,37 +246,41 @@ export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTi
                 <h2 className="t-label">[ 2. PROTOCOL TYPE ]</h2>
 
                 <div className="habit-form__field">
-                  <label className="t-meta">TYPE</label>
-                  <div className="habit-form__radio-group-compact">
-                    <button
-                      type="button"
-                      className={`habit-form__radio-btn-compact t-body ${data.type === "standard" ? "habit-form__radio-btn-compact--active" : ""}`}
-                      onClick={() => update({ type: "standard", metric: null })}
-                    >
-                      STANDARD (Done/Not Done)
-                    </button>
-                    <button
-                      type="button"
-                      className={`habit-form__radio-btn-compact t-body ${data.type === "metric" ? "habit-form__radio-btn-compact--active" : ""}`}
-                      onClick={() => update({ type: "metric", metric: data.metric || DEFAULT_METRIC })}
-                    >
-                      METRIC (Quantity/Target)
-                    </button>
-                    <button
-                      type="button"
-                      className={`habit-form__radio-btn-compact t-body ${data.type === "limiter" ? "habit-form__radio-btn-compact--active" : ""}`}
-                      onClick={() => update({ type: "limiter", metric: data.metric || DEFAULT_METRIC })}
-                    >
-                      LIMITER (Avoid/Reduce)
-                    </button>
+                  <span className="t-meta">TYPE</span>
+                  <div className="habit-form__radio-group-compact" role="radiogroup" aria-label="Habit type">
+                    {[
+                      { id: "standard" as const, label: "STANDARD (Done/Not Done)" },
+                      { id: "metric" as const, label: "METRIC (Quantity/Target)" },
+                      { id: "limiter" as const, label: "LIMITER (Avoid/Reduce)" },
+                    ].map((opt) => {
+                      const active = data.type === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          className={`habit-form__radio-btn-compact t-body ${active ? "habit-form__radio-btn-compact--active" : ""}`}
+                          onClick={() => {
+                            if (opt.id === "standard") update({ type: "standard", metric: null });
+                            else update({ type: opt.id, metric: data.metric || DEFAULT_METRIC });
+                            setError(null);
+                          }}
+                        >
+                          <span>{opt.label}</span>
+                          {active && <Check size={14} className="habit-form__check" aria-hidden="true" />}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
                 {(data.type === "metric" || data.type === "limiter") && data.metric && (
                   <div className="habit-form__metric-fields">
                     <div className="habit-form__field">
-                      <label className="t-meta">TARGET NUMBER</label>
+                      <label htmlFor="habit-form-target" className="t-meta">TARGET NUMBER</label>
                       <input
+                        id="habit-form-target"
                         type="number"
                         className="t-data habit-form__input"
                         value={data.metric.targetValue}
@@ -287,34 +295,44 @@ export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTi
                           const n = Number(val);
                           if (!Number.isFinite(n)) return;
                           update({ metric: { ...data.metric!, targetValue: n, originalTarget: n } });
+                          setError(null);
                         }}
                       />
                     </div>
                     <div className="habit-form__field">
-                      <label className="t-meta">METRIC LABEL</label>
+                      <label htmlFor="habit-form-unit" className="t-meta">METRIC LABEL</label>
                       <input
+                        id="habit-form-unit"
                         type="text"
                         className="t-data habit-form__input"
                         placeholder="E.g. pages, sessions, ml, hours"
                         value={data.metric.unit}
-                        onChange={(e) => update({ metric: { ...data.metric!, unit: e.target.value } })}
+                        onChange={(e) => {
+                          update({ metric: { ...data.metric!, unit: e.target.value } });
+                          setError(null);
+                        }}
                       />
                     </div>
                   </div>
                 )}
 
                 <div className="habit-form__field" style={{ marginTop: 8 }}>
-                  <label className="t-meta">DURATION</label>
-                  <div className="habit-form__radio-group-compact">
+                  <span className="t-meta">DURATION</span>
+                  <div className="habit-form__radio-group-compact" role="radiogroup" aria-label="Habit duration">
                     <button
                       type="button"
+                      role="radio"
+                      aria-checked={data.duration.type === "continuing"}
                       className={`habit-form__radio-btn-compact t-body ${data.duration.type === "continuing" ? "habit-form__radio-btn-compact--active" : ""}`}
                       onClick={() => update({ duration: { type: "continuing" } })}
                     >
-                      CONTINUING (Forever)
+                      <span>CONTINUING (Forever)</span>
+                      {data.duration.type === "continuing" && <Check size={14} className="habit-form__check" aria-hidden="true" />}
                     </button>
                     <button
                       type="button"
+                      role="radio"
+                      aria-checked={data.duration.type === "endpoint"}
                       className={`habit-form__radio-btn-compact t-body ${data.duration.type === "endpoint" ? "habit-form__radio-btn-compact--active" : ""}`}
                       onClick={() => {
                         const parsed = Number(durationDaysInput);
@@ -329,7 +347,8 @@ export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTi
                         });
                       }}
                     >
-                      FIXED TERM (Set End Date / Days)
+                      <span>FIXED TERM (Set End Date / Days)</span>
+                      {data.duration.type === "endpoint" && <Check size={14} className="habit-form__check" aria-hidden="true" />}
                     </button>
                   </div>
                 </div>
@@ -340,7 +359,7 @@ export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTi
                   const resolvedDays = calculateDurationDays(anchorStart, resolvedEndDate);
                   return (
                     <div className="habit-form__field">
-                      <label className="t-meta">TERM LENGTH & END DATE</label>
+                      <span className="t-meta">TERM LENGTH &amp; END DATE</span>
                       <div className="habit-form__duration-presets">
                         {[7, 14, 21, 30, 90].map((presetDays) => {
                           const isSelected = resolvedDays === presetDays;
@@ -348,6 +367,7 @@ export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTi
                             <button
                               key={presetDays}
                               type="button"
+                              aria-pressed={isSelected}
                               className={`habit-form__duration-preset-btn t-meta ${isSelected ? "habit-form__duration-preset-btn--active" : ""}`}
                               onClick={() => {
                                 setDurationDaysInput(String(presetDays));
@@ -361,7 +381,8 @@ export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTi
                                 setError(null);
                               }}
                             >
-                              {presetDays}D
+                              {isSelected && <Check size={10} aria-hidden="true" />}
+                              <span>{presetDays}D</span>
                             </button>
                           );
                         })}
@@ -369,8 +390,9 @@ export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTi
 
                       <div className="habit-form__metric-fields">
                         <div className="habit-form__field">
-                          <label className="t-meta">DAYS (INCLUSIVE)</label>
+                          <label htmlFor="habit-form-days" className="t-meta">DAYS (INCLUSIVE)</label>
                           <input
+                            id="habit-form-days"
                             type="number"
                             className="t-data habit-form__input"
                             min={1}
@@ -400,7 +422,7 @@ export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTi
                           />
                         </div>
                         <div className="habit-form__field">
-                          <label className="t-meta">END DATE</label>
+                          <span className="t-meta">END DATE</span>
                           <DatePicker
                             value={resolvedEndDate}
                             onChange={(val) => {
@@ -434,37 +456,43 @@ export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTi
                 <h2 className="t-label">[ 3. SCHEDULE ]</h2>
 
                 <div className="habit-form__field">
-                  <label className="t-meta">EVALUATION PERIOD</label>
-                  <div className="habit-form__radio-group-compact">
+                  <span className="t-meta">EVALUATION PERIOD</span>
+                  <div className="habit-form__radio-group-compact" role="radiogroup" aria-label="Evaluation period">
                     {[
                       { id: "daily", label: "DAILY (Every Single Day)" },
                       { id: "specific_days", label: "SPECIFIC DAYS (Set Days/Week)" },
                       { id: "weekly", label: "WEEKLY (Cumulative Weekly Target)" },
                       { id: "monthly", label: "MONTHLY (Monthly Target)" },
                       { id: "interval", label: "INTERVAL (Every N Days)" },
-                    ].map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        className={`habit-form__radio-btn-compact t-body ${data.period === item.id ? "habit-form__radio-btn-compact--active" : ""}`}
-                        onClick={() => {
-                          const updates: Partial<HabitFormData> = { period: item.id as HabitPeriod };
-                          if (item.id === "specific_days" && (!data.daysOfWeek || data.daysOfWeek.length === 0 || data.daysOfWeek.length === 7)) {
-                            updates.daysOfWeek = [1, 4]; // Default to Mon & Thu
-                          }
-                          update(updates);
-                          setError(null);
-                        }}
-                      >
-                        {item.label}
-                      </button>
-                    ))}
+                    ].map((item) => {
+                      const active = data.period === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          className={`habit-form__radio-btn-compact t-body ${active ? "habit-form__radio-btn-compact--active" : ""}`}
+                          onClick={() => {
+                            const updates: Partial<HabitFormData> = { period: item.id as HabitPeriod };
+                            if (item.id === "specific_days" && (!data.daysOfWeek || data.daysOfWeek.length === 0 || data.daysOfWeek.length === 7)) {
+                              updates.daysOfWeek = [1, 4];
+                            }
+                            update(updates);
+                            setError(null);
+                          }}
+                        >
+                          <span>{item.label}</span>
+                          {active && <Check size={14} className="habit-form__check" aria-hidden="true" />}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
                 {data.period === "specific_days" && (
                   <div className="habit-form__field">
-                    <label className="t-meta">SCHEDULED DAYS OF WEEK</label>
+                    <span className="t-meta">SCHEDULED DAYS OF WEEK</span>
                     <div className="habit-form__days-selector">
                       {["S", "M", "T", "W", "T", "F", "S"].map((dayName, idx) => {
                         const active = (data.daysOfWeek || []).includes(idx);
@@ -472,6 +500,7 @@ export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTi
                           <button
                             key={idx}
                             type="button"
+                            aria-pressed={active}
                             className={`habit-form__day-btn ${active ? "habit-form__day-btn--active" : ""}`}
                             onClick={() => {
                               const currentDays = data.daysOfWeek || [];
@@ -483,6 +512,7 @@ export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTi
                             }}
                           >
                             {dayName}
+                            {active && <span className="habit-form__day-dot" aria-hidden="true" />}
                           </button>
                         );
                       })}
@@ -495,15 +525,15 @@ export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTi
 
                 {data.period === "interval" && (
                   <div className="habit-form__field">
-                    <label className="t-meta">INTERVAL DAYS</label>
+                    <label htmlFor="habit-form-interval" className="t-meta">INTERVAL DAYS</label>
                     <input
+                      id="habit-form-interval"
                       type="number"
                       className="t-data habit-form__input"
                       placeholder="E.g. 3"
                       value={intervalDays}
                       onChange={(e) => {
-                        const val = e.target.value;
-                        setIntervalDays(val);
+                        setIntervalDays(e.target.value);
                         setError(null);
                       }}
                       autoFocus
@@ -513,24 +543,26 @@ export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTi
 
                 {data.period === "weekly" && (
                   <div className="habit-form__field">
-                    <label className="t-meta">DAYS OF WEEK</label>
+                    <span className="t-meta">DAYS OF WEEK</span>
                     <div className="habit-form__days-selector">
                       {["S", "M", "T", "W", "T", "F", "S"].map((dayName, idx) => {
-                        const active = (data.daysOfWeek || [0,1,2,3,4,5,6]).includes(idx);
+                        const active = (data.daysOfWeek || [0, 1, 2, 3, 4, 5, 6]).includes(idx);
                         return (
                           <button
                             key={idx}
                             type="button"
+                            aria-pressed={active}
                             className={`habit-form__day-btn ${active ? "habit-form__day-btn--active" : ""}`}
                             onClick={() => {
-                              const currentDays = data.daysOfWeek || [0,1,2,3,4,5,6];
+                              const currentDays = data.daysOfWeek || [0, 1, 2, 3, 4, 5, 6];
                               const nextDays = active
-                                ? currentDays.filter(d => d !== idx)
+                                ? currentDays.filter((d) => d !== idx)
                                 : [...currentDays, idx].sort((a, b) => a - b);
                               update({ daysOfWeek: nextDays });
                             }}
                           >
                             {dayName}
+                            {active && <span className="habit-form__day-dot" aria-hidden="true" />}
                           </button>
                         );
                       })}
@@ -539,48 +571,37 @@ export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTi
                 )}
 
                 <div className="habit-form__field" style={{ marginTop: 8 }}>
-                  <label className="t-meta">COMMENCEMENT</label>
-                  <div className="habit-form__radio-group-compact">
-                    <button
-                      type="button"
-                      className={`habit-form__radio-btn-compact t-body ${startDateOption === "today" ? "habit-form__radio-btn-compact--active" : ""}`}
-                      onClick={() => {
-                        setStartDateOption("today");
-                        updateStartDate(todayDate);
-                      }}
-                    >
-                      TODAY
-                    </button>
-                    <button
-                      type="button"
-                      className={`habit-form__radio-btn-compact t-body ${startDateOption === "tomorrow" ? "habit-form__radio-btn-compact--active" : ""}`}
-                      onClick={() => {
-                        setStartDateOption("tomorrow");
-                        updateStartDate(tomorrowDate);
-                      }}
-                    >
-                      TOMORROW
-                    </button>
-                    <button
-                      type="button"
-                      className={`habit-form__radio-btn-compact t-body ${startDateOption === "custom" ? "habit-form__radio-btn-compact--active" : ""}`}
-                      onClick={() => {
-                        setStartDateOption("custom");
-                        const nextDate = data.startDate || todayDate;
-                        updateStartDate(nextDate);
-                      }}
-                    >
-                      SELECT DATE
-                    </button>
+                  <span className="t-meta">COMMENCEMENT</span>
+                  <div className="habit-form__radio-group-compact" role="radiogroup" aria-label="Start date">
+                    {[
+                      { id: "today" as const, label: "TODAY", action: () => { setStartDateOption("today"); updateStartDate(todayDate); } },
+                      { id: "tomorrow" as const, label: "TOMORROW", action: () => { setStartDateOption("tomorrow"); updateStartDate(tomorrowDate); } },
+                      { id: "custom" as const, label: "SELECT DATE", action: () => { setStartDateOption("custom"); updateStartDate(data.startDate || todayDate); } },
+                    ].map((opt) => {
+                      const active = startDateOption === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          className={`habit-form__radio-btn-compact t-body ${active ? "habit-form__radio-btn-compact--active" : ""}`}
+                          onClick={opt.action}
+                        >
+                          <span>{opt.label}</span>
+                          {active && <Check size={14} className="habit-form__check" aria-hidden="true" />}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
                 <div className={`habit-form__custom-date-container ${startDateOption === "custom" ? "habit-form__custom-date-container--visible" : ""}`}>
                   <div className="habit-form__field">
-                    <label className="t-meta">SPECIFY DATE</label>
+                    <span className="t-meta">SPECIFY DATE</span>
                     <DatePicker
                       value={data.startDate || todayDate}
-                      onChange={val => updateStartDate(val)}
+                      onChange={(val) => updateStartDate(val)}
                       min={todayDate}
                       placeholder="SELECT START DATE..."
                       dailyResetTime={userResetTime}
@@ -589,7 +610,6 @@ export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTi
                 </div>
               </div>
             </div>
-            {error && <span className="habit-form__error t-meta">{error}</span>}
           </div>
         );
 
@@ -598,15 +618,16 @@ export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTi
           <div className="habit-form__step habit-form__step--appearance">
             <h2 className="t-label">[ APPEARANCE ]</h2>
             <div className="habit-form__field habit-form__field--full">
-              <label className="t-meta">ICON</label>
-              <IconPicker 
-                selectedIcon={data.icon} 
+              <span className="t-meta">ICON</span>
+              <IconPicker
+                selectedIcon={data.icon}
                 onSelect={(i: string) => {
                   update({ icon: i });
+                  directionRef.current = 1;
                   setTimeout(() => {
                     setStep(2);
                   }, 220);
-                }} 
+                }}
               />
             </div>
           </div>
@@ -617,53 +638,72 @@ export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTi
           <div className="habit-form__step">
             <h2 className="t-label">[ GROUPING ]</h2>
             <p className="t-meta habit-form__help">Optional: Group your habits into categories.</p>
-            
+
             <div className="habit-form__group-grid">
               <button
                 type="button"
+                aria-pressed={data.group === null && !isCreatingGroup}
                 className={`habit-form__radio-btn t-body ${data.group === null && !isCreatingGroup ? "habit-form__radio-btn--active" : ""}`}
-                onClick={() => { update({ group: null }); setIsCreatingGroup(false); setNewGroupName(""); }}
+                onClick={() => {
+                  update({ group: null });
+                  setIsCreatingGroup(false);
+                  setNewGroupName("");
+                }}
               >
-                NO GROUP
+                <span>NO GROUP</span>
+                {data.group === null && !isCreatingGroup && <Check size={14} className="habit-form__check" aria-hidden="true" />}
               </button>
 
-              {groups.map(g => (
-                <button
-                  key={g.id}
-                  type="button"
-                  className={`habit-form__radio-btn t-body ${data.group === g.id && !isCreatingGroup ? "habit-form__radio-btn--active" : ""}`}
-                  onClick={() => { update({ group: g.id }); setIsCreatingGroup(false); setNewGroupName(""); }}
-                >
-                  {g.name.toUpperCase()}
-                </button>
-              ))}
+              {groups.map((g) => {
+                const active = data.group === g.id && !isCreatingGroup;
+                return (
+                  <button
+                    key={g.id}
+                    type="button"
+                    aria-pressed={active}
+                    className={`habit-form__radio-btn t-body ${active ? "habit-form__radio-btn--active" : ""}`}
+                    onClick={() => {
+                      update({ group: g.id });
+                      setIsCreatingGroup(false);
+                      setNewGroupName("");
+                    }}
+                  >
+                    <span>{g.name.toUpperCase()}</span>
+                    {active && <Check size={14} className="habit-form__check" aria-hidden="true" />}
+                  </button>
+                );
+              })}
 
               <button
                 type="button"
+                aria-pressed={isCreatingGroup}
                 className={`habit-form__radio-btn t-body ${isCreatingGroup ? "habit-form__radio-btn--active" : ""}`}
                 onClick={() => {
                   setIsCreatingGroup(true);
                   if (newGroupName.trim()) {
-                    update({ group: `new_${newGroupName.trim().toLowerCase().replace(/\s+/g, '_')}` });
+                    update({ group: `new_${newGroupName.trim().toLowerCase().replace(/\s+/g, "_")}` });
                   } else {
                     update({ group: null });
                   }
                 }}
               >
-                + NEW GROUP
+                <span>+ NEW GROUP</span>
+                {isCreatingGroup && <Check size={14} className="habit-form__check" aria-hidden="true" />}
               </button>
             </div>
 
             {isCreatingGroup && (
               <div className="habit-form__field" style={{ marginTop: 16 }}>
-                <input 
-                  type="text" 
-                  className="t-data habit-form__input" 
-                  placeholder="New Group Name" 
-                  value={newGroupName} 
-                  onChange={e => {
+                <label htmlFor="habit-form-new-group" className="t-meta">NEW GROUP NAME</label>
+                <input
+                  id="habit-form-new-group"
+                  type="text"
+                  className="t-data habit-form__input"
+                  placeholder="New Group Name"
+                  value={newGroupName}
+                  onChange={(e) => {
                     setNewGroupName(e.target.value);
-                    update({ group: `new_${e.target.value.toLowerCase().replace(/\s+/g, '_')}` });
+                    update({ group: `new_${e.target.value.toLowerCase().replace(/\s+/g, "_")}` });
                   }}
                   autoFocus
                 />
@@ -674,36 +714,75 @@ export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTi
     }
   };
 
+  const progressRatio = (step + 1) / 3;
+  const activeFeedback = error || validationMessage;
+
   return (
     <div className="habit-form habit-form--wide">
       <div className="habit-form__header">
-        <span className="t-meta">STEP {step + 1} OF 3</span>
+        <div className="habit-form__step-meta">
+          <span className="t-meta">STEP {step + 1} OF 3</span>
+          <div
+            className="habit-form__progress-track"
+            role="progressbar"
+            aria-valuemin={1}
+            aria-valuemax={3}
+            aria-valuenow={step + 1}
+          >
+            <motion.div
+              className="habit-form__progress-fill"
+              initial={false}
+              animate={{ scaleX: progressRatio }}
+              transition={ELASTIC_PILL_TRANSITION}
+            />
+          </div>
+        </div>
         <button type="button" className="habit-form__close t-label" onClick={onCancel}>
           [ CANCEL ]
         </button>
       </div>
-      
+
       <div className="habit-form__content">
-        {renderStepContent()}
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={step}
+            initial={{ opacity: 0, x: directionRef.current * 24 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: directionRef.current * -24 }}
+            transition={SPRING_TACTILE}
+          >
+            {renderStepContent()}
+          </motion.div>
+        </AnimatePresence>
       </div>
 
       <div className="habit-form__footer">
-        {step > 0 ? (
-          <button 
-            type="button" 
-            className="habit-form__btn t-label" 
-            onClick={handleBack}
+        <div className="habit-form__footer-left">
+          {step > 0 ? (
+            <button type="button" className="habit-form__btn t-label" onClick={handleBack}>
+              [ BACK ]
+            </button>
+          ) : (
+            <div />
+          )}
+        </div>
+
+        {activeFeedback && (
+          <span
+            id="habit-form-validation"
+            role="alert"
+            className={`habit-form__error t-meta ${error ? "habit-form__error--strong" : ""}`}
           >
-            [ BACK ]
-          </button>
-        ) : (
-          <div />
+            {activeFeedback}
+          </span>
         )}
-        <button 
-          type="button" 
-          className="habit-form__btn habit-form__btn--primary t-label" 
+
+        <button
+          type="button"
+          className="habit-form__btn habit-form__btn--primary t-label"
           onClick={handleNext}
-          disabled={!currentStepIsValid() || isSubmitting}
+          disabled={!isStepValid || isSubmitting}
+          aria-describedby={activeFeedback ? "habit-form-validation" : undefined}
         >
           {step === 2 ? (isSubmitting ? "[ CREATING... ]" : "[ SAVE HABIT ]") : "[ NEXT ]"}
         </button>

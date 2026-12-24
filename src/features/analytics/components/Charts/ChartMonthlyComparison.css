@@ -1,16 +1,142 @@
 .chart-monthly {
+  position: relative;
   width: 100%;
   height: 180px;
-  padding-top: 1rem;
+  display: grid;
+  grid-template-columns: 32px 1fr;
+  grid-template-rows: 1fr 18px;
+  column-gap: 8px;
+  row-gap: 6px;
+  padding-top: 1.5rem;
+}
+
+.chart-monthly-empty {
+  height: 100%;
+  padding: 1.5rem 1rem;
+}
+
+.chart-monthly__y-axis {
+  grid-column: 1;
+  grid-row: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-end;
+  pointer-events: none;
+  line-height: 1;
+}
+
+.chart-monthly__plot {
+  grid-column: 2;
+  grid-row: 1;
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
 }
 
 .monthly-svg {
   width: 100%;
   height: 100%;
+  display: block;
   overflow: visible;
 }
 
 .grid-line {
   stroke: var(--border-default);
   stroke-width: 1;
+}
+
+.chart-monthly__x-axis {
+  grid-column: 2;
+  grid-row: 2;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  pointer-events: none;
+}
+
+.axis-label {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+.chart-monthly__guide {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-left: 1px dashed rgba(var(--accent-rgb), 0.45);
+  pointer-events: none;
+  transform: translateX(-0.5px);
+}
+
+.chart-monthly__dot {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--bg-base);
+  box-shadow: 0 0 8px rgba(var(--accent-rgb), 0.65);
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+}
+
+.chart-monthly__hits {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: stretch;
+}
+
+.chart-monthly__hit {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.chart-monthly__hit:hover,
+.chart-monthly__hit:active {
+  transform: none;
+  filter: none;
+  background: transparent;
+}
+
+.chart-monthly__hit:focus-visible {
+  outline: 1px solid rgba(var(--accent-rgb), 0.45);
+  outline-offset: -1px;
+}
+
+.chart-monthly__tooltip {
+  position: absolute;
+  top: 0;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: var(--bg-base);
+  border: 1px solid var(--border-default);
+  font-size: 10px;
+  color: var(--text-primary);
+  pointer-events: none;
+  z-index: 5;
+}
+
+.chart-monthly__tooltip-rate {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.chart-monthly__tooltip-count {
+  color: var(--text-muted);
 }

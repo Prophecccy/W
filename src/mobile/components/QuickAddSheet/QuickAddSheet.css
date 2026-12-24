@@ -7,7 +7,7 @@
 
 .quick-add__tabs {
   display: flex;
-  gap: 8px;
+  gap: 6px;
   background: #13151b;
   padding: 4px;
   border-radius: 12px;
@@ -15,6 +15,7 @@
 }
 
 .quick-add__tab {
+  position: relative;
   flex: 1;
   height: 44px;
   padding: 0 12px;
@@ -27,19 +28,33 @@
   letter-spacing: 1.2px;
   color: var(--text-secondary);
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition: color 0.12s ease;
   display: flex;
   align-items: center;
   justify-content: center;
   -webkit-tap-highlight-color: transparent;
+  overflow: hidden;
+}
+
+.quick-add__tab-pill {
+  position: absolute;
+  inset: 0;
+  background: #1e222e;
+  border-bottom: 3px solid var(--accent);
+  border-radius: 9px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+  z-index: 0;
+  pointer-events: none;
+}
+
+.quick-add__tab-label {
+  position: relative;
+  z-index: 1;
 }
 
 .quick-add__tab--active {
-  background: #1e222e;
   color: var(--accent);
   font-weight: 900;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
-  border-bottom: 3px solid var(--accent);
 }
 
 .quick-add__form {
@@ -82,6 +97,34 @@
   background: #161922;
 }
 
+.quick-add__input--invalid {
+  border-color: var(--strike-red, #E8736C);
+}
+
+.quick-add__custom-date {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.quick-add__error {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--strike-red, #E8736C);
+  letter-spacing: 0.4px;
+}
+
+.quick-add__hint {
+  margin: 6px 0 0 0;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  letter-spacing: 0.5px;
+}
+
 .quick-add__pill-row {
   display: flex;
   gap: 8px;
@@ -91,7 +134,7 @@
 .quick-add__pill {
   flex: 1;
   min-width: 80px;
-  height: 42px;
+  height: 44px;
   padding: 0 14px;
   background: #14171f;
   border: 1.5px solid rgba(255, 255, 255, 0.1);
@@ -103,16 +146,11 @@
   letter-spacing: 1px;
   color: var(--text-secondary);
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
   display: flex;
   align-items: center;
   justify-content: center;
   -webkit-tap-highlight-color: transparent;
-}
-
-.quick-add__pill:active {
-  transform: translateY(2px);
-  border-bottom-width: 1.5px;
 }
 
 .quick-add__pill--active {
@@ -123,11 +161,6 @@
   font-weight: 800;
 }
 
-.quick-add__pill--active:active {
-  transform: translateY(2px);
-  border-bottom-width: 1.5px;
-}
-
 .quick-add__days-grid {
   display: grid;
   grid-template-columns: repeat(7, 1fr);
@@ -135,7 +168,7 @@
 }
 
 .quick-add__day-btn {
-  height: 42px;
+  height: 44px;
   background: #14171f;
   border: 1.5px solid rgba(255, 255, 255, 0.1);
   border-bottom: 3px solid rgba(0, 0, 0, 0.5);
@@ -145,13 +178,8 @@
   font-weight: 800;
   color: var(--text-secondary);
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
   -webkit-tap-highlight-color: transparent;
-}
-
-.quick-add__day-btn:active {
-  transform: translateY(2px);
-  border-bottom-width: 1.5px;
 }
 
 .quick-add__day-btn--selected {
@@ -162,67 +190,42 @@
   font-weight: 800;
 }
 
-.quick-add__priority-grid {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 8px;
+.quick-add__color-grid {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 4px;
 }
 
-.quick-add__priority-btn {
-  height: 42px;
-  padding: 0 6px;
-  background: #14171f;
-  border: 1.5px solid rgba(255, 255, 255, 0.1);
-  border-bottom: 3px solid rgba(0, 0, 0, 0.5);
+.quick-add__color-swatch {
+  width: 44px;
+  height: 44px;
   border-radius: 10px;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-weight: 800;
-  letter-spacing: 1px;
-  color: var(--text-muted);
-  cursor: pointer;
-  transition: all 0.12s ease;
-  display: flex;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1.5px solid rgba(255, 255, 255, 0.12);
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  -webkit-tap-highlight-color: transparent;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
 }
 
-.quick-add__priority-btn:active {
-  transform: translateY(2px);
-  border-bottom-width: 1.5px;
+.quick-add__color-swatch--selected {
+  background: rgba(255, 255, 255, 0.12);
 }
 
-.priority--p1.priority-btn--active {
-  background: rgba(239, 68, 68, 0.16);
-  border-color: #EF4444;
-  border-bottom: 3px solid #EF4444;
-  color: #EF4444;
-}
-
-.priority--p2.priority-btn--active {
-  background: rgba(245, 158, 11, 0.16);
-  border-color: #F59E0B;
-  border-bottom: 3px solid #F59E0B;
-  color: #F59E0B;
-}
-
-.priority--p3.priority-btn--active {
-  background: rgba(91, 141, 239, 0.16);
-  border-color: #5B8DEF;
-  border-bottom: 3px solid #5B8DEF;
-  color: #5B8DEF;
-}
-
-.priority--p4.priority-btn--active {
-  background: rgba(107, 114, 128, 0.16);
-  border-color: #6B7280;
-  border-bottom: 3px solid #6B7280;
-  color: #D1D5DB;
+.quick-add__color-dot {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .quick-add__actions {
-  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
 }
 
 .quick-add__submit-btn {
@@ -240,17 +243,10 @@
   color: #0b0c0e;
   cursor: pointer;
   box-shadow: 0 4px 0 rgba(0, 0, 0, 0.35), 0 6px 20px rgba(var(--accent-rgb), 0.45);
-  transition: all 0.12s ease;
   display: flex;
   align-items: center;
   justify-content: center;
   -webkit-tap-highlight-color: transparent;
-}
-
-.quick-add__submit-btn:active {
-  transform: translateY(3px);
-  border-bottom-width: 1.5px;
-  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.35), 0 2px 10px rgba(var(--accent-rgb), 0.3);
 }
 
 .quick-add__submit-btn:disabled {

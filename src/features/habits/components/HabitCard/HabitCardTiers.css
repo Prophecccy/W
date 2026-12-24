@@ -28,29 +28,17 @@
 
 /* Lv5: Accent glow */
 .habit-card.level-tier-5 {
-  border-color: var(--card-accent);
-  box-shadow: 0 0 10px calc(var(--card-accent) + 33); /* Hex alpha trick or rely on rgba if we use RGB vars */
-  /* Fallback if var(--card-accent) is hex: */
-  box-shadow: 0 0 12px rgba(255,255,255,0.1); 
   border-color: var(--card-accent) !important;
+  box-shadow: 0 0 12px color-mix(in srgb, var(--card-accent) 28%, transparent);
 }
 
-/* Lv6: Shimmer border (hover-triggered, GPU-composited translateX) */
+/* Lv6: Shimmer border (hover-triggered, GPU-composited inner span — never collides with ::before spotlight!) */
 .habit-card.level-tier-6 {
   border-color: rgba(255, 255, 255, 0.6);
-  box-shadow: 0 0 12px rgba(255,255,255,0.15);
+  box-shadow: 0 0 12px rgba(255, 255, 255, 0.15);
+  overflow: hidden;
 }
-.habit-card.level-tier-6::before {
-  content: "";
-  position: absolute;
-  top: 0; left: 0;
-  width: 50%; height: 100%;
-  background: linear-gradient(90deg, transparent, rgba(255,255,255,0.1), transparent);
-  transform: translate3d(-100%, 0, 0);
-  opacity: 0;
-  pointer-events: none;
-}
-.habit-card.level-tier-6:hover::before {
+.habit-card.level-tier-6:hover .habit-card__shimmer {
   opacity: 1;
   animation: card-shimmer 1.6s ease-out infinite;
 }
@@ -89,6 +77,7 @@
 }
 
 /* Low graphics resets */
+body.low-graphics .habit-card[class*="level-tier-"] .habit-card__shimmer,
 body.low-graphics .habit-card[class*="level-tier-"]::before {
   animation: none !important;
   display: none !important;

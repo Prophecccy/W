@@ -8,35 +8,25 @@
   position: relative;
 }
 
-/* DECORATIVE GHOST GLOW */
 .logbook-page::before {
-  content: '';
+  content: "";
   position: absolute;
   top: -10%;
   right: -10%;
   width: 500px;
   height: 500px;
-  background: radial-gradient(circle, rgba(91, 141, 239, 0.03) 0%, transparent 70%);
+  background: radial-gradient(circle, rgba(var(--accent-rgb), 0.04) 0%, transparent 70%);
   pointer-events: none;
   z-index: 1;
-}
-
-.logbook-loading {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 100%;
-  width: 100%;
-  color: var(--text-muted);
-  font-family: var(--font-mono);
 }
 
 /* ─── HEADER SECTION ─── */
 .logbook-header {
   padding: var(--spacing-lg) var(--spacing-xl);
   border-bottom: 1px solid var(--border-default);
-  background: rgba(17, 18, 20, 0.4);
+  background: rgba(17, 18, 20, 0.55);
   backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   z-index: 15;
 }
 
@@ -44,6 +34,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   margin-bottom: var(--spacing-sm);
   gap: var(--spacing-md);
 }
@@ -64,6 +55,119 @@
 .logbook-header__actions {
   display: flex;
   align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* Compact expanding filter search */
+.logbook-search {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  width: 34px;
+  padding: 0 6px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-default);
+  border-radius: 5px;
+  overflow: hidden;
+  transition: width 0.22s var(--ease-out-expo), border-color 0.15s ease, background 0.15s ease;
+}
+
+.logbook-search.is-expanded {
+  width: 196px;
+  border-color: rgba(var(--accent-rgb), 0.5);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.logbook-search__toggle,
+.logbook-search__clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.logbook-search__toggle:hover,
+.logbook-search__clear:hover {
+  color: var(--text-primary);
+  transform: none;
+}
+
+.logbook-search__input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 10px;
+  letter-spacing: 0.8px;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.logbook-search.is-expanded .logbook-search__input {
+  opacity: 1;
+  padding: 0 4px;
+}
+
+.logbook-search__input::placeholder {
+  color: var(--text-muted);
+  opacity: 0.65;
+}
+
+/* View toggle with elastic layoutId pill */
+.logbook-view-toggle {
+  display: inline-flex;
+  align-items: center;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-default);
+  border-radius: 5px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.logbook-view-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  padding: 5px 10px;
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+
+.logbook-view-btn:hover {
+  color: var(--text-primary);
+  transform: none;
+}
+
+.logbook-view-pill {
+  position: absolute;
+  inset: 0;
+  border-radius: 3px;
+  background: rgba(var(--accent-rgb), 0.18);
+  border: 1px solid rgba(var(--accent-rgb), 0.35);
+  z-index: 0;
+}
+
+.logbook-view-btn__content {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.logbook-view-btn--active {
+  color: var(--accent);
 }
 
 .logbook-sync-btn {
@@ -74,22 +178,17 @@
   border: 1px solid var(--border-default);
   color: var(--text-secondary);
   padding: 6px 12px;
-  border-radius: var(--radius-sm);
+  border-radius: 5px;
   font-family: var(--font-mono);
   font-size: 11px;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
 .logbook-sync-btn:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.08);
-  border-color: var(--accent-primary);
+  border-color: var(--accent);
   color: var(--text-primary);
-}
-
-.logbook-sync-btn:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
 }
 
 .logbook-header__meta {
@@ -102,8 +201,10 @@
 /* ─── TIMELINE FEED CONTAINER ─── */
 .logbook-timeline-container {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: var(--spacing-xl);
+  -webkit-overflow-scrolling: touch;
+  padding: 0 var(--spacing-xl) var(--spacing-xl);
   position: relative;
   z-index: 5;
 }
@@ -111,40 +212,16 @@
 .logbook-timeline {
   max-width: 720px;
   margin: 0 auto;
+  padding-top: var(--spacing-lg);
   width: 100%;
   display: flex;
   flex-direction: column;
   gap: var(--spacing-xl);
 }
 
-/* ─── EMPTY STATE ─── */
-.logbook-empty-state {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 80px 24px;
-  text-align: center;
-  color: var(--text-muted);
-}
-
-.logbook-empty-icon {
-  margin-bottom: var(--spacing-md);
-  color: var(--border-default);
-  filter: var(--drop-shadow-sharp);
-}
-
-.logbook-empty-state h3 {
-  margin-bottom: var(--spacing-sm);
-  color: var(--text-secondary);
-}
-
-.logbook-empty-state p {
-  font-size: 0.9rem;
-  max-width: 320px;
-  line-height: 1.5;
-  color: var(--text-muted);
-  margin-top: 8px;
+.logbook-empty-wrap {
+  max-width: 520px;
+  margin: 64px auto 0;
 }
 
 /* ─── MONTH GROUP SECTION ─── */
@@ -154,17 +231,16 @@
   margin-bottom: var(--spacing-md);
 }
 
-/* STICKY MONTH HEADER */
 .logbook-month-header {
   position: sticky;
-  top: -24px; /* Offset timeline padding */
+  top: 0;
   z-index: 10;
   display: flex;
   align-items: center;
   gap: var(--spacing-md);
-  padding: 16px 0;
+  padding: 14px 0;
   background: var(--bg-base);
-  margin-bottom: var(--spacing-lg);
+  margin-bottom: var(--spacing-md);
   font-family: var(--font-mono);
   box-shadow: 0 10px 10px -10px var(--bg-base);
 }
@@ -187,13 +263,12 @@
   display: flex;
   flex-direction: column;
   gap: var(--spacing-lg);
-  padding-left: var(--spacing-md); /* Indentation to represent file tree */
+  padding-left: var(--spacing-md);
   position: relative;
 }
 
-/* Continuous tree line on the left side of logs */
 .logbook-month-entries::before {
-  content: '';
+  content: "";
   position: absolute;
   top: 0;
   bottom: 0;
@@ -210,7 +285,7 @@
   border-radius: 6px;
   padding: var(--spacing-md) var(--spacing-lg);
   position: relative;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s var(--ease-out-expo);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
 }
 
@@ -220,7 +295,6 @@
   transform: translateX(2px);
 }
 
-/* Directory Tree Branch Connectors */
 .logbook-entry__tree-line {
   position: absolute;
   left: -14px;
@@ -240,6 +314,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
   width: 100%;
   font-family: var(--font-mono);
 }
@@ -252,6 +328,8 @@
 .logbook-entry__header-badges {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 
 .logbook-index-badge {
@@ -280,26 +358,23 @@
   letter-spacing: 1px;
 }
 
-/* SUBTLE SEPARATOR */
 .logbook-entry__divider {
   border: none;
   border-bottom: 1px solid var(--border-subtle);
   margin: var(--spacing-sm) 0 var(--spacing-md) 0;
 }
 
-/* READ-ONLY NOTE CONTENT CONTAINER */
 .logbook-entry__content {
   color: var(--text-secondary);
-  line-height: 1.7;
   white-space: pre-wrap;
   word-break: break-word;
   padding: 4px 0;
-  font-family: var(--font-mono); /* Monospace archive feel */
+  font-family: var(--font-mono);
   text-shadow: var(--text-shadow-sharp);
 }
 
 .logbook-badge-pending {
-  color: #e2b13c; /* warm technical amber */
+  color: #e2b13c;
   font-size: 10px;
   font-family: var(--font-mono);
   letter-spacing: 0.5px;
@@ -313,16 +388,136 @@
   letter-spacing: 0.5px;
 }
 
+/* ─── NOTEBOOK BOOKSHELF GRID ─── */
+.logbook-shelf {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 16px;
+}
+
+.notebook-cover {
+  position: relative;
+  display: flex;
+  text-align: left;
+  min-height: 158px;
+  padding: 0;
+  border-radius: 8px;
+  background: #141518;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  overflow: hidden;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.notebook-cover:hover {
+  border-color: rgba(var(--accent-rgb), 0.45);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
+  filter: none;
+}
+
+.notebook-cover__spine {
+  width: 14px;
+  flex-shrink: 0;
+  background: linear-gradient(
+    to right,
+    rgba(var(--accent-rgb), 0.35),
+    rgba(var(--accent-rgb), 0.12)
+  );
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.notebook-cover__body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 12px 14px;
+  gap: 10px;
+}
+
+.notebook-cover__top {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.notebook-cover__date {
+  font-family: "Comic Sans MS", "Comic Sans", cursive, sans-serif;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.notebook-cover__id {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.notebook-cover__preview {
+  margin: 0;
+  font-family: "Comic Sans MS", "Comic Sans", cursive, sans-serif;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.notebook-cover__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.notebook-cover__open {
+  font-size: 10px;
+  color: var(--accent);
+}
+
+body.low-graphics .logbook-header {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: var(--bg-surface);
+}
+
 @media (max-width: 768px) {
   .logbook-header {
     padding: 12px 14px;
   }
 
+  .logbook-header__top {
+    gap: 10px;
+  }
+
+  .logbook-header__title-area h1 {
+    font-size: 1.35rem;
+    letter-spacing: -0.5px;
+  }
+
+  .logbook-header__actions {
+    width: 100%;
+    gap: 8px;
+  }
+
+  .logbook-search.is-expanded {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+
   .logbook-timeline-container {
-    padding: 12px 4px;
+    padding: 0 8px calc(24px + var(--safe-area-bottom));
   }
 
   .logbook-timeline {
+    padding-top: 14px;
     gap: 16px;
   }
 

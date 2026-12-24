@@ -14,6 +14,7 @@ import {
   completeTodo,
   incrementNumberedTodo,
   completeNumberedTodoFull,
+  toggleSubTodo,
 } from "../../todos/services/todoService";
 import { initAudioOnUserGesture } from "../../../shared/services/tactileAudioService";
 import "./StickyNote.css";
@@ -98,6 +99,8 @@ export function StickyCanvas() {
   const { user } = useAuthContext();
   const { todos, positions, loading: notesLoading, suppressSnapshot } = useStickyNotes();
   const [accentReady, setAccentReady] = useState(false);
+  const [dailyResetTime, setDailyResetTime] = useState<string | undefined>(undefined);
+  const canvasRef = useRef<HTMLDivElement>(null);
   const initRef = useRef(false);
   const regionsTimerRef = useRef<number | null>(null);
 
@@ -169,6 +172,10 @@ export function StickyCanvas() {
         const accent = data?.aesthetics?.desktop?.accentColor;
         if (accent) {
           document.documentElement.style.setProperty("--accent", accent);
+        }
+        const reset = data?.settings?.dailyResetTime;
+        if (typeof reset === "string" && reset.trim()) {
+          setDailyResetTime(reset.trim());
         }
       }
       setAccentReady(true);
@@ -338,17 +345,28 @@ export function StickyCanvas() {
       });
       sendStickyRegions(regions);
     }, 50);
-  }, [todos, positions]);
+  }, []);
 
   useEffect(() => {
     triggerUpdateRegions();
 
     window.addEventListener("resize", triggerUpdateRegions);
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && canvasRef.current) {
+      observer = new ResizeObserver(() => triggerUpdateRegions());
+      observer.observe(canvasRef.current);
+      canvasRef.current.querySelectorAll(".sticky-note").forEach((el) => {
+        observer?.observe(el);
+      });
+    }
+
     return () => {
       if (regionsTimerRef.current) clearTimeout(regionsTimerRef.current);
       window.removeEventListener("resize", triggerUpdateRegions);
+      observer?.disconnect();
     };
-  }, [triggerUpdateRegions, accentReady, effectivePositions]);
+  }, [triggerUpdateRegions, accentReady, effectivePositions, todos, positions]);
 
   // Scale change listener for DPI changes
   useEffect(() => {
@@ -462,14 +480,18 @@ export function StickyCanvas() {
   const handleIncrement = useCallback(
     async (todoId: string) => {
       const todo = todosRef.current.find((t) => t.id === todoId);
-      if (!todo) return;
+      if (!todo || !todo.numbered) return;
+      const nextCurrent = todo.numbered.current + 1;
+      const updatedTodo = {
+        ...todo,
+        numbered: { ...todo.numbered, current: nextCurrent },
+      };
       try {
-        await incrementNumberedTodo(todoId, todo);
-        if (
-          todo.numbered &&
-          todo.numbered.current + 1 >= todo.numbered.target
-        ) {
+        if (nextCurrent >= todo.numbered.target) {
+          await completeNumberedTodoFull(todoId, todo);
           removePositionLocal(todoId);
+        } else {
+          await incrementNumberedTodo(todoId, updatedTodo);
         }
       } catch (e) {
         console.error("Failed to increment todo from sticky:", e);
@@ -492,12 +514,27 @@ export function StickyCanvas() {
     []
   );
 
+  const handleToggleSubTodo = useCallback(
+    async (todoId: string, subtodoId: string) => {
+      try {
+        const res = await toggleSubTodo(todoId, subtodoId);
+        if (res.ok && res.autoCompleted) {
+          removePositionLocal(todoId);
+        }
+        triggerUpdateRegions();
+      } catch (e) {
+        console.error("Failed to toggle sub-todo from sticky:", e);
+      }
+    },
+    [triggerUpdateRegions]
+  );
+
   if (notesLoading || !accentReady) {
-    return <div className="sticky-canvas" />;
+    return <div ref={canvasRef} className="sticky-canvas" />;
   }
 
   return (
-    <div className="sticky-canvas">
+    <div ref={canvasRef} className="sticky-canvas">
       {todos.map((todo) => {
         const pos = effectivePositions[todo.id] || positions[todo.id] || todo.stickyPosition || { x: 100, y: 100 };
 
@@ -506,10 +543,13 @@ export function StickyCanvas() {
             key={todo.id}
             todo={todo}
             position={pos}
+            dailyResetTime={dailyResetTime}
             onDragEnd={handleDragEnd}
             onComplete={handleComplete}
             onIncrement={handleIncrement}
             onFullComplete={handleFullComplete}
+            onToggleSubTodo={handleToggleSubTodo}
+            onRegionsChange={triggerUpdateRegions}
           />
         );
       })}

@@ -1,9 +1,7 @@
 .habits-loading {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 100%;
-  color: var(--text-muted);
+  align-items: stretch;
+  justify-content: flex-start;
+  padding-top: 24px;
 }
 
 .habits-page {
@@ -11,6 +9,7 @@
   flex-direction: column;
   flex: 1;
   min-height: 0;
+  padding: 0 24px 24px 24px;
 }
 
 .habits-page__header {
@@ -24,14 +23,16 @@
 
 .habits-page__controls {
   display: flex;
+  justify-content: flex-end;
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
+  margin-bottom: var(--spacing-xl);
 }
 
 .habits-page__layout-toggle {
   display: flex;
-  gap: 8px;
+  gap: 6px;
   background: var(--bg-surface);
   padding: 4px;
   border-radius: 4px;
@@ -39,16 +40,35 @@
 }
 
 .preset-btn {
+  position: relative;
+  overflow: hidden;
   background: transparent;
   border: none;
   color: var(--text-muted);
   cursor: pointer;
   padding: 6px 12px;
-  border-radius: 2px;
-  display: flex;
+  border-radius: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: color 0.2s ease;
+}
+
+.preset-btn__pill {
+  position: absolute;
+  inset: 0;
+  background: var(--bg-elevated);
+  border: 1px solid rgba(var(--accent-rgb), 0.35);
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.preset-btn__label {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
-  transition: all 0.2s ease;
 }
 
 .preset-btn:hover {
@@ -56,8 +76,26 @@
 }
 
 .preset-btn--active {
-  background: var(--bg-elevated);
   color: var(--accent);
+}
+
+.habits-custom-note {
+  padding: 10px 14px;
+  margin-bottom: 20px;
+  border: 1px dashed var(--border-default);
+  border-radius: 4px;
+  color: var(--text-muted);
+}
+
+.habits-modal-content--groups {
+  padding: 24px;
+  background: var(--bg-elevated);
+  border-radius: 8px;
+  max-width: 600px;
+  width: 100%;
+  max-height: 90vh;
+  overflow-y: auto;
+  border: 1px solid var(--border-subtle);
 }
 
 .habits-page__add-btn,
@@ -212,6 +250,14 @@
 }
 
 @media (max-width: 768px) {
+  .habits-page {
+    padding: 0 8px 20px 8px;
+  }
+
+  .habits-page__controls {
+    margin-bottom: 16px;
+  }
+
   .habits-page__header {
     flex-direction: column;
     align-items: stretch;

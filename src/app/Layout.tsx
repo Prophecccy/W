@@ -17,6 +17,10 @@ import { useKeyboardShortcuts } from "../shared/hooks/useKeyboardShortcuts";
 
 import { useAuthContext } from "../features/auth/context";
 import { OnboardingFlow } from "../features/auth/components/OnboardingFlow";
+import { VaultUnlockModal } from "../features/auth/components/VaultUnlockModal";
+import { persistVaultDek } from "../shared/utils/noteCrypto";
+import { getStoredVaultEnvelope } from "../shared/utils/encryptionPolicy";
+import type { VaultEnvelopeV1 } from "../shared/utils/vaultCrypto";
 import { UserProvider, useUserStore } from "../shared/stores/userStore";
 import { db, collection, query, where, onSnapshot } from "../shared/config/firebase";
 import { User } from "../shared/types";
@@ -27,6 +31,7 @@ import { isHabitWithinActiveWindow } from "../features/habits/utils/scheduleEngi
 
 import { completeHabit } from "../features/habits/services/logService";
 import { getToday, getMsUntilBackup } from "../shared/utils/dateUtils";
+import { isTauri } from "../shared/utils/tauri";
 import { useNotifications } from "../shared/hooks/useNotifications";
 import { getLocalWallpaper } from "../shared/utils/storageUtils";
 import { UpdateHUD } from "../features/updater/components/UpdateHUD";
@@ -55,8 +60,13 @@ function LayoutInner() {
   const [isNavDrawerOpen, setIsNavDrawerOpen] = useState(false);
   const [userDoc, setUserDoc] = useState<User | null>(null);
   const [phase, setPhase] = useState<StartupPhase>("loading");
+  const [driveRestoreError, setDriveRestoreError] = useState(false);
+  const [driveRestoreRetryKey, setDriveRestoreRetryKey] = useState(0);
+  const [vaultUnlockEnvelope, setVaultUnlockEnvelope] = useState<VaultEnvelopeV1 | null>(null);
   const [showPunishment, setShowPunishment] = useState(false);
   const gapProcessorStartedRef = useRef(false);
+  const rolloverInFlightRef = useRef(false);
+  const lastRolloverDateRef = useRef<string | null>(null);
 
   // Close navigation drawer on page navigation or Escape
   useEffect(() => {
@@ -163,54 +173,76 @@ function LayoutInner() {
       }
 
       // Self-healing: If an auto_absence freeze was triggered on this device, but lastActiveDate is newer
-      // than the freeze start date, it is a false freeze from a dormant browser. Deactivate immediately.
+      // than or equal to the freeze start date, it is a false freeze from a dormant browser. Deactivate immediately.
       if (
         doc.freeze?.active === true &&
         doc.freeze?.reason === "auto_absence" &&
         doc.lastActiveDate &&
         doc.freeze?.startDate &&
-        (doc.lastActiveDate > doc.freeze.startDate || doc.lastActiveDate >= doc.freeze.startDate)
+        doc.lastActiveDate >= doc.freeze.startDate
       ) {
         import("../features/freeze/services/freezeService").then(({ deactivateFreeze }) => {
           deactivateFreeze().catch(() => {});
         });
       }
 
+      setDriveRestoreError(false);
       if (phase === "loading" || phase === "onboarding") {
         setPhase("processing");
       }
-    } else if (user) {
-      if (phase === "loading") {
-        const isDriveLinked = localStorage.getItem("driveLinked") === "true";
-        if (isDriveLinked) {
-          // If Google Drive is linked, give cloud sync an explicit chance to pull and populate IndexedDB
-          // before assuming this account has never completed onboarding.
-          Promise.all([
-            import("../shared/services/localDb"),
-            import("../features/auth/services/userService"),
-          ]).then(async ([{ pullAndMergeFromGoogleDrive }, { getUserDoc }]) => {
+    } else if (user && phase === "loading") {
+      let cancelled = false;
+      const isDriveLinked = localStorage.getItem("driveLinked") === "true";
+      if (isDriveLinked) {
+        // Give cloud sync an explicit chance to pull before assuming this account is brand new.
+        // On transient network/auth error, show a retry screen instead of overwriting via onboarding.
+        setDriveRestoreError(false);
+        Promise.all([
+          import("../shared/services/localDb"),
+          import("../features/auth/services/userService"),
+        ])
+          .then(async ([{ pullAndMergeFromGoogleDrive }, { getUserDoc }]) => {
+            if (cancelled) return;
             try {
               const pulled = await pullAndMergeFromGoogleDrive(true);
-              if (pulled) {
-                const refreshedDoc = await getUserDoc(user.uid);
-                if (refreshedDoc) {
-                  setUserDoc(refreshedDoc);
-                  await userStore.reload();
-                  setPhase("processing");
+              if (cancelled) return;
+              const refreshedDoc = await getUserDoc(user.uid);
+              if (cancelled) return;
+              if (refreshedDoc) {
+                setUserDoc(refreshedDoc);
+                userStore.setUserDoc(refreshedDoc);
+                setDriveRestoreError(false);
+                setPhase("processing");
+                return;
+              }
+              if (!pulled) {
+                const pendingEnvelope = getStoredVaultEnvelope(user.uid);
+                if (pendingEnvelope) {
+                  setVaultUnlockEnvelope(pendingEnvelope);
                   return;
                 }
+                setDriveRestoreError(true);
+                return;
               }
             } catch (e) {
               console.warn("[Layout] Drive pull failed:", e);
+              if (!cancelled) setDriveRestoreError(true);
+              return;
             }
-            setPhase("onboarding");
+            if (!cancelled) setPhase("onboarding");
+          })
+          .catch((e) => {
+            console.warn("[Layout] Drive restore import failed:", e);
+            if (!cancelled) setDriveRestoreError(true);
           });
-        } else {
-          setPhase("onboarding");
-        }
+      } else {
+        setPhase("onboarding");
       }
+      return () => {
+        cancelled = true;
+      };
     }
-  }, [user, userStore.loading, userStore.userDoc, phase]);
+  }, [user, userStore.loading, userStore.userDoc, phase, driveRestoreRetryKey]);
 
   // ── Apply Desktop Wallpaper (Local cache) ──────────────────────
   useEffect(() => {
@@ -231,7 +263,7 @@ function LayoutInner() {
 
     const channel = new BroadcastChannel('w_channel');
     channel.onmessage = (e) => {
-      if (e.data.type === 'WALLPAPER_CHANGED') {
+      if (e.data?.type === 'WALLPAPER_CHANGED') {
         applyWallpaper();
       }
     };
@@ -245,6 +277,7 @@ function LayoutInner() {
 
   // ── Z-Order Enforcer: Main Window Pull-Up ───────────────────────
   useEffect(() => {
+    if (!isTauri()) return;
     let active = true;
     let unsubPromise: Promise<() => void> | null = null;
     async function setupZOrderEnforcer() {
@@ -291,13 +324,6 @@ function LayoutInner() {
       }).catch(() => {});
     }
 
-    const handleGlobalToast = (e: Event) => {
-      const customEvent = e as CustomEvent<string>;
-      if (customEvent.detail) {
-        showToast(customEvent.detail);
-      }
-    };
-
     const handleSessionExpired = () => {
       if (localStorage.getItem("driveLinked") !== "true") return;
       const now = Date.now();
@@ -306,11 +332,10 @@ function LayoutInner() {
       lastSessionExpiredToastRef.current = now;
       showToast("[ GOOGLE DRIVE SESSION EXPIRED — PLEASE RE-LINK ]");
     };
-    
-    window.addEventListener('w:toast', handleGlobalToast);
+
+    // ToastProvider already owns the single window 'w:toast' listener.
     window.addEventListener('w:gdrive-session-expired', handleSessionExpired);
     return () => {
-      window.removeEventListener('w:toast', handleGlobalToast);
       window.removeEventListener('w:gdrive-session-expired', handleSessionExpired);
     };
   }, [showToast]);
@@ -338,7 +363,7 @@ function LayoutInner() {
         let currentUserDoc = userDocRef.current;
         if (!currentUserDoc) {
           console.warn("[Layout] No userDoc available for gap processor");
-          setPhase("ready");
+          if (!cancelled) setPhase("ready");
           return;
         }
 
@@ -348,20 +373,23 @@ function LayoutInner() {
           try {
             const { getValidAccessToken } = await import("../shared/services/googleDriveService");
             const token = await getValidAccessToken();
+            if (cancelled) return;
             if (!token) {
               console.warn(
                 "[Layout] Pre-gap Google Drive sync failed or session expired. Bypassing gap processor to prevent false auto-freeze on stale multi-device cache."
               );
-              setPhase("ready");
+              if (!cancelled) setPhase("ready");
               return;
             }
 
             const { pullAndMergeFromGoogleDrive } = await import("../shared/services/localDb");
             const syncSuccess = await pullAndMergeFromGoogleDrive(true);
+            if (cancelled) return;
             if (syncSuccess) {
-              await userStore.reload();
-              if (userStore.userDoc) {
-                currentUserDoc = userStore.userDoc;
+              const reloadedDoc = await userStore.reload();
+              if (cancelled) return;
+              if (reloadedDoc) {
+                currentUserDoc = reloadedDoc;
                 setUserDoc(currentUserDoc);
 
                 // Self-healing: if remote sync proved active state on another device, clear false auto_absence freeze
@@ -370,29 +398,31 @@ function LayoutInner() {
                   currentUserDoc.freeze?.reason === "auto_absence" &&
                   currentUserDoc.lastActiveDate &&
                   currentUserDoc.freeze?.startDate &&
-                  (currentUserDoc.lastActiveDate > currentUserDoc.freeze.startDate || currentUserDoc.lastActiveDate >= currentUserDoc.freeze.startDate)
+                  currentUserDoc.lastActiveDate >= currentUserDoc.freeze.startDate
                 ) {
                   try {
                     const { deactivateFreeze } = await import("../features/freeze/services/freezeService");
                     await deactivateFreeze();
-                    await userStore.reload();
-                    if (userStore.userDoc) {
-                      currentUserDoc = userStore.userDoc;
+                    const postFreezeDoc = await userStore.reload();
+                    if (cancelled) return;
+                    if (postFreezeDoc) {
+                      currentUserDoc = postFreezeDoc;
                       setUserDoc(currentUserDoc);
                     }
-                  } catch (e) {}
+                  } catch {}
                 }
               }
             }
           } catch (syncErr) {
             console.warn("[Layout] Pre-gap Google Drive sync failed:", syncErr);
-            setPhase("ready");
+            if (!cancelled) setPhase("ready");
             return;
           }
         }
 
         const dailyResetTime = currentUserDoc.settings?.dailyResetTime;
         const today = getToday(undefined, dailyResetTime);
+        lastRolloverDateRef.current = today;
         const result = await processGap(currentUserDoc.lastActiveDate, today);
         if (cancelled) return;
 
@@ -411,115 +441,113 @@ function LayoutInner() {
     }
 
     runGapProcessor();
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      gapProcessorStartedRef.current = false;
+    };
   }, [phase]);
 
   // ── Phase 3: Launch sticky overlay + widget windows ────────────
   useEffect(() => {
-    if (phase !== "ready") return;
+    if (phase !== "ready" || !isTauri()) return;
 
+    let active = true;
     let unlistenScale: (() => void) | null = null;
+    let unlistenMonitors: (() => void) | null = null;
     let monitorPollInterval: number | null = null;
+    let scaleDebounce: ReturnType<typeof setTimeout> | null = null;
+    let widgetShowTimer: ReturnType<typeof setTimeout> | null = null;
+    let widgetEmbedTimer: ReturnType<typeof setTimeout> | null = null;
+    let stickyLaunchInFlight: Promise<void> | null = null;
+    let widgetLaunchInFlight: Promise<void> | null = null;
+    let tauriStickyUnsubs: Array<() => void> = [];
 
     async function launchStickyOverlay() {
-      try {
-        const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-        const { availableMonitors } = await import("@tauri-apps/api/window");
-        const { PhysicalPosition, PhysicalSize } = await import("@tauri-apps/api/dpi");
-
-        let minX = 0;
-        let minY = 0;
-        let maxX = 800;
-        let maxY = 600;
-
+      if (stickyLaunchInFlight) return stickyLaunchInFlight;
+      stickyLaunchInFlight = (async () => {
         try {
-          const monitors = await availableMonitors();
-          if (monitors && monitors.length > 0) {
-            minX = Math.min(...monitors.map((m) => m.position.x));
-            minY = Math.min(...monitors.map((m) => m.position.y));
-            maxX = Math.max(...monitors.map((m) => m.position.x + m.size.width));
-            maxY = Math.max(...monitors.map((m) => m.position.y + m.size.height));
-          }
-        } catch (err) {
-          console.error("Failed to query available monitors:", err);
-        }
+          const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+          const { availableMonitors } = await import("@tauri-apps/api/window");
+          const { PhysicalPosition, PhysicalSize } = await import("@tauri-apps/api/dpi");
+          if (!active) return;
 
-        const width = maxX - minX;
-        const height = maxY - minY;
+          let minX = 0;
+          let minY = 0;
+          let maxX = 800;
+          let maxY = 600;
 
-        let existing = await WebviewWindow.getByLabel("sticky-overlay");
-
-        if (existing) {
           try {
-            await existing.setPosition(new PhysicalPosition(minX, minY));
-            await existing.setSize(new PhysicalSize(width, height));
-          } catch (e) {
-            console.error("Failed to resize existing overlay:", e);
-          }
-          await existing.show();
-          return;
-        }
-
-        const overlay = new WebviewWindow("sticky-overlay", {
-          title: "Sticky Notes",
-          url: "/sticky-canvas",
-          decorations: false,
-          transparent: true,
-          shadow: false,
-          maximized: false,
-          skipTaskbar: true,
-          visible: false,
-          parent: null as any,
-          focusable: false,
-          focus: false,
-          alwaysOnTop: false,
-        });
-
-        try {
-          await overlay.setPosition(new PhysicalPosition(minX, minY));
-          await overlay.setSize(new PhysicalSize(width, height));
-        } catch (e) {
-          console.error("Failed to size/position new overlay:", e);
-        }
-
-        await overlay.show();
-
-        overlay.once("tauri://error", (_e: unknown) => {
-          console.error("Failed to create sticky overlay");
-        });
-
-        // Listen for monitor connects/disconnects to keep overlay spanning full virtual screen
-        try {
-          const { listen } = await import("@tauri-apps/api/event");
-          listen("w://monitors-changed", async () => {
-            try {
-              const currentOverlay = await WebviewWindow.getByLabel("sticky-overlay");
-              if (currentOverlay) {
-                const mons = await availableMonitors();
-                if (mons && mons.length > 0) {
-                  const mX = Math.min(...mons.map((m) => m.position.x));
-                  const mY = Math.min(...mons.map((m) => m.position.y));
-                  const mxX = Math.max(...mons.map((m) => m.position.x + m.size.width));
-                  const mxY = Math.max(...mons.map((m) => m.position.y + m.size.height));
-                  await currentOverlay.setPosition(new PhysicalPosition(mX, mY));
-                  await currentOverlay.setSize(new PhysicalSize(mxX - mX, mxY - mY));
-                }
-              }
-            } catch (err) {
-              console.error("[Layout] Failed to re-anchor sticky overlay on monitors-changed:", err);
+            const monitors = await availableMonitors();
+            if (monitors && monitors.length > 0) {
+              minX = Math.min(...monitors.map((m) => m.position.x));
+              minY = Math.min(...monitors.map((m) => m.position.y));
+              maxX = Math.max(...monitors.map((m) => m.position.x + m.size.width));
+              maxY = Math.max(...monitors.map((m) => m.position.y + m.size.height));
             }
+          } catch (err) {
+            console.error("Failed to query available monitors:", err);
+          }
+
+          const width = maxX - minX;
+          const height = maxY - minY;
+          if (!active || width <= 0 || height <= 0) return;
+
+          const existing = await WebviewWindow.getByLabel("sticky-overlay");
+          if (!active) return;
+
+          if (existing) {
+            try {
+              await existing.setPosition(new PhysicalPosition(minX, minY));
+              await existing.setSize(new PhysicalSize(width, height));
+            } catch (e) {
+              console.error("Failed to resize existing overlay:", e);
+            }
+            await existing.show();
+            return;
+          }
+
+          const overlay = new WebviewWindow("sticky-overlay", {
+            title: "Sticky Notes",
+            url: "/sticky-canvas",
+            decorations: false,
+            transparent: true,
+            shadow: false,
+            maximized: false,
+            skipTaskbar: true,
+            visible: false,
+            parent: null as any,
+            focusable: false,
+            focus: false,
+            alwaysOnTop: false,
           });
-        } catch {}
-      } catch {
-        // Not running in Tauri (browser dev mode)
-      }
+
+          try {
+            await overlay.setPosition(new PhysicalPosition(minX, minY));
+            await overlay.setSize(new PhysicalSize(width, height));
+          } catch (e) {
+            console.error("Failed to size/position new overlay:", e);
+          }
+
+          if (active) await overlay.show();
+
+          overlay.once("tauri://error", () => {
+            console.error("Failed to create sticky overlay");
+          });
+        } catch {
+          // Not running in Tauri
+        } finally {
+          stickyLaunchInFlight = null;
+        }
+      })();
+      return stickyLaunchInFlight;
     }
 
     async function syncStickyOverlayBoundsIfOpen() {
+      if (!active) return;
       try {
         const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
         const existing = await WebviewWindow.getByLabel("sticky-overlay");
-        if (existing) {
+        if (existing && active) {
           await launchStickyOverlay();
         }
       } catch {
@@ -528,187 +556,165 @@ function LayoutInner() {
     }
 
     async function launchWidget() {
-      try {
-        const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-        let existing = await WebviewWindow.getByLabel("widget");
-        for (let i = 0; i < 5 && !existing; i++) {
-          await new Promise((r) => setTimeout(r, 100));
-          existing = await WebviewWindow.getByLabel("widget");
-        }
-
-        if (existing) {
-          // WidgetApp automatically sets its saved coordinates and reveals itself.
-          // We provide a safety fallback after 800ms in case it hasn't revealed yet.
-          setTimeout(async () => {
-            try {
-              const current = await WebviewWindow.getByLabel("widget");
-              if (current && !(await current.isVisible())) {
-                await current.show();
-              }
-            } catch {}
-          }, 800);
-        } else {
-          const widget = new WebviewWindow("widget", {
-            title: "Widget",
-            url: "/widget",
-            decorations: false,
-            transparent: true,
-            shadow: false,
-            width: 460,
-            height: 620,
-            minWidth: 300,
-            minHeight: 400,
-            maxWidth: 800,
-            maxHeight: 900,
-            skipTaskbar: true,
-            visible: true,
-            parent: null as any,
-            focusable: false,
-            focus: false,
-            alwaysOnTop: false,
-          });
-          widget.once("tauri://error", (_e: unknown) => {
-            console.error("Failed to create widget");
-          });
-        }
-
-        // Try WorkerW embedding (non-blocking)
+      if (widgetLaunchInFlight) return widgetLaunchInFlight;
+      widgetLaunchInFlight = (async () => {
         try {
-          const { invoke } = await import("@tauri-apps/api/core");
-          setTimeout(async () => {
-            try {
-              await invoke("embed_widget_in_desktop");
-            } catch (_e) {
-              // WorkerW embedding unavailable, widget floats normally
-            }
-          }, 500);
-        } catch { /* Not in Tauri */ }
-      } catch {
-        // Not in Tauri
-      }
+          const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+          let existing = await WebviewWindow.getByLabel("widget");
+          for (let i = 0; i < 5 && !existing && active; i++) {
+            await new Promise((r) => setTimeout(r, 100));
+            existing = await WebviewWindow.getByLabel("widget");
+          }
+          if (!active) return;
+
+          if (existing) {
+            if (widgetShowTimer) clearTimeout(widgetShowTimer);
+            widgetShowTimer = setTimeout(async () => {
+              if (!active) return;
+              try {
+                const current = await WebviewWindow.getByLabel("widget");
+                if (current && !(await current.isVisible())) {
+                  await current.show();
+                }
+              } catch {}
+            }, 800);
+          } else {
+            const widget = new WebviewWindow("widget", {
+              title: "Widget",
+              url: "/widget",
+              decorations: false,
+              transparent: true,
+              shadow: false,
+              width: 460,
+              height: 620,
+              minWidth: 300,
+              minHeight: 400,
+              maxWidth: 800,
+              maxHeight: 900,
+              skipTaskbar: true,
+              visible: true,
+              parent: null as any,
+              focusable: false,
+              focus: false,
+              alwaysOnTop: false,
+            });
+            widget.once("tauri://error", () => {
+              console.error("Failed to create widget");
+            });
+          }
+
+          try {
+            const { invoke } = await import("@tauri-apps/api/core");
+            if (widgetEmbedTimer) clearTimeout(widgetEmbedTimer);
+            widgetEmbedTimer = setTimeout(async () => {
+              if (!active) return;
+              try {
+                await invoke("embed_widget_in_desktop");
+              } catch {
+                // WorkerW embedding unavailable, widget floats normally
+              }
+            }, 500);
+          } catch {}
+        } catch {
+          // Not in Tauri
+        } finally {
+          widgetLaunchInFlight = null;
+        }
+      })();
+      return widgetLaunchInFlight;
     }
 
     launchStickyOverlay();
     launchWidget();
 
-    // Listen to scale changes to handle monitor connection/disconnection
+    // Single w://monitors-changed subscription with cleanup
+    import("@tauri-apps/api/event")
+      .then(async ({ listen }) => {
+        const unsub = await listen("w://monitors-changed", () => {
+          if (active) syncStickyOverlayBoundsIfOpen();
+        });
+        if (active) unlistenMonitors = unsub;
+        else unsub();
+      })
+      .catch(() => {});
+
     async function setupScaleListener() {
       try {
         const { getCurrentWindow } = await import("@tauri-apps/api/window");
+        if (!active) return;
         const win = getCurrentWindow();
-        let scaleDebounce: ReturnType<typeof setTimeout> | null = null;
         const unsub = await win.onScaleChanged(() => {
-          // Debounce: dragging between monitors fires multiple scale events.
-          // Wait 1s after the last event before re-evaluating overlay bounds.
+          if (!active) return;
           if (scaleDebounce) clearTimeout(scaleDebounce);
           scaleDebounce = setTimeout(() => {
-            console.log("[Layout] Scale factor settled. Re-evaluating sticky overlay bounds...");
+            if (!active) return;
             syncStickyOverlayBoundsIfOpen();
           }, 1000);
         });
-        unlistenScale = unsub;
-      } catch (err) {
-        // Ignored
-      }
+        if (active) unlistenScale = unsub;
+        else unsub();
+      } catch {}
     }
     setupScaleListener();
 
-    // Poll monitor configuration changes to handle hot-plugging
     let lastMonitorsStr = "";
     monitorPollInterval = window.setInterval(async () => {
+      if (!active) return;
       try {
         const { availableMonitors } = await import("@tauri-apps/api/window");
         const monitors = await availableMonitors();
+        if (!active) return;
         if (monitors && monitors.length > 0) {
-          const monitorsStr = JSON.stringify(monitors.map(m => ({
-            name: m.name,
-            x: m.position.x,
-            y: m.position.y,
-            w: m.size.width,
-            h: m.size.height
-          })));
-          
+          const monitorsStr = JSON.stringify(
+            monitors.map((m) => ({
+              name: m.name,
+              x: m.position.x,
+              y: m.position.y,
+              w: m.size.width,
+              h: m.size.height,
+            }))
+          );
           if (lastMonitorsStr && monitorsStr !== lastMonitorsStr) {
-            console.log("[Layout] Monitor configuration change detected via polling. Re-evaluating sticky overlay bounds...");
             await syncStickyOverlayBoundsIfOpen();
           }
           lastMonitorsStr = monitorsStr;
         }
-      } catch (err) {
-        // Ignored
-      }
+      } catch {}
     }, 30000);
 
-    // Listen for re-launch requests from settings, tray, or newly pinned sticky notes
     const handleWidgetRelaunch = () => launchWidget();
     const handleStickyRelaunch = () => launchStickyOverlay();
-    let tauriStickyUnsubs: Array<() => void> = [];
 
     window.addEventListener("w:launch-widget", handleWidgetRelaunch);
     window.addEventListener("w:launch-sticky", handleStickyRelaunch);
 
-    if ((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) {
-      import("@tauri-apps/api/event")
-        .then(async ({ listen }) => {
-          const unsubTraySticky = await listen("w:launch-sticky", handleStickyRelaunch);
-          tauriStickyUnsubs = [unsubTraySticky];
-        })
-        .catch(() => {});
-    }
+    import("@tauri-apps/api/event")
+      .then(async ({ listen }) => {
+        const unsubTraySticky = await listen("w:launch-sticky", handleStickyRelaunch);
+        if (active) tauriStickyUnsubs = [unsubTraySticky];
+        else unsubTraySticky();
+      })
+      .catch(() => {});
 
     return () => {
+      active = false;
       window.removeEventListener("w:launch-widget", handleWidgetRelaunch);
       window.removeEventListener("w:launch-sticky", handleStickyRelaunch);
       tauriStickyUnsubs.forEach((u) => {
-        try {
-          u();
-        } catch {
-          /* ignore */
-        }
+        try { u(); } catch {}
       });
       if (monitorPollInterval) clearInterval(monitorPollInterval);
+      if (scaleDebounce) clearTimeout(scaleDebounce);
+      if (widgetShowTimer) clearTimeout(widgetShowTimer);
+      if (widgetEmbedTimer) clearTimeout(widgetEmbedTimer);
       if (unlistenScale) unlistenScale();
+      if (unlistenMonitors) unlistenMonitors();
     };
   }, [phase]);
 
-
-
-  // ─── Tauri: Handle widget-trigger-new-todo event ──────────────
-  useEffect(() => {
-    let active = true;
-    let unsubPromise: Promise<() => void> | null = null;
-    
-    async function setupWidgetTrigger() {
-      try {
-        const { listen } = await import("@tauri-apps/api/event");
-        if (!active) return () => {};
-        const unsub = await listen("widget-trigger-new-todo", () => {
-          if (!active) return;
-          console.info("[Layout] Received widget-trigger-new-todo event. Navigating and opening form...");
-          navigate("/todos");
-          setTimeout(() => {
-            window.dispatchEvent(new CustomEvent("w:open-todo-form"));
-          }, 100);
-        });
-        return unsub;
-      } catch (err) {
-        console.warn("Tauri event listener not available (browser mode?):", err);
-        return () => {};
-      }
-    }
-    
-    unsubPromise = setupWidgetTrigger();
-    
-    return () => {
-      active = false;
-      if (unsubPromise) {
-        unsubPromise.then(unsub => unsub()).catch(() => {});
-      }
-    };
-  }, [navigate]);
-
   // ─── Tauri: Handle graceful quit/sync on w_quit_requested event ──
   useEffect(() => {
+    if (!isTauri()) return;
     let active = true;
     let unsubPromise: Promise<() => void> | null = null;
 
@@ -718,11 +724,10 @@ function LayoutInner() {
         if (!active) return () => {};
         const unsub = await listen("w_quit_requested", async () => {
           if (!active) return;
-          console.info("[Layout] Quit request received, forcing final state sync to Google Drive...");
-          
+          console.info("[Layout] Quit request received, flushing state and notes to Google Drive...");
           try {
-            const { syncToGoogleDrive } = await import("../shared/services/localDb");
-            await syncToGoogleDrive();
+            const { flushSyncNow } = await import("../shared/services/localDb");
+            await flushSyncNow();
             console.info("[Layout] Final state sync completed successfully.");
           } catch (err) {
             console.error("[Layout] Final state sync failed:", err);
@@ -747,7 +752,7 @@ function LayoutInner() {
     return () => {
       active = false;
       if (unsubPromise) {
-        unsubPromise.then(unsub => unsub()).catch(() => {});
+        unsubPromise.then((unsub) => unsub()).catch(() => {});
       }
     };
   }, []);
@@ -802,7 +807,7 @@ function LayoutInner() {
 
       if (isUnmounted) return;
 
-      // 2. Trigger GDrive sync background worker and pull down remote data (only if linked)
+      // 2. Trigger GDrive sync background worker (also pulls missing notes internally)
       if (localStorage.getItem("driveLinked") === "true") {
         try {
           const { runBackgroundSync } = await import("../shared/services/googleDriveService");
@@ -813,20 +818,7 @@ function LayoutInner() {
 
         if (isUnmounted) return;
 
-        // 2.5. Pull down any notes from Google Drive that are missing locally
-        try {
-          const { getValidAccessToken, pullNotesFromDrive } = await import("../shared/services/googleDriveService");
-          const accessToken = await getValidAccessToken();
-          if (accessToken) {
-            await pullNotesFromDrive(accessToken);
-          }
-        } catch (err) {
-          console.error("[Sync Engine] Drive notes pull-down failed:", err);
-        }
-
-        if (isUnmounted) return;
-
-        // 2.7. Pull down and merge consolidated state from Google Drive
+        // 2.5. Pull down and merge consolidated state from Google Drive
         try {
           const { pullAndMergeFromGoogleDrive } = await import("../shared/services/localDb");
           await pullAndMergeFromGoogleDrive();
@@ -837,7 +829,7 @@ function LayoutInner() {
 
       if (isUnmounted) return;
 
-      // 3. Register standard browser online event listener for instant reconnection triggers
+      // 3. Register browser online event listener for instant reconnection triggers
       const handleOnline = async () => {
         console.info("[Sync Engine] Connection restored. Firing background sync worker and flushing strikes...");
         try {
@@ -853,44 +845,43 @@ function LayoutInner() {
           console.error("[Sync Engine] Reconnection sync execution failed:", err);
         }
       };
-      const triggerImmediateSync = async () => {
+
+      const triggerNoteSync = async () => {
+        if (typeof navigator !== "undefined" && !navigator.onLine) return;
         try {
           const { runBackgroundSync } = await import("../shared/services/googleDriveService");
           await runBackgroundSync();
         } catch (err) {
           console.error("[Sync Engine] Eager note sync failed:", err);
         }
-        try {
-          const { pullAndMergeFromGoogleDrive } = await import("../shared/services/localDb");
-          await pullAndMergeFromGoogleDrive();
-        } catch (err) {
-          console.error("[Sync Engine] Eager state sync failed:", err);
-        }
       };
 
       const handleVisibilityChange = () => {
         if (document.visibilityState === "visible") {
-          triggerImmediateSync();
+          triggerNoteSync();
         }
       };
 
-      window.addEventListener("focus", triggerImmediateSync);
+      window.addEventListener("online", handleOnline);
+      window.addEventListener("focus", triggerNoteSync);
       document.addEventListener("visibilitychange", handleVisibilityChange);
 
-      // 4. Setup active 15-second heartbeat interval (15,000 milliseconds)
-      heartbeatInterval = setInterval(async () => {
-        triggerImmediateSync();
-      }, 15000);
+      // 4. Note sync heartbeat (state polling/focus/visibility is owned by localDb.ts)
+      heartbeatInterval = setInterval(triggerNoteSync, 15000);
 
       return () => {
         window.removeEventListener("online", handleOnline);
-        window.removeEventListener("focus", triggerImmediateSync);
+        window.removeEventListener("focus", triggerNoteSync);
         document.removeEventListener("visibilitychange", handleVisibilityChange);
       };
     }
 
     let cleanupOnlineListener: (() => void) | undefined;
     initializeSync().then((cleanup) => {
+      if (isUnmounted) {
+        cleanup?.();
+        return;
+      }
       cleanupOnlineListener = cleanup;
     });
 
@@ -914,8 +905,10 @@ function LayoutInner() {
     function scheduleBackup() {
       if (isUnmounted) return;
 
-      const msUntilBackup = getMsUntilBackup(resetTime, new Date());
-      console.info(`[Sync Scheduler] Scheduling next daily note backup in ${Math.round(msUntilBackup / 1000 / 60)} minutes (${msUntilBackup} ms) for reset time ${resetTime}.`);
+      const safeReset = /^\d{1,2}:\d{2}$/.test(resetTime) ? resetTime : "04:00";
+      const msUntilBackup = getMsUntilBackup(safeReset, new Date());
+      if (!Number.isFinite(msUntilBackup) || msUntilBackup < 1000) return;
+      console.info(`[Sync Scheduler] Scheduling next daily note backup in ${Math.round(msUntilBackup / 1000 / 60)} minutes (${msUntilBackup} ms) for reset time ${safeReset}.`);
 
       if (backupTimer) clearTimeout(backupTimer);
 
@@ -945,18 +938,30 @@ function LayoutInner() {
     if (phase !== "ready" || !user) return;
 
     const interval = setInterval(async () => {
-      const resetTime = userDoc?.settings?.dailyResetTime;
+      if (rolloverInFlightRef.current) return;
+      const resetTime = userDocRef.current?.settings?.dailyResetTime;
       const currentToday = getToday(undefined, resetTime);
       const lastActive = userDocRef.current?.lastActiveDate;
 
-      if (lastActive && lastActive < currentToday) {
+      // Only attempt live rollover once per new logical day (prevents endless 60s re-runs when gapProcessor sets lastActiveDate = yesterday)
+      if (lastActive && lastActive < currentToday && lastRolloverDateRef.current !== currentToday) {
+        rolloverInFlightRef.current = true;
+        lastRolloverDateRef.current = currentToday;
         console.info(`[Layout] Day rollover detected (lastActive: ${lastActive}, today: ${currentToday}). Running gap processor...`);
         try {
           const { processGap } = await import("../features/strikes/services/gapProcessor");
-          await processGap(lastActive, currentToday);
-          await userStore.reload();
+          const result = await processGap(lastActive, currentToday);
+          const reloadedDoc = await userStore.reload();
+          if (reloadedDoc) setUserDoc(reloadedDoc);
+          if (result.autoFreezeTriggered && result.frozenSince) {
+            setFrozenSince(result.frozenSince);
+            setPhase("welcome_back");
+          }
         } catch (e) {
+          lastRolloverDateRef.current = null;
           console.error("[Layout] Day rollover gap processor failed:", e);
+        } finally {
+          rolloverInFlightRef.current = false;
         }
       }
     }, 60_000);
@@ -1064,12 +1069,102 @@ function LayoutInner() {
     }
   }, [location.pathname, navigate]);
 
+  const handleVaultUnlocked = useCallback(
+    async (dek: Uint8Array) => {
+      await persistVaultDek(dek);
+      setVaultUnlockEnvelope(null);
+      window.dispatchEvent(new CustomEvent("w:vault-unlocked"));
+      showToast("[ VAULT UNLOCKED ]");
+      setDriveRestoreError(false);
+      setDriveRestoreRetryKey((k) => k + 1);
+      try {
+        const [{ pullAndMergeFromGoogleDrive }, { syncDownLogbookNotes }] = await Promise.all([
+          import("../shared/services/localDb"),
+          import("../shared/services/googleDriveService"),
+        ]);
+        await pullAndMergeFromGoogleDrive(true);
+        await syncDownLogbookNotes().catch(() => {});
+      } catch (err) {
+        console.warn("[Layout] Post-unlock Drive sync failed:", err);
+      }
+    },
+    [showToast]
+  );
+
+  useEffect(() => {
+    const onUnlockRequired = (event: Event) => {
+      const detail = (event as CustomEvent<{ uid?: string; vaultEnvelope?: VaultEnvelopeV1 | null }>).detail;
+      const env = detail?.vaultEnvelope ?? (user ? getStoredVaultEnvelope(user.uid) : null);
+      if (env) {
+        setVaultUnlockEnvelope(env);
+      }
+    };
+    const onSyncConflict = () => {
+      showToast("[ SECURITY: UNENCRYPTED REMOTE STATE BLOCKED ]");
+    };
+    window.addEventListener("w:vault-unlock-required", onUnlockRequired);
+    window.addEventListener("w:vault-sync-conflict", onSyncConflict);
+    return () => {
+      window.removeEventListener("w:vault-unlock-required", onUnlockRequired);
+      window.removeEventListener("w:vault-sync-conflict", onSyncConflict);
+    };
+  }, [user, showToast]);
+
+  const vaultUnlockOverlay = vaultUnlockEnvelope ? (
+    <VaultUnlockModal
+      open={true}
+      vaultEnvelope={vaultUnlockEnvelope}
+      onUnlock={handleVaultUnlocked}
+      onClose={phase === "ready" ? () => setVaultUnlockEnvelope(null) : undefined}
+    />
+  ) : null;
+
   // ── Render: Loading ────────────────────────────────────────────
   if (phase === "loading") {
+    if (driveRestoreError) {
+      return (
+        <>
+          <div
+            role="alert"
+            style={{
+              height: "100dvh",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: "12px",
+              padding: "24px",
+              textAlign: "center",
+            }}
+          >
+            <span className="t-label" style={{ color: "var(--strike-red)" }}>
+              [ CLOUD SYNC UNAVAILABLE ]
+            </span>
+            <p className="t-body" style={{ maxWidth: "46ch", lineHeight: 1.6, color: "var(--text-secondary)" }}>
+              Could not verify your saved profile from Google Drive. Retry once your connection is back to avoid resetting your data.
+            </p>
+            <button
+              type="button"
+              className="btn-action btn-action--primary"
+              onClick={() => {
+                setDriveRestoreError(false);
+                setDriveRestoreRetryKey((k) => k + 1);
+              }}
+            >
+              [ RETRY SYNC ]
+            </button>
+          </div>
+          {vaultUnlockOverlay}
+        </>
+      );
+    }
     return (
-      <div style={{ height: "100vh", display: "flex", alignItems: "center", justifyContent: "center" }}>
-        <span className="t-meta">LOADING USER DATA...</span>
-      </div>
+      <>
+        <div style={{ height: "100dvh", display: "flex", alignItems: "center", justifyContent: "center" }}>
+          <span className="t-meta">LOADING USER DATA...</span>
+        </div>
+        {vaultUnlockOverlay}
+      </>
     );
   }
 
@@ -1078,16 +1173,12 @@ function LayoutInner() {
     return (
       <OnboardingFlow
         onComplete={async () => {
-          // 1. Reload the user store to fetch the newly created doc
-          await userStore.reload();
-          
-          // 2. Local sync of accent color if available
-          const doc = userStore.userDoc;
+          const doc = await userStore.reload();
           if (doc) {
+            userDocRef.current = doc;
+            setUserDoc(doc);
             document.documentElement.style.setProperty("--accent", doc.aesthetics?.desktop?.accentColor ?? "#5B8DEF");
           }
-          
-          // 3. Transition to processing to run the gap processor
           setPhase("processing");
         }}
       />
@@ -1097,7 +1188,7 @@ function LayoutInner() {
   // ── Render: Processing gap ─────────────────────────────────────
   if (phase === "processing") {
     return (
-      <div style={{ height: "100vh", display: "flex", alignItems: "center", justifyContent: "center" }}>
+      <div style={{ height: "100dvh", display: "flex", alignItems: "center", justifyContent: "center" }}>
         <span className="t-meta">CHECKING MISSED DAYS...</span>
       </div>
     );
@@ -1108,7 +1199,7 @@ function LayoutInner() {
     return (
       <WelcomeBack
         frozenSince={frozenSince}
-        today={getToday()}
+        today={getToday(undefined, userDoc?.settings?.dailyResetTime)}
         onResume={() => {
           setFrozenSince(null);
           setPhase("ready");
@@ -1131,11 +1222,9 @@ function LayoutInner() {
       const result = await applyPunishment(choice, habitId);
       setShowPunishment(false);
       if (result === "redirect_habit") {
-        navigate("/habits");
-        setTimeout(() => window.dispatchEvent(new CustomEvent("w:open-habit-form")), 100);
+        navigate("/habits?action=new");
       } else if (result === "redirect_todo") {
-        navigate("/todos");
-        setTimeout(() => window.dispatchEvent(new CustomEvent("w:open-todo-form")), 100);
+        navigate("/todos?action=new");
       }
       // "resolved" means strikes are already reset — lockout auto-dismisses via onSnapshot
     } catch (err) {
@@ -1146,29 +1235,31 @@ function LayoutInner() {
 
   if (isMobile) {
     return (
-      <div inert={isLocked ? true : undefined} style={{ display: "contents" }}>
-        <MobileLayout
-          userDoc={userDoc}
-          strikes={strikes}
-          globalStreak={globalStreak}
-          isLocked={isLocked}
-          habitsCount={paletteHabits.length}
-          todosCount={paletteTodos.length}
-          onOpenCommandPalette={toggleCommandPalette}
-        >
-          <AnimatePresence mode="popLayout" initial={false}>
-            <motion.div
-              key={location.pathname}
-              initial={{ opacity: 0, y: 4 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-              style={{ width: "100%", flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}
-            >
-              <Outlet context={{ userDoc, gapResult }} />
-            </motion.div>
-          </AnimatePresence>
-        </MobileLayout>
+      <>
+        <div inert={isLocked ? true : undefined} style={{ display: "contents" }}>
+          <MobileLayout
+            userDoc={userDoc}
+            strikes={strikes}
+            globalStreak={globalStreak}
+            isLocked={isLocked}
+            habitsCount={paletteHabits.length}
+            todosCount={paletteTodos.length}
+            onOpenCommandPalette={toggleCommandPalette}
+          >
+            <AnimatePresence mode="popLayout" initial={false}>
+              <motion.div
+                key={location.pathname}
+                initial={{ opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                style={{ width: "100%", flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}
+              >
+                <Outlet context={{ userDoc, gapResult }} />
+              </motion.div>
+            </AnimatePresence>
+          </MobileLayout>
+        </div>
 
         <AnimatePresence>
           {commandPaletteOpen && (
@@ -1201,7 +1292,8 @@ function LayoutInner() {
         )}
 
         <UpdateHUD />
-      </div>
+        {vaultUnlockOverlay}
+      </>
     );
   }
 
@@ -1286,6 +1378,7 @@ function LayoutInner() {
       )}
 
       <UpdateHUD />
+      {vaultUnlockOverlay}
     </div>
   );
 }

@@ -17,27 +17,33 @@ export async function applyPunishment(
         ? habits.find((h) => h.id === habitId)
         : habits.find((h) => h.isActive && h.metric && h.metric.targetValue > 0);
 
-      if (target && target.metric) {
-        const currentTarget = target.metric.targetValue;
-        let newTarget = currentTarget;
-        if (target.type === "limiter") {
-          // Difficulty increase for avoid/reduce means reducing the target limit
-          const decrease = Math.max(1, Math.round(currentTarget / 3)); // -33%, minimum -1
-          newTarget = Math.max(1, currentTarget - decrease);
-        } else {
-          // Difficulty increase for positive habits means raising the target
-          const increase = Math.max(1, Math.round(currentTarget / 3)); // +33%, minimum +1
-          newTarget = currentTarget + increase;
-        }
-
-        await updateHabit(target.id, {
-          metric: {
-            ...target.metric,
-            targetValue: newTarget,
-          },
-        });
+      if (!target || !target.metric) {
+        throw new Error("No eligible metric habit available to increase difficulty.");
       }
-      
+
+      const currentTarget = target.metric.targetValue;
+      let newTarget = currentTarget;
+      if (target.type === "limiter") {
+        // Difficulty increase for avoid/reduce means reducing the target limit
+        const decrease = Math.max(1, Math.round(currentTarget / 3)); // -33%, minimum -1
+        newTarget = Math.max(1, currentTarget - decrease);
+      } else {
+        // Difficulty increase for positive habits means raising the target
+        const increase = Math.max(1, Math.round(currentTarget / 3)); // +33%, minimum +1
+        newTarget = currentTarget + increase;
+      }
+
+      if (newTarget === currentTarget) {
+        throw new Error("Selected habit target cannot be made any stricter.");
+      }
+
+      await updateHabit(target.id, {
+        metric: {
+          ...target.metric,
+          targetValue: newTarget,
+        },
+      });
+
       await resetStrikes();
       return "resolved";
     }

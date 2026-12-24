@@ -196,6 +196,8 @@
 }
 
 .lockdown-duration__chip {
+  position: relative;
+  overflow: hidden;
   font-family: "Departure Mono", monospace;
   font-size: 9px;
   letter-spacing: 1px;
@@ -204,7 +206,7 @@
   border: 1px solid var(--border-default);
   color: var(--text-secondary);
   cursor: pointer;
-  transition: all 0.2s;
+  transition: color 0.2s, border-color 0.2s, background 0.2s;
   border-radius: 4px;
 }
 
@@ -214,9 +216,114 @@
 }
 
 .lockdown-duration__chip--selected {
-  background: rgba(var(--lockdown-color-rgb), 0.12);
-  border-color: rgba(var(--lockdown-color-rgb), 0.4);
-  color: var(--lockdown-color);
+  border-color: var(--lockdown-color);
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.lockdown-chip-pill {
+  position: absolute;
+  inset: 0;
+  border-radius: 3px;
+  background: rgba(var(--lockdown-color-rgb), 0.22);
+  z-index: 0;
+}
+
+.lockdown-disabled-hint {
+  font-size: 10px;
+  color: var(--text-muted);
+  margin-top: 8px;
+  letter-spacing: 0.4px;
+}
+
+.lockdown-activate-btn--start,
+.lockdown-activate-btn--stop,
+.lockdown-activate-btn--stop-schedule {
+  width: 100%;
+  justify-content: center;
+}
+
+.lockdown-schedule-presets-container {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.lockdown-day-chip {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-secondary);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.lockdown-day-chip--active {
+  background: var(--lockdown-color, var(--strike-red));
+  border-color: var(--lockdown-color, var(--strike-red));
+  color: #08090a;
+  box-shadow: 0 0 10px rgba(var(--lockdown-color-rgb), 0.3);
+}
+
+.lockdown-schedule-card {
+  padding: 16px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.lockdown-schedule-card--active {
+  border-color: var(--lockdown-color, var(--strike-red));
+  box-shadow: 0 0 15px rgba(var(--lockdown-color-rgb), 0.2);
+}
+
+.lockdown-schedule-active-pill {
+  font-size: 9px;
+  background: var(--lockdown-color, var(--strike-red));
+  color: #08090a;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 10px;
+}
+
+.lockdown-schedule-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.lockdown-schedule-controls__sep {
+  width: 1px;
+  height: 18px;
+  background: var(--border-subtle);
+}
+
+.lockdown-schedule-toggle {
+  padding: 5px 10px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.lockdown-schedule-toggle.is-enabled {
+  background: rgba(var(--lockdown-color-rgb), 0.18);
+  border-color: rgba(var(--lockdown-color-rgb), 0.45);
+  color: var(--lockdown-color, var(--strike-red));
+}
+
+.lockdown-schedule-delete {
+  min-width: 34px;
+  min-height: 30px;
+  padding: 4px 8px;
 }
 
 /* ─── Presets Grid ───────────────────────────────────────────── */
@@ -249,8 +356,13 @@
 }
 
 .lockdown-preset--active {
-  background: rgba(var(--lockdown-color-rgb), 0.04);
-  border-color: rgba(var(--lockdown-color-rgb), 0.25);
+  background: rgba(var(--lockdown-color-rgb), 0.09);
+  border-color: rgba(var(--lockdown-color-rgb), 0.45);
+}
+
+.lockdown-preset--full {
+  background: rgba(var(--lockdown-color-rgb), 0.14);
+  border-color: var(--lockdown-color);
 }
 
 .lockdown-preset__main {
@@ -261,6 +373,10 @@
   flex: 1;
   cursor: pointer;
   min-width: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  text-align: left;
 }
 
 .lockdown-preset__expand-btn {
@@ -948,5 +1064,14 @@
   .lockdown-presets {
     grid-template-columns: 1fr;
   }
+}
+
+/* ─── Low Graphics Mode Safety ────────────────────────────────── */
+body.low-graphics .telemetry-radar__sweep,
+body.low-graphics .telemetry-radar__ping,
+body.low-graphics .telemetry-diagnostic-value--pulse,
+body.low-graphics .lockdown-hero__badge--active,
+body.low-graphics .blocked-target-indicator {
+  animation: none !important;
 }
 

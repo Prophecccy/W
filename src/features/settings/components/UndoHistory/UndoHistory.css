@@ -76,6 +76,31 @@
   cursor: not-allowed;
 }
 
+.undo-entry__locked {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 9px;
+  letter-spacing: 1px;
+  color: var(--text-muted);
+  border: 1px dashed rgba(232, 115, 108, 0.35);
+  border-radius: 4px;
+  padding: 4px 7px;
+  cursor: help;
+}
+
+.undo-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+  color: var(--strike-red);
+  border: 1px solid rgba(232, 115, 108, 0.35);
+  border-radius: 6px;
+}
+
 /* Empty state */
 .undo-empty {
   display: flex;

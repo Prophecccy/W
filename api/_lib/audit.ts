@@ -40,6 +40,7 @@ interface SpikeBucket {
 }
 
 const failureSpikeBuckets = new Map<string, SpikeBucket>();
+const pendingWebhookDispatches = new Set<Promise<void>>();
 let alertObserverForTests: ((record: SecurityAuditRecord) => void) | null = null;
 
 export function setSecurityAlertObserver(observer: ((record: SecurityAuditRecord) => void) | null): void {
@@ -48,6 +49,7 @@ export function setSecurityAlertObserver(observer: ((record: SecurityAuditRecord
 
 export function resetSecurityAuditStateForTests(): void {
   failureSpikeBuckets.clear();
+  pendingWebhookDispatches.clear();
   alertObserverForTests = null;
 }
 
@@ -60,8 +62,10 @@ export function redactLogString(raw: string): string {
     .replace(/Bearer\s+[A-Za-z0-9\-_.~+/=]+/gi, "Bearer [REDACTED]")
     .replace(/GOCSPX-[A-Za-z0-9_-]+/g, "[REDACTED_OAUTH_SECRET]")
     .replace(/gsk_[A-Za-z0-9_-]+/g, "[REDACTED_API_KEY]")
+    .replace(/\bya29\.[A-Za-z0-9._-]+/g, "[REDACTED_ACCESS_TOKEN]")
+    .replace(/\b1\/\/[A-Za-z0-9._-]+/g, "[REDACTED_REFRESH_TOKEN]")
     .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g, "[REDACTED_JWT]")
-    .replace(/([?&](?:code|state|access_token|refresh_token|id_token|token)=)[^&\s]+/gi, "$1[REDACTED]")
+    .replace(/([?&](?:code|code_verifier|client_secret|state|access_token|refresh_token|id_token|token)=)[^&\s]+/gi, "$1[REDACTED]")
     .slice(0, 200);
 }
 
@@ -95,7 +99,18 @@ function extractClientIp(req?: ApiRequest): string {
 }
 
 function hashClientIp(ip: string): string {
-  const salt = process.env.BFF_SESSION_SECRET?.slice(0, 16) || "w-audit-salt";
+  const explicitSalt = process.env.AUDIT_HASH_SALT?.trim();
+  let salt: string;
+  if (explicitSalt) {
+    salt = explicitSalt;
+  } else if (process.env.BFF_SESSION_SECRET) {
+    salt = crypto
+      .createHmac("sha256", process.env.BFF_SESSION_SECRET)
+      .update("w-audit-ip-hash-salt", "utf8")
+      .digest("hex");
+  } else {
+    salt = "w-audit-salt";
+  }
   return crypto.createHash("sha256").update(`${salt}:${ip}`, "utf8").digest("hex").slice(0, 12);
 }
 
@@ -134,12 +149,13 @@ async function dispatchWebhookAlert(record: SecurityAuditRecord): Promise<void> 
   const webhookUrl = (process.env.SECURITY_ALERT_WEBHOOK_URL || "").trim();
   if (!webhookUrl) return;
 
+  let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     const parsed = new URL(webhookUrl);
     if (parsed.protocol !== "https:") return;
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3000);
+    timeout = setTimeout(() => controller.abort(), 3000);
     await fetch(parsed.toString(), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -149,10 +165,29 @@ async function dispatchWebhookAlert(record: SecurityAuditRecord): Promise<void> 
       }),
       signal: controller.signal,
     });
-    clearTimeout(timeout);
   } catch {
     // Alert delivery must never break API request handling
+  } finally {
+    if (timeout !== undefined) {
+      clearTimeout(timeout);
+    }
   }
+}
+
+function scheduleWebhookAlert(record: SecurityAuditRecord): void {
+  if (!(process.env.SECURITY_ALERT_WEBHOOK_URL || "").trim()) return;
+  const task = dispatchWebhookAlert(record).finally(() => {
+    pendingWebhookDispatches.delete(task);
+  });
+  pendingWebhookDispatches.add(task);
+}
+
+/**
+ * Awaits any pending bounded security alert webhook deliveries before serverless shutdown.
+ */
+export async function flushSecurityAlerts(): Promise<void> {
+  if (pendingWebhookDispatches.size === 0) return;
+  await Promise.allSettled([...pendingWebhookDispatches]);
 }
 
 /**
@@ -186,7 +221,7 @@ export function logSecurityEvent(input: SecurityAuditInput): SecurityAuditRecord
   if (effectiveSeverity === "HIGH" || effectiveSeverity === "CRITICAL") {
     console.error("[SECURITY_ALERT]", JSON.stringify(record));
     alertObserverForTests?.(record);
-    void dispatchWebhookAlert(record);
+    scheduleWebhookAlert(record);
   } else if (effectiveSeverity === "WARN") {
     console.warn("[SECURITY_AUDIT]", JSON.stringify(record));
   } else {

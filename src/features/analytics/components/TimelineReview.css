@@ -1,10 +1,18 @@
 .timeline-review {
-  grid-column: span 4;
+  width: 100%;
 }
 
 .timeline-container {
   overflow-x: auto;
-  padding-bottom: 1rem;
+  overflow-y: hidden;
+  padding: 0 12px 1rem;
+  margin: 0 -12px;
+  -webkit-overflow-scrolling: touch;
+  scroll-snap-type: x proximity;
+}
+
+.timeline-empty {
+  padding: 1.5rem 1rem;
 }
 
 .timeline-track {
@@ -19,10 +27,11 @@
   gap: 0.5rem;
   position: relative;
   min-width: 150px;
+  scroll-snap-align: start;
 }
 
 .timeline-event::before {
-  content: '';
+  content: "";
   position: absolute;
   top: 5px;
   left: 12px;
@@ -60,17 +69,14 @@
 }
 
 @media (max-width: 768px) {
-  .timeline-review {
-    grid-column: span 1 !important;
-  }
-
   .timeline-container {
-    scrollbar-width: none !important;
-    padding-bottom: 0.5rem;
+    scrollbar-width: none;
+    padding: 0 10px 0.5rem;
+    margin: 0 -10px;
   }
 
   .timeline-container::-webkit-scrollbar {
-    display: none !important;
+    display: none;
   }
 
   .timeline-track {
@@ -78,6 +84,6 @@
   }
 
   .timeline-event {
-    min-width: 120px;
+    min-width: 125px;
   }
 }

@@ -23,7 +23,7 @@ export async function createHabit(
   const sanitizedData = {
     ...habitData,
     title: sanitizeText(habitData.title, 100),
-    description: habitData.description ? sanitizeText(habitData.description, 500) : undefined,
+    description: habitData.description ? sanitizeText(habitData.description, 500) : "",
   };
   const ref = await addDoc(habitsRef(userId), {
     ...sanitizedData,
@@ -71,7 +71,12 @@ export async function updateHabit(
 ): Promise<void> {
   const userId = uid();
   const docRef = doc(db, "users", userId, "habits", habitId);
-  const sanitizedUpdates = { ...updates };
+  const sanitizedUpdates: Partial<Habit> = { ...updates };
+  delete sanitizedUpdates.id;
+  delete sanitizedUpdates.uid;
+  delete sanitizedUpdates.createdAt;
+  delete sanitizedUpdates.period;
+  delete sanitizedUpdates.type;
   if (typeof sanitizedUpdates.title === "string") {
     sanitizedUpdates.title = sanitizeText(sanitizedUpdates.title, 100);
   }

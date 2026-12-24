@@ -2,7 +2,11 @@ import { useState, useEffect, useMemo, useCallback } from 'react';
 import { isTauri, confirmDialog } from '../../../shared/utils/tauri';
 import { useNavigate, useOutletContext } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
-import { SPRING_MODAL } from '../../../shared/constants/motion';
+import { Target } from 'lucide-react';
+import { ELASTIC_PILL_TRANSITION, SHEET_MOBILE_VARIANTS, SPRING_MODAL } from '../../../shared/constants/motion';
+import { useDeviceContext } from '../../../shared/hooks/useDeviceContext';
+import { SkeletonCard } from '../../../shared/components/Skeleton/Skeleton';
+import { EmptyState } from '../../../shared/components/EmptyState/EmptyState';
 import { HabitCard } from './HabitCard/HabitCard';
 import { HabitForm } from './HabitForm/HabitForm';
 import { GroupManager } from './GroupManager/GroupManager';
@@ -23,6 +27,7 @@ type LayoutMode = 'default' | 'grouped' | 'custom';
 export function HabitsPage() {
   const navigate = useNavigate();
   const { userDoc } = useOutletContext<{ userDoc: any }>();
+  const { isMobile } = useDeviceContext();
   const isAppFrozen = !!userDoc?.freeze?.active;
   const [loading, setLoading] = useState(true);
   const [habits, setHabits] = useState<Habit[]>([]);
@@ -453,59 +458,90 @@ export function HabitsPage() {
 
   if (loading) {
     return (
-      <div className="habits-loading">
-        <h1 className="t-display">[ LOADING ]</h1>
+      <div className="habits-page habits-loading" role="status" aria-busy="true" aria-label="Loading habits">
+        <div className="habits-grid">
+          <SkeletonCard rows={2} height={96} />
+          <SkeletonCard rows={2} height={96} />
+          <SkeletonCard rows={2} height={96} />
+        </div>
       </div>
     );
   }
 
+  const layoutOptions: Array<{ id: LayoutMode; label: string; icon: string }> = [
+    { id: 'default', label: 'DEFAULT', icon: 'List' },
+    { id: 'grouped', label: 'GROUPED', icon: 'Folder' },
+    { id: 'custom', label: 'CUSTOM', icon: 'Map' },
+  ];
+
+  const modalMotionProps = isMobile
+    ? { variants: SHEET_MOBILE_VARIANTS, initial: "hidden", animate: "visible", exit: "exit" }
+    : {
+        initial: { scale: 0.95, y: -10, opacity: 0 },
+        animate: { scale: 1, y: 0, opacity: 1 },
+        exit: { scale: 0.96, y: -8, opacity: 0 },
+        transition: SPRING_MODAL,
+      };
+
   return (
-    <div className="habits-page" style={{ padding: "0 24px 24px 24px" }}>
-      <div className="habits-page__controls" style={{ justifyContent: 'flex-end', marginBottom: 'var(--spacing-xl)' }}>
-        <div className="habits-page__layout-toggle">
-            <button 
-              className={`t-label preset-btn ${layoutMode === 'default' ? 'preset-btn--active' : ''}`}
-              onClick={() => setLayoutMode('default')}
-            >
-              <LucideIcon name="List" size={16} /> DEFAULT
-            </button>
-            <button 
-              className={`t-label preset-btn ${layoutMode === 'grouped' ? 'preset-btn--active' : ''}`}
-              onClick={() => setLayoutMode('grouped')}
-            >
-              <LucideIcon name="Folder" size={16} /> GROUPED
-            </button>
-            <button 
-              className={`t-label preset-btn ${layoutMode === 'custom' ? 'preset-btn--active' : ''}`}
-              onClick={() => setLayoutMode('custom')}
-            >
-              <LucideIcon name="Map" size={16} /> CUSTOM
-            </button>
-          </div>
-          <button 
-            className="btn-action btn-action--secondary" 
-            onClick={() => setIsGroupManagerOpen(true)}
-          >
-            [ GROUPS ]
-          </button>
-          <button 
-            className="btn-action btn-action--primary" 
-            onClick={() => setIsFormOpen(true)}
-          >
-            [ + NEW HABIT ]
-          </button>
+    <div className="habits-page">
+      <div className="habits-page__controls">
+        <div className="habits-page__layout-toggle" role="tablist" aria-label="Habits layout mode">
+          {layoutOptions.map((opt) => {
+            const active = layoutMode === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={`t-label preset-btn ${active ? 'preset-btn--active' : ''}`}
+                onClick={() => setLayoutMode(opt.id)}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="habits-layout-pill"
+                    className="preset-btn__pill"
+                    transition={ELASTIC_PILL_TRANSITION}
+                  />
+                )}
+                <span className="preset-btn__label">
+                  <LucideIcon name={opt.icon} size={16} /> {opt.label}
+                </span>
+              </button>
+            );
+          })}
         </div>
+        <button
+          type="button"
+          className="btn-action btn-action--secondary"
+          onClick={() => setIsGroupManagerOpen(true)}
+        >
+          [ GROUPS ]
+        </button>
+        <button
+          type="button"
+          className="btn-action btn-action--primary"
+          onClick={() => setIsFormOpen(true)}
+        >
+          [ + NEW HABIT ]
+        </button>
+      </div>
 
       <div className="habits-page__content">
         {scheduled.length === 0 && limiters.length === 0 && completed.length === 0 && upcoming.length === 0 ? (
-          <div className="habits-page__empty t-body">
-            No habits yet. Create your first habit!
-          </div>
+          <EmptyState
+            icon={<Target size={22} strokeWidth={1.6} />}
+            title="NO HABITS YET"
+            description="Create your first daily habit, metric goal, or limiter to start tracking streaks."
+            actionLabel="[ + NEW HABIT ]"
+            onAction={() => setIsFormOpen(true)}
+          />
         ) : (
           <div className="habits-page__layout-container">
             {layoutMode === 'custom' && (
-              <div className="t-meta" style={{ padding: '12px 0 24px', opacity: 0.5 }}>
-                 Custom drag-and-drop sort mode active. (Reordering handled by parent wrapper in full implementation)
+              <div className="habits-custom-note t-meta">
+                [ CUSTOM ORDER ] Drag-and-drop sorting is queued for a future update. Showing default order for now.
               </div>
             )}
             {(layoutMode === 'default' || layoutMode === 'custom') && (
@@ -724,17 +760,14 @@ export function HabitsPage() {
             exit={{ opacity: 0 }}
             transition={{ duration: 0.15 }}
           >
-            <motion.div 
+            <motion.div
               className="habits-modal-content"
-              initial={{ scale: 0.95, y: -10, opacity: 0 }}
-              animate={{ scale: 1, y: 0, opacity: 1 }}
-              exit={{ scale: 0.96, y: -8, opacity: 0 }}
-              transition={SPRING_MODAL}
+              {...modalMotionProps}
             >
-              <HabitForm 
-                groups={groups} 
-                onSubmit={handleCreateSubmit} 
-                onCancel={() => setIsFormOpen(false)} 
+              <HabitForm
+                groups={groups}
+                onSubmit={handleCreateSubmit}
+                onCancel={() => setIsFormOpen(false)}
                 userResetTime={userDoc?.settings?.dailyResetTime}
               />
             </motion.div>
@@ -744,20 +777,16 @@ export function HabitsPage() {
 
       <AnimatePresence>
         {isGroupManagerOpen && (
-          <motion.div 
+          <motion.div
             className="habits-modal-overlay"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.15 }}
           >
-            <motion.div 
-              className="habits-modal-content" 
-              style={{ padding: "24px", background: "var(--bg-elevated)", borderRadius: "8px", maxWidth: "600px", width: "100%", maxHeight: "90vh", overflowY: "auto", border: "1px solid var(--border-subtle)" }}
-              initial={{ scale: 0.95, y: -10, opacity: 0 }}
-              animate={{ scale: 1, y: 0, opacity: 1 }}
-              exit={{ scale: 0.96, y: -8, opacity: 0 }}
-              transition={SPRING_MODAL}
+            <motion.div
+              className="habits-modal-content habits-modal-content--groups"
+              {...modalMotionProps}
             >
               <GroupManager onClose={() => { setIsGroupManagerOpen(false); setRefreshKey(prev => prev + 1); }} />
             </motion.div>

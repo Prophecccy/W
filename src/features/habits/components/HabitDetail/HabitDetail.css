@@ -117,16 +117,66 @@
   gap: 4px;
 }
 
+.habit-detail__section-heading {
+  color: var(--text-secondary);
+  margin-bottom: 12px;
+}
+
+.habit-detail__heatmap-header,
+.habit-detail__chart-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.habit-detail__heatmap-hint {
+  color: var(--text-muted);
+  opacity: 0.7;
+}
+
 .heatmap-cell {
   aspect-ratio: 1;
   background-color: transparent;
   border: 1px solid var(--border-subtle);
   border-radius: 2px;
-  transition: all var(--transition-fast);
+  padding: 0;
+  cursor: pointer;
+  transition: transform var(--transition-fast), border-color var(--transition-fast);
+}
+
+.heatmap-cell:hover,
+.heatmap-cell.is-selected {
+  transform: scale(1.08);
+  border-color: var(--text-primary);
+}
+
+.heatmap-cell:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .heatmap-cell.completed {
   border-color: transparent;
+}
+
+.habit-detail__heatmap-popover {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 4px;
+  background: var(--bg-base);
+  border: 1px solid var(--border-default);
+  color: var(--text-secondary);
+}
+
+.habit-detail__popover-close {
+  color: var(--text-muted);
+  cursor: pointer;
+  min-height: 24px;
+  padding: 2px 6px;
 }
 
 .habit-detail__chart-container {
@@ -293,64 +343,103 @@
 .habit-detail__actions {
   display: flex;
   justify-content: flex-end;
+  gap: 12px;
   margin-top: 12px;
+  flex-wrap: wrap;
+}
+
+.habit-detail__save-hint {
+  text-align: right;
+  color: var(--text-muted);
+  margin: -4px 0 0;
 }
 
 .btn-save {
   background: var(--accent);
   color: var(--bg-base);
-  border: none;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
   cursor: pointer;
+  min-height: 40px;
   padding: 8px 24px;
+  font-weight: 700;
+  text-shadow: none !important;
 }
 
 .btn-save:disabled {
-  opacity: 0.3;
+  opacity: 0.4;
   cursor: not-allowed;
-  border-color: var(--border-subtle);
 }
 
-.habit-detail__actions-row {
+.danger-zone {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 20px;
+  gap: 12px;
+}
+
+.habit-detail__archive-block,
+.habit-detail__delete-block {
   display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-top: 24px;
-  border-top: 1px solid var(--border-subtle);
-  padding-top: 24px;
+  padding: 12px 14px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid var(--border-subtle);
 }
 
-.btn-archive, .btn-delete {
-  background: var(--bg-elevated);
-  border: none;
-  padding: 8px 16px;
-  cursor: pointer;
-  flex: 1;
+.habit-detail__delete-block {
+  border-color: rgba(232, 115, 108, 0.25);
+  background: rgba(232, 115, 108, 0.04);
+}
+
+.habit-detail__zone-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.habit-detail__delete-label {
+  color: var(--strike-red);
 }
 
 .btn-archive {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-default);
+  border-radius: 4px;
+  min-height: 40px;
+  padding: 8px 14px;
+  cursor: pointer;
   color: var(--text-primary);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .btn-delete {
-  color: var(--strike-red);
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .btn-undo {
   background: var(--bg-elevated);
   color: var(--text-primary);
-  border: none;
+  border: 1px solid var(--border-default);
+  border-radius: 4px;
   cursor: pointer;
-  padding: 8px 24px;
-  transition: all var(--transition-fast);
+  min-height: 40px;
+  padding: 8px 20px;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 
-.btn-undo:hover {
+.btn-undo:hover:not(:disabled) {
   background: var(--bg-surface);
-  color: var(--text-bright);
+  color: var(--text-primary);
 }
 
 .btn-undo:disabled {
-  opacity: 0.3;
+  opacity: 0.35;
   cursor: not-allowed;
 }
 
@@ -385,6 +474,21 @@
   }
 
   .habit-detail__content {
-    padding: 16px 20px;
+    padding: 16px 20px max(24px, var(--safe-area-bottom));
+  }
+
+  .habit-detail__archive-block,
+  .habit-detail__delete-block {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .btn-archive,
+  .btn-delete,
+  .btn-save,
+  .btn-undo {
+    min-height: 44px;
+    width: 100%;
+    justify-content: center;
   }
 }

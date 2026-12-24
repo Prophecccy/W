@@ -1,0 +1,57 @@
+.swipe-action-row {
+  position: relative;
+  border-radius: 6px;
+  overflow: hidden;
+  touch-action: pan-y;
+}
+
+.swipe-action-row__bg {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 18px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  pointer-events: none;
+  transition: opacity 0.08s linear;
+}
+
+.swipe-action-row__bg--left {
+  justify-content: flex-start;
+}
+
+.swipe-action-row__bg--right {
+  justify-content: flex-end;
+}
+
+.swipe-action-row__bg--accent {
+  background: rgba(var(--accent-rgb), 0.22);
+  color: var(--accent);
+}
+
+.swipe-action-row__bg--danger {
+  background: rgba(232, 115, 108, 0.22);
+  color: var(--strike-red);
+}
+
+.swipe-action-row__bg--neutral {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+}
+
+.swipe-action-row__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transform-origin: center;
+  will-change: transform;
+}
+
+.swipe-action-row__content {
+  position: relative;
+  z-index: 1;
+  will-change: transform;
+}

@@ -67,7 +67,8 @@ export function calculateRisk(
   dailyResetTime: string,
   uncompletedToday: number,
   weeklyResetDay: number = 1,
-  now: Date = new Date()
+  now: Date = new Date(),
+  activeHabitIds?: Set<string> | string[]
 ): RiskResult {
   const ageMs = now.getTime() - habit.createdAt;
   const historyCount = historicalLogs.filter((log) => log.habits && log.habits[habit.id]).length;
@@ -87,7 +88,7 @@ export function calculateRisk(
 
   const timePressure = calcTimePressure(dailyResetTime, now);
   const variance = calcVariance(habit.id, historicalLogs, dailyResetTime, now);
-  const loadFactor = calcLoadFactor(habit.id, historicalLogs, uncompletedToday);
+  const loadFactor = calcLoadFactor(habit.id, historicalLogs, uncompletedToday, activeHabitIds);
 
   const raw = W_TIME * timePressure + W_VARIANCE * variance + W_LOAD * loadFactor;
   const shouldSuppressEarly =
@@ -223,14 +224,20 @@ function calcVariance(
 function calcLoadFactor(
   _habitId: string,
   logs: HabitLog[],
-  uncompletedToday: number
+  uncompletedToday: number,
+  activeHabitIds?: Set<string> | string[]
 ): number {
+  const activeSet = activeHabitIds
+    ? (activeHabitIds instanceof Set ? activeHabitIds : new Set(activeHabitIds))
+    : null;
+
   // Calculate average daily completion count from historical logs
   const dailyCounts: number[] = [];
 
   for (const log of logs) {
     let count = 0;
-    for (const entry of Object.values(log.habits || {})) {
+    for (const [id, entry] of Object.entries(log.habits || {})) {
+      if (activeSet && !activeSet.has(id)) continue;
       if (entry.completed) count++;
     }
     dailyCounts.push(count);

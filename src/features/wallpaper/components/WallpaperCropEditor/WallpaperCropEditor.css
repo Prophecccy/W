@@ -57,15 +57,53 @@
   color: rgba(255, 255, 255, 0.35);
 }
 
+.crop-editor__steps {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 9px;
+  letter-spacing: 1.5px;
+  color: var(--text-muted);
+  width: 100%;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.crop-editor__step.is-done {
+  color: var(--text-secondary);
+}
+
+.crop-editor__step.is-active {
+  color: var(--accent);
+  font-weight: 700;
+}
+
 /* ─── Preview canvas ─────────────────────────────────────── */
 .crop-editor__preview {
   position: relative;
   border-radius: 10px;
   overflow: hidden;
   cursor: grab;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   flex-shrink: 0;
-  transition: height 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
+  transition: height 0.25s cubic-bezier(0.34, 1.56, 0.64, 1), border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
+}
+
+.crop-editor__preview.is-dragging {
+  cursor: grabbing;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.35), 0 12px 28px rgba(0, 0, 0, 0.65);
+  transform: scale(1.015);
+}
+
+.crop-editor__skeleton-wrap {
+  position: absolute;
+  inset: 0;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
 }
 
 .crop-editor__preview:active {
@@ -92,7 +130,8 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 7px 10px;
+  min-height: 44px;
+  padding: 8px 12px;
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 6px;
@@ -199,33 +238,60 @@
 }
 
 .crop-editor__tab {
+  position: relative;
+  overflow: hidden;
   flex: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 3px;
+  min-height: 44px;
   padding: 8px 6px;
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 6px;
-  color: rgba(255, 255, 255, 0.4);
+  color: rgba(255, 255, 255, 0.45);
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 1.5px;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: color 0.15s ease, border-color 0.15s ease;
   font-family: inherit;
+}
+
+.crop-editor__tab-pill {
+  position: absolute;
+  inset: 0;
+  border-radius: 5px;
+  background: rgba(var(--accent-rgb), 0.18);
+  border: 1px solid var(--accent);
+  z-index: 0;
+}
+
+.crop-editor__tab-text,
+.crop-editor__tab-count {
+  position: relative;
+  z-index: 1;
 }
 
 .crop-editor__tab:hover {
   background: rgba(255, 255, 255, 0.08);
-  color: rgba(255, 255, 255, 0.7);
+  color: rgba(255, 255, 255, 0.78);
 }
 
 .crop-editor__tab--active {
-  background: rgba(255, 255, 255, 0.1);
-  border-color: var(--accent, #5B8DEF);
+  border-color: var(--accent);
   color: #ffffff;
+}
+
+.crop-editor__btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+body.low-graphics .crop-editor-backdrop {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 .crop-editor__tab-count {

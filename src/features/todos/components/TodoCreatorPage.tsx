@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { TodoForm } from "./TodoForm/TodoForm";
 import { getGroups } from "../../habits/services/groupService";
 import { HabitGroup } from "../../habits/types";
+import { SkeletonCard } from "../../../shared/components/Skeleton/Skeleton";
 import "./TodoCreatorPage.css";
 
 async function safeStartDragging() {
@@ -33,9 +34,9 @@ export function TodoCreatorPage() {
   const [groups, setGroups] = useState<HabitGroup[]>([]);
   const [groupsLoading, setGroupsLoading] = useState(true);
   const [dailyResetTime, setDailyResetTime] = useState("04:00");
+  const [isDragging, setIsDragging] = useState(false);
 
   useEffect(() => {
-    // Read dailyResetTime from localStorage cache
     const cachedTime = localStorage.getItem("w_daily_reset_time") || "04:00";
     setDailyResetTime(cachedTime);
 
@@ -50,45 +51,82 @@ export function TodoCreatorPage() {
       });
   }, []);
 
-  const loading = groupsLoading;
-
-  // Let the user drag the window by holding down on any non-interactive areas
-  useEffect(() => {
-    const container = document.querySelector(".todo-creator-window-container");
-    if (container) {
-      const handlePointerDown = (e: PointerEvent) => {
-        if (e.target === container || (e.target as HTMLElement).classList.contains("todo-creator-window-content")) {
-          safeStartDragging();
-        }
-      };
-      container.addEventListener("pointerdown", handlePointerDown as any);
-      return () => container.removeEventListener("pointerdown", handlePointerDown as any);
-    }
-  }, [loading]);
-
-  const handleClose = async () => {
+  const handleClose = useCallback(async () => {
     try {
       await safeClose();
     } catch (err) {
       console.error("Failed to close window:", err);
     }
-  };
+  }, []);
 
-  // Show the window when loading completes
   useEffect(() => {
-    if (!loading) {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        handleClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleClose]);
+
+  useEffect(() => {
+    if (!groupsLoading) {
       setTimeout(() => {
         safeShowAndFocus();
       }, 50);
     }
-  }, [loading]);
+  }, [groupsLoading]);
 
-  if (loading) {
-    return null;
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement;
+    if (
+      target.classList.contains("todo-creator-window-container") ||
+      target.classList.contains("todo-creator-window-content")
+    ) {
+      setIsDragging(true);
+      safeStartDragging().catch(() => {});
+    }
+  };
+
+  const stopDragging = () => {
+    if (isDragging) setIsDragging(false);
+  };
+
+  useEffect(() => {
+    const clear = () => setIsDragging(false);
+    window.addEventListener("pointerup", clear);
+    window.addEventListener("pointercancel", clear);
+    window.addEventListener("blur", clear);
+    return () => {
+      window.removeEventListener("pointerup", clear);
+      window.removeEventListener("pointercancel", clear);
+      window.removeEventListener("blur", clear);
+    };
+  }, []);
+
+  if (groupsLoading) {
+    return (
+      <div
+        className="todo-creator-window-container todo-creator-window-container--loading"
+        role="status"
+        aria-busy="true"
+        aria-label="Loading todo creator"
+      >
+        <div className="todo-creator-window-skeleton">
+          <SkeletonCard rows={3} height={180} />
+        </div>
+      </div>
+    );
   }
 
   return (
-    <div className="todo-creator-window-container">
+    <div
+      className={`todo-creator-window-container ${isDragging ? "is-dragging" : ""}`}
+      onPointerDown={handlePointerDown}
+      onPointerUp={stopDragging}
+      onPointerCancel={stopDragging}
+    >
       <div className="todo-creator-window-content">
         <TodoForm
           onClose={handleClose}

@@ -1,11 +1,105 @@
 import { db, auth, collection, getDocs, doc, setDoc, writeBatch } from "../../../shared/config/firebase";
 import { validateDocumentPayload } from "../../../shared/services/localDb";
-import { computePayloadSha256, sanitizeStrikesShape, verifyPayloadSha256 } from "../../../shared/utils/integrity";
+import { getEncryptionPolicy, getStoredVaultEnvelope } from "../../../shared/utils/encryptionPolicy";
+import { getActiveVaultDek } from "../../../shared/utils/noteCrypto";
+import {
+  decryptDualString,
+  deriveIntegrityHmacKey,
+  encryptDualString,
+  isDualEncryptedPayload,
+  unlockVaultWithPassphrase,
+  unlockVaultWithRecoveryKey,
+  validateVaultEnvelope,
+  verifyDekMatchesVault,
+  zeroBytes,
+  type DualEncryptedPayload,
+  type VaultEnvelopeV1,
+  type VaultKeyMaterial,
+} from "../../../shared/utils/vaultCrypto";
+import {
+  computePayloadHmacSha256,
+  computePayloadSha256,
+  sanitizeStrikesShape,
+  verifyPayloadHmacSha256,
+  verifyPayloadSha256,
+} from "../../../shared/utils/integrity";
 import { validateIsoDate } from "../../../shared/utils/security";
 import { getUserDoc } from "../../auth/services/userService";
-import { getLocalNoteHistory, saveDownloadedNote } from "../../logs/services/localLogService";
+import { getLocalNoteHistory, getLocalNoteRecord, saveLocalNote } from "../../logs/services/localLogService";
+import { isTauri } from "../../../shared/utils/tauri";
 
 const SAFE_DOC_ID_REGEX = /^[A-Za-z0-9_-]{1,128}$/;
+export const ENCRYPTED_BACKUP_FORMAT = "w-encrypted-backup-v3" as const;
+
+export interface EncryptedBackupEnvelope {
+  format: typeof ENCRYPTED_BACKUP_FORMAT;
+  version: 3;
+  exportedAt: string;
+  vaultEnvelope: VaultEnvelopeV1;
+  encrypted: DualEncryptedPayload;
+  hmacSha256: string;
+}
+
+export interface BackupUnlockOptions {
+  passphrase?: string;
+  recoveryKey?: string;
+  dek?: Uint8Array;
+}
+
+export class BackupUnlockRequiredError extends Error {
+  readonly vaultEnvelope: VaultEnvelopeV1;
+  constructor(vaultEnvelope: VaultEnvelopeV1, message = "Enter your 5-word passphrase or Recovery Key to restore this encrypted backup.") {
+    super(message);
+    this.name = "BackupUnlockRequiredError";
+    this.vaultEnvelope = vaultEnvelope;
+  }
+}
+
+export function isEncryptedBackupEnvelope(data: unknown): boolean {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return false;
+  const rec = data as Record<string, unknown>;
+  return rec.format === ENCRYPTED_BACKUP_FORMAT && rec.version === 3 && isDualEncryptedPayload(rec.encrypted);
+}
+
+/**
+ * Wraps a backup/export payload into a portable dual-layer encrypted envelope
+ * containing the public VaultEnvelopeV1 and keyed HMAC-SHA256 tag.
+ * Fails closed if the Vault is locked or missing its envelope.
+ */
+export async function sealBackupPayloadIfEnabled(
+  userId: string,
+  unsignedPayload: Record<string, unknown>,
+  exportedAt: string
+): Promise<Record<string, unknown>> {
+  const policy = getEncryptionPolicy(userId);
+  if (!policy.backupEncrypted) {
+    const integritySha256 = await computePayloadSha256(unsignedPayload);
+    return { ...unsignedPayload, integritySha256 };
+  }
+
+  const vaultEnvelope = getStoredVaultEnvelope(userId);
+  const dek = await getActiveVaultDek();
+  if (!vaultEnvelope || !dek) {
+    throw new Error("[backupService] Vault is locked; unlock your Vault before creating an encrypted backup.");
+  }
+
+  const encrypted = await encryptDualString(
+    JSON.stringify(unsignedPayload),
+    dek,
+    "backups",
+    `backup:${vaultEnvelope.vaultId}`
+  );
+  const unsignedEnvelope = {
+    format: ENCRYPTED_BACKUP_FORMAT,
+    version: 3 as const,
+    exportedAt,
+    vaultEnvelope,
+    encrypted,
+  };
+  const hmacKey = await deriveIntegrityHmacKey(dek, ["sign"]);
+  const hmacSha256 = await computePayloadHmacSha256(unsignedEnvelope, hmacKey);
+  return { ...unsignedEnvelope, hmacSha256 };
+}
 
 function sanitizeExportedUser(userDoc: any): any {
   if (!userDoc || typeof userDoc !== "object") return userDoc;
@@ -41,20 +135,28 @@ async function gatherAllData(): Promise<Record<string, unknown>> {
   const logs = await getAllCollectionData("logs");
   const groups = await getAllCollectionData("groups");
   const stickyNotes = await getAllCollectionData("sticky-notes");
-  const dailyNotes = await getLocalNoteHistory();
+  const timetable = await getAllCollectionData("timetable");
+  const rawDailyNotes = await getLocalNoteHistory();
+  const dailyNotes = await Promise.all(
+    rawDailyNotes.map(async (note) => {
+      const rec = await getLocalNoteRecord(note.date);
+      return rec?.updatedAt ? { ...note, updatedAt: rec.updatedAt } : note;
+    })
+  );
 
+  const exportedAt = new Date().toISOString();
   const unsigned = {
-    exportedAt: new Date().toISOString(),
+    exportedAt,
     user: userDoc,
     habits,
     todos,
     logs,
     groups,
     "sticky-notes": stickyNotes,
+    timetable,
     dailyNotes,
   };
-  const integritySha256 = await computePayloadSha256(unsigned);
-  return { ...unsigned, integritySha256 };
+  return sealBackupPayloadIfEnabled(userId, unsigned, exportedAt);
 }
 
 // ─── Create Backup (Tauri FS) ────────────────────────────────────
@@ -67,33 +169,31 @@ export async function createBackup(): Promise<string> {
   const datePart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}_${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}`;
   const filename = `backup_${datePart}.json`;
 
-  try {
-    const { appDataDir, join } = await import("@tauri-apps/api/path");
-    const { mkdir, writeTextFile, readDir, remove } = await import("@tauri-apps/plugin-fs");
-
-    const baseDir = await appDataDir();
-    const backupsDir = await join(baseDir, "backups");
-
-    // Ensure backups directory exists
-    try {
-      await mkdir(backupsDir, { recursive: true });
-    } catch {
-      // Directory may already exist
-    }
-
-    const filePath = await join(backupsDir, filename);
-    await writeTextFile(filePath, json);
-
-    // Enforce rolling limit of 4 backups
-    await enforceRollingLimit(backupsDir, readDir, remove, join);
-
-    return filePath;
-  } catch (err) {
-    console.warn("Tauri FS unavailable, falling back to browser download:", err);
-    // Fallback: trigger browser download
+  if (!isTauri()) {
     triggerDownload(json, filename, "application/json");
     return filename;
   }
+
+  const { appDataDir, join } = await import("@tauri-apps/api/path");
+  const { mkdir, writeTextFile, readDir, remove } = await import("@tauri-apps/plugin-fs");
+
+  const baseDir = await appDataDir();
+  const backupsDir = await join(baseDir, "backups");
+
+  // Ensure backups directory exists
+  try {
+    await mkdir(backupsDir, { recursive: true });
+  } catch {
+    // Directory may already exist
+  }
+
+  const filePath = await join(backupsDir, filename);
+  await writeTextFile(filePath, json);
+
+  // Enforce rolling limit of 4 backups
+  await enforceRollingLimit(backupsDir, readDir, remove, join);
+
+  return filePath;
 }
 
 // ─── Rolling limit ──────────────────────────────────────────────
@@ -154,7 +254,6 @@ export async function getLastBackupDate(): Promise<string | null> {
 
 export async function checkAutoBackup(): Promise<void> {
   try {
-    const { isTauri } = await import("../../../shared/utils/tauri");
     if (!isTauri()) return;
 
     const lastDate = await getLastBackupDate();
@@ -185,21 +284,74 @@ function triggerDownload(content: string, filename: string, mimeType: string) {
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 // ─── Restore Backup ──────────────────────────────────────────────
 
-export async function restoreBackup(data: any): Promise<void> {
+export async function restoreBackup(
+  rawInput: any,
+  unlockOptions?: BackupUnlockOptions
+): Promise<void> {
   const userId = uid();
   const MAX_ITEMS_PER_COLLECTION = 10_000;
 
-  if (!data || typeof data !== "object" || Array.isArray(data)) {
+  if (!rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) {
     throw new Error("Invalid backup data format");
   }
 
-  // OWASP A08: Verify cryptographic SHA-256 backup digest when present
-  if ("integritySha256" in data && data.integritySha256 !== undefined) {
+  let data = rawInput;
+
+  // Decrypt portable v3 dual-layer encrypted backup envelopes when detected
+  if (isEncryptedBackupEnvelope(rawInput)) {
+    const vaultEnvelope = validateVaultEnvelope(rawInput.vaultEnvelope);
+    if (typeof rawInput.hmacSha256 !== "string") {
+      throw new Error("Encrypted backup is missing required HMAC integrity tag.");
+    }
+
+    let keyMaterial: VaultKeyMaterial | null = null;
+    let shouldZeroKey = false;
+    try {
+      if (unlockOptions?.dek) {
+        keyMaterial = unlockOptions.dek;
+      } else if (unlockOptions?.passphrase) {
+        keyMaterial = await unlockVaultWithPassphrase(vaultEnvelope, unlockOptions.passphrase);
+        shouldZeroKey = true;
+      } else if (unlockOptions?.recoveryKey) {
+        keyMaterial = await unlockVaultWithRecoveryKey(vaultEnvelope, unlockOptions.recoveryKey);
+        shouldZeroKey = true;
+      } else {
+        const activeDek = await getActiveVaultDek();
+        if (activeDek && (await verifyDekMatchesVault(vaultEnvelope, activeDek))) {
+          keyMaterial = activeDek;
+        }
+      }
+
+      if (!keyMaterial) {
+        throw new BackupUnlockRequiredError(vaultEnvelope);
+      }
+
+      const { hmacSha256, ...unsignedEnvelope } = rawInput as Record<string, unknown>;
+      const hmacKey = await deriveIntegrityHmacKey(keyMaterial, ["verify"]);
+      const hmacOk = await verifyPayloadHmacSha256(unsignedEnvelope, hmacSha256 as string, hmacKey);
+      if (!hmacOk) {
+        throw new Error("Backup integrity verification failed: file may be corrupted or modified.");
+      }
+
+      const decryptedText = await decryptDualString(
+        rawInput.encrypted,
+        keyMaterial,
+        "backups",
+        `backup:${vaultEnvelope.vaultId}`
+      );
+      data = JSON.parse(decryptedText);
+    } finally {
+      if (shouldZeroKey && keyMaterial instanceof Uint8Array) {
+        zeroBytes(keyMaterial);
+      }
+    }
+  } else if ("integritySha256" in data && data.integritySha256 !== undefined) {
+    // OWASP A08: Verify cryptographic SHA-256 backup digest when present
     const { integritySha256, ...unsignedData } = data as Record<string, unknown>;
     const valid = await verifyPayloadSha256(unsignedData, String(integritySha256));
     if (!valid) {
@@ -207,10 +359,14 @@ export async function restoreBackup(data: any): Promise<void> {
     }
   }
 
-  // 1. Restore User Settings Document with strict field allowlist & active UID pinning
+  // ── Phase 1: Pre-validate ALL payloads atomically before writing anything ──
+  const userRef = doc(db, "users", userId);
+  let pendingUserPayload: Record<string, unknown> | null = null;
+
   if (data.user && typeof data.user === "object" && !Array.isArray(data.user)) {
-    const userRef = doc(db, "users", userId);
     const allowedUserFields = [
+      "displayName",
+      "photoURL",
       "settings",
       "aesthetics",
       "wallpapers",
@@ -243,16 +399,12 @@ export async function restoreBackup(data: any): Promise<void> {
       pickedUser.strikes = boundedStrikes;
     }
 
-    const sanitizedUser = validateDocumentPayload(pickedUser, `users/${userId}`);
-    await setDoc(userRef, sanitizedUser);
+    pendingUserPayload = validateDocumentPayload(pickedUser, `users/${userId}`);
   }
 
-  // Helper to batch restore a collection safely
-  async function restoreCollection(collectionName: string, items: any[]) {
+  const pendingWrites: Array<{ docRef: ReturnType<typeof doc>; docData: Record<string, unknown> }> = [];
+  function stageCollection(collectionName: string, items: any[]) {
     if (!items || !Array.isArray(items)) return;
-    let batch = writeBatch(db);
-    let count = 0;
-
     for (const item of items.slice(0, MAX_ITEMS_PER_COLLECTION)) {
       if (!item || typeof item !== "object" || Array.isArray(item)) continue;
       if (typeof item.id !== "string" || !SAFE_DOC_ID_REGEX.test(item.id)) continue;
@@ -269,33 +421,46 @@ export async function restoreBackup(data: any): Promise<void> {
         delete docData.notes;
       }
 
-      batch.set(docRef, docData, { merge: true });
-      count++;
-
-      if (count >= 400) {
-        await batch.commit();
-        batch = writeBatch(db);
-        count = 0;
-      }
-    }
-
-    if (count > 0) {
-      await batch.commit();
+      pendingWrites.push({ docRef, docData });
     }
   }
 
-  // 2. Restore collections
-  await restoreCollection("habits", data.habits);
-  await restoreCollection("todos", data.todos);
-  await restoreCollection("logs", data.logs);
-  await restoreCollection("groups", data.groups);
-  await restoreCollection("sticky-notes", data["sticky-notes"]);
+  stageCollection("habits", data.habits);
+  stageCollection("todos", data.todos);
+  stageCollection("logs", data.logs);
+  stageCollection("groups", data.groups);
+  stageCollection("sticky-notes", data["sticky-notes"]);
+  stageCollection("timetable", data.timetable);
 
-  // 3. Restore Local Daily Notes to IndexedDB (only valid ISO calendar dates)
+  // ── Phase 2: Commit validated user doc and collection batches ──
+  if (pendingUserPayload) {
+    await setDoc(userRef, pendingUserPayload, { merge: true });
+  }
+
+  let batch = writeBatch(db);
+  let count = 0;
+  for (const write of pendingWrites) {
+    batch.set(write.docRef, write.docData, { merge: true });
+    count++;
+    if (count >= 400) {
+      await batch.commit();
+      batch = writeBatch(db);
+      count = 0;
+    }
+  }
+  if (count > 0) {
+    await batch.commit();
+  }
+
+  // ── Phase 3: Restore Local Daily Notes to IndexedDB (valid ISO dates, marked sync_pending: true) ──
   if (data.dailyNotes && Array.isArray(data.dailyNotes)) {
     for (const note of data.dailyNotes) {
       if (note && validateIsoDate(note.date) && typeof note.notes === "string") {
-        await saveDownloadedNote(note.date, note.notes);
+        const validUpdatedAt =
+          typeof note.updatedAt === "number" && Number.isFinite(note.updatedAt) && note.updatedAt > 0
+            ? note.updatedAt
+            : undefined;
+        await saveLocalNote(note.date, note.notes, validUpdatedAt);
       }
     }
   }

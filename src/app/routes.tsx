@@ -1,7 +1,57 @@
 import { ComponentType, ReactNode, Suspense, lazy } from "react";
-import { createBrowserRouter, Navigate } from "react-router-dom";
+import { createBrowserRouter, Navigate, useRouteError } from "react-router-dom";
 import { AuthGuard } from "../features/auth/components/AuthGuard";
 import { isTauri } from "../shared/utils/tauri";
+
+function RouteErrorFallback() {
+  const err = useRouteError();
+  const isChunkError =
+    err instanceof Error &&
+    /dynamically imported module|loading chunk|failed to fetch/i.test(err.message);
+  return (
+    <div
+      role="alert"
+      style={{
+        minHeight: "100dvh",
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        justifyContent: "center",
+        gap: "12px",
+        padding: "24px",
+        textAlign: "center",
+        background: "var(--bg-base)",
+        color: "var(--text-primary)",
+        fontFamily: "var(--font-mono)",
+      }}
+    >
+      <div className="t-label" style={{ color: "var(--strike-red)" }}>
+        [ {isChunkError ? "VIEW LOAD FAILED" : "UNEXPECTED VIEW ERROR"} ]
+      </div>
+      <p className="t-body" style={{ maxWidth: "46ch", lineHeight: 1.6, color: "var(--text-secondary)" }}>
+        {isChunkError
+          ? "A newer build may be active or your connection dropped. Reload to fetch the latest view."
+          : "This screen hit an error while loading. Reload or return to the dashboard to continue."}
+      </p>
+      <div style={{ display: "flex", gap: "10px", marginTop: "6px" }}>
+        <button
+          type="button"
+          className="btn-action btn-action--secondary"
+          onClick={() => { window.location.href = "/"; }}
+        >
+          [ DASHBOARD ]
+        </button>
+        <button
+          type="button"
+          className="btn-action btn-action--primary"
+          onClick={() => window.location.reload()}
+        >
+          [ RELOAD ]
+        </button>
+      </div>
+    </div>
+  );
+}
 
 function lazyElement<T extends Record<string, unknown>>(
   loader: () => Promise<T>,
@@ -31,6 +81,7 @@ function DesktopOnlyGuard({ children }: { children: ReactNode }) {
 export const router = createBrowserRouter([
   {
     path: "/login",
+    errorElement: <RouteErrorFallback />,
     element: lazyElement(() => import("../features/auth/components/LoginPage"), "LoginPage"),
   },
   {
@@ -85,6 +136,7 @@ export const router = createBrowserRouter([
   },
   {
     path: "/",
+    errorElement: <RouteErrorFallback />,
     element: (
       <AuthGuard>
         {lazyElement(() => import("./Layout"), "Layout")}
@@ -102,6 +154,10 @@ export const router = createBrowserRouter([
       {
         path: "todos",
         element: lazyElement(() => import("../features/todos/components/TodosPage"), "TodosPage"),
+      },
+      {
+        path: "timetable",
+        element: lazyElement(() => import("../features/timetable/components/TimetablePage"), "TimetablePage"),
       },
       {
         path: "analytics",

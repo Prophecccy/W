@@ -69,7 +69,13 @@ export async function readJsonBody(req: ApiRequest, maxBytes = 65_536): Promise<
       const parsed = JSON.parse(req.body || "{}");
       return isPlainObject(parsed) ? parsed : {};
     }
-    return isPlainObject(req.body) ? req.body : {};
+    if (!isPlainObject(req.body)) {
+      return {};
+    }
+    if (Buffer.byteLength(JSON.stringify(req.body), "utf8") > maxBytes) {
+      throw new Error("payload_too_large");
+    }
+    return req.body;
   }
 
   const chunks: Buffer[] = [];
@@ -94,7 +100,8 @@ function isPlainObject(val: unknown): val is Record<string, unknown> {
   return typeof val === "object" && val !== null && !Array.isArray(val);
 }
 
-const SAFE_HOST_HEADER_REGEX = /^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::\d{1,5})?$/;
+const SAFE_HOST_HEADER_REGEX =
+  /^(?:\[[0-9A-Fa-f:]+\]|[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)(?::\d{1,5})?$/;
 
 /**
  * Infers the request origin (protocol + host) safely without trusting spoofable forwarded hosts
@@ -108,13 +115,14 @@ export function getRequestOrigin(req: ApiRequest): string | null {
     return null;
   }
 
-  const protoHeader = getHeader(req, "x-forwarded-proto");
-  const isLocalHost = host.startsWith("localhost") || host.startsWith("127.0.0.1");
-  const proto = protoHeader === "http" && isLocalHost ? "http" : "https";
+  const protoHeader = getHeader(req, "x-forwarded-proto")?.trim().toLowerCase();
 
   try {
-    const parsed = new URL(`${proto}://${host}`);
-    return parsed.origin;
+    const httpsParsed = new URL(`https://${host}`);
+    const hostname = httpsParsed.hostname.toLowerCase();
+    const isLocalHost = hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
+    const proto = protoHeader === "http" && isLocalHost ? "http" : "https";
+    return proto === "https" ? httpsParsed.origin : new URL(`http://${host}`).origin;
   } catch {
     return null;
   }
@@ -129,6 +137,19 @@ export function sanitizeReturnTo(input: string | null | undefined): string {
   if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.startsWith("/\\")) {
     return "/";
   }
-  if (/[\r\n\0]/.test(trimmed)) return "/";
-  return trimmed;
+  if (/[\u0000-\u001F\u007F]/.test(trimmed)) return "/";
+
+  try {
+    const parsed = new URL(trimmed, "https://example.invalid");
+    if (parsed.origin !== "https://example.invalid") {
+      return "/";
+    }
+    const normalized = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    if (!normalized.startsWith("/") || normalized.startsWith("//") || normalized.startsWith("/\\")) {
+      return "/";
+    }
+    return normalized;
+  } catch {
+    return "/";
+  }
 }

@@ -36,9 +36,36 @@ export function isFallbackPositionActive(): boolean {
   return isFallbackActive;
 }
 
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function sanitizeWidgetPosition(raw: any): WidgetPosition | null {
+  if (!raw || typeof raw !== 'object' || !isFiniteNumber(raw.x) || !isFiniteNumber(raw.y)) {
+    return null;
+  }
+  const width = isFiniteNumber(raw.width) && raw.width > 0 ? raw.width : DEFAULT_POSITION.width;
+  const height = isFiniteNumber(raw.height) && raw.height > 0 ? raw.height : DEFAULT_POSITION.height;
+  const sanitized: WidgetPosition = {
+    ...DEFAULT_POSITION,
+    ...raw,
+    x: raw.x,
+    y: raw.y,
+    width,
+    height,
+  };
+  if (sanitized.relativeX !== undefined && !isFiniteNumber(sanitized.relativeX)) {
+    delete sanitized.relativeX;
+  }
+  if (sanitized.relativeY !== undefined && !isFiniteNumber(sanitized.relativeY)) {
+    delete sanitized.relativeY;
+  }
+  return sanitized;
+}
+
 /** Helper to validate if a position represents an intentional user coordinate rather than OS startup cascade default */
 function isIntentionalCoordinate(pos?: Partial<WidgetPosition> | null): boolean {
-  if (!pos || typeof pos.x !== 'number' || typeof pos.y !== 'number') return false;
+  if (!pos || !isFiniteNumber(pos.x) || !isFiniteNumber(pos.y)) return false;
   // Windows OS default cascade coordinates are (64, 64)
   if (pos.x === 64 && pos.y === 64) return false;
   return true;
@@ -50,10 +77,7 @@ export async function loadWidgetPosition(): Promise<WidgetPosition> {
   try {
     const raw = localStorage.getItem(POSITION_FILE);
     if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed.x === 'number' && typeof parsed.y === 'number') {
-        localSaved = { ...DEFAULT_POSITION, ...parsed };
-      }
+      localSaved = sanitizeWidgetPosition(JSON.parse(raw));
     }
   } catch (e) {
     console.error('Failed to load widget position from localStorage:', e);
@@ -73,10 +97,7 @@ export async function loadWidgetPosition(): Promise<WidgetPosition> {
     const { exists, readTextFile, BaseDirectory } = await import('@tauri-apps/plugin-fs');
     if (await exists(POSITION_FILE, { baseDir: BaseDirectory.AppData })) {
       const contents = await readTextFile(POSITION_FILE, { baseDir: BaseDirectory.AppData });
-      const parsed = JSON.parse(contents);
-      if (parsed && typeof parsed.x === 'number' && typeof parsed.y === 'number') {
-        diskSaved = { ...DEFAULT_POSITION, ...parsed };
-      }
+      diskSaved = sanitizeWidgetPosition(JSON.parse(contents));
     }
   } catch (e) {
     console.error('Failed to load widget position from disk:', e);
@@ -111,18 +132,24 @@ export async function saveWidgetPosition(pos: WidgetPosition, immediate = false)
     return;
   }
 
+  const sanitized = sanitizeWidgetPosition(pos);
+  if (!sanitized) {
+    console.warn('[widgetPositionStore] Rejected non-finite widget position:', pos);
+    return;
+  }
+
   // Reject accidental saves of (64, 64) Windows default cascade if a valid position is already known
-  if (!isIntentionalCoordinate(pos) && lastKnownValidPosition && isIntentionalCoordinate(lastKnownValidPosition)) {
+  if (!isIntentionalCoordinate(sanitized) && lastKnownValidPosition && isIntentionalCoordinate(lastKnownValidPosition)) {
     console.warn('[widgetPositionStore] Rejected attempt to overwrite user position with OS default (64, 64)');
     return;
   }
 
-  lastPendingPosition = pos;
-  lastKnownValidPosition = pos;
+  lastPendingPosition = sanitized;
+  lastKnownValidPosition = sanitized;
 
   // Immediately mirror to localStorage synchronously (ensures zero data loss across restarts)
   try {
-    localStorage.setItem(POSITION_FILE, JSON.stringify(pos));
+    localStorage.setItem(POSITION_FILE, JSON.stringify(sanitized));
   } catch (e) {
     console.error('Failed to save widget position to localStorage:', e);
   }
@@ -132,7 +159,7 @@ export async function saveWidgetPosition(pos: WidgetPosition, immediate = false)
       clearTimeout(saveTimeout);
       saveTimeout = null;
     }
-    await flushWidgetPosition(pos);
+    await flushWidgetPosition(sanitized);
     return;
   }
 
@@ -140,7 +167,7 @@ export async function saveWidgetPosition(pos: WidgetPosition, immediate = false)
   if (saveTimeout) clearTimeout(saveTimeout);
   saveTimeout = setTimeout(async () => {
     saveTimeout = null;
-    await flushWidgetPosition(pos);
+    await flushWidgetPosition(sanitized);
   }, 500);
 }
 
@@ -150,7 +177,9 @@ export async function flushWidgetPosition(pos?: WidgetPosition): Promise<void> {
   // Cancel any pending debounced write
   if (saveTimeout) { clearTimeout(saveTimeout); saveTimeout = null; }
 
-  const toSave = pos ?? lastPendingPosition;
+  const candidate = pos ?? lastPendingPosition;
+  if (!candidate) return;
+  const toSave = sanitizeWidgetPosition(candidate);
   if (!toSave) return;
 
   // Always keep localStorage up to date
@@ -159,20 +188,30 @@ export async function flushWidgetPosition(pos?: WidgetPosition): Promise<void> {
   } catch {}
 
   if (!isTauri) {
-    lastPendingPosition = null;
+    if (lastPendingPosition === candidate) {
+      lastPendingPosition = null;
+    }
     return;
   }
 
   try {
     const { writeTextFile, BaseDirectory } = await import('@tauri-apps/plugin-fs');
     await writeTextFile(POSITION_FILE, JSON.stringify(toSave), { baseDir: BaseDirectory.AppData });
-    lastPendingPosition = null;
+    if (lastPendingPosition === candidate) {
+      lastPendingPosition = null;
+    }
   } catch (e) {
     console.error('Failed to flush widget position:', e);
   }
 }
 
 export async function resetWidgetPosition(): Promise<WidgetPosition> {
+  if (saveTimeout) {
+    clearTimeout(saveTimeout);
+    saveTimeout = null;
+  }
+  lastPendingPosition = null;
+  isFallbackActive = false;
   lastKnownValidPosition = DEFAULT_POSITION;
   try {
     localStorage.setItem(POSITION_FILE, JSON.stringify(DEFAULT_POSITION));

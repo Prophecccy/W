@@ -26,6 +26,7 @@
 }
 
 .settings-tab {
+  position: relative;
   background: transparent;
   border: 1px solid transparent;
   color: var(--text-muted);
@@ -35,11 +36,42 @@
   font-size: 11px;
   letter-spacing: 1px;
   cursor: pointer;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: color 0.2s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.2s ease, background 0.2s ease;
   border-radius: 4px;
   display: flex;
   align-items: center;
   gap: 12px;
+  overflow: visible;
+}
+
+.settings-tab__pill {
+  position: absolute;
+  inset: 0;
+  border-radius: 4px;
+  background: rgba(var(--accent-rgb), 0.11);
+  border-left: 3px solid var(--accent);
+  box-shadow: 0 0 18px rgba(var(--accent-rgb), 0.16);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.settings-tab__label,
+.settings-tab__icon {
+  position: relative;
+  z-index: 1;
+}
+
+.settings-tab--skeleton {
+  height: 40px;
+  background: rgba(255, 255, 255, 0.04);
+  pointer-events: none;
+}
+
+.settings-sidebar__separator {
+  height: 1px;
+  width: 100%;
+  margin: 18px 0 10px;
+  background: var(--border-subtle);
 }
 
 .settings-tab__label--mobile {
@@ -63,9 +95,6 @@
 
 .settings-tab.active {
   color: var(--accent);
-  background: rgba(255, 255, 255, 0.05);
-  border-left: 3px solid var(--accent);
-  border-radius: 0 4px 4px 0;
 }
 
 .settings-tab.active .settings-tab__icon {
@@ -73,9 +102,9 @@
 }
 
 .settings-tab--logout {
-  margin-top: 32px;
+  margin-top: 0;
   color: var(--strike-red) !important;
-  border: 1px dashed transparent;
+  border: 1px dashed rgba(232, 115, 108, 0.22);
 }
 
 .settings-tab--logout:hover {
@@ -88,22 +117,57 @@
   color: var(--strike-red) !important;
 }
 
+.settings-main {
+  flex: 1;
+  max-width: 1400px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.settings-inline-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 8px;
+  background: rgba(var(--accent-rgb), 0.08);
+  border: 1px solid rgba(var(--accent-rgb), 0.35);
+}
+
+.settings-inline-confirm--danger {
+  background: rgba(232, 115, 108, 0.08);
+  border-color: rgba(232, 115, 108, 0.4);
+}
+
+.settings-inline-confirm__text {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-primary);
+  font-size: 11px;
+  letter-spacing: 0.4px;
+}
+
+.settings-inline-confirm__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 /* ─── Content Area ───────────────────────────────────────────── */
 
 .settings-content {
-  flex: 1;
-  max-width: 1400px;
+  width: 100%;
   min-width: 0;
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
   gap: clamp(16px, 2vw, 32px);
   align-items: start;
-  animation: tabFadeIn 0.3s ease forwards;
-}
-
-@keyframes tabFadeIn {
-  from { opacity: 0; transform: translateY(5px); }
-  to { opacity: 1; transform: translateY(0); }
 }
 
 /* ─── Section ────────────────────────────────────────────────── */
@@ -277,8 +341,22 @@
   box-shadow: 0 4px 16px rgba(0,0,0,0.6), 0 0 0 1px var(--accent);
 }
 
+.settings-select-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.settings-select-wrap__caret {
+  position: absolute;
+  right: 9px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
 .settings-select {
-  max-width: 200px;
+  max-width: 240px;
+  padding-right: 28px;
   cursor: pointer;
   -webkit-appearance: none;
   appearance: none;
@@ -287,6 +365,45 @@
 .settings-select option {
   background: var(--bg-surface);
   color: var(--text-primary);
+}
+
+.settings-field-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.settings-field-row__controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.settings-field-row__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.settings-section--danger .settings-section__header {
+  color: var(--strike-red);
+}
+
+.settings-section--danger .settings-section__content {
+  border-color: rgba(232, 115, 108, 0.28);
+  background: rgba(24, 12, 12, 0.72);
+}
+
+.settings-action-bar--saved {
+  border-color: rgba(74, 222, 128, 0.5);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.85), 0 0 24px rgba(74, 222, 128, 0.16);
+}
+
+.settings-action-bar--saved .settings-action-bar__info .t-meta {
+  color: #4ade80;
 }
 
 /* ─── Buttons ────────────────────────────────────────────────── */
@@ -489,9 +606,21 @@
   }
 
   .settings-tab.active {
+    border-bottom: none;
+  }
+
+  .settings-tab__pill {
     border-left: none;
     border-bottom: 2px solid var(--accent);
     border-radius: 4px 4px 0 0;
+  }
+
+  .settings-sidebar__separator {
+    width: 1px;
+    height: 24px;
+    margin: 0 2px;
+    flex-shrink: 0;
+    align-self: center;
   }
 
   .settings-tab--logout {
@@ -606,11 +735,16 @@
   }
 
   .settings-tab.active {
-    border: 1.5px solid var(--accent);
-    border-bottom: 3.5px solid var(--accent);
-    background: rgba(var(--accent-rgb), 0.16);
+    border-color: var(--accent);
     color: var(--accent);
-    box-shadow: 0 0 14px rgba(var(--accent-rgb), 0.25);
+  }
+
+  .settings-tab__pill {
+    border-radius: 10px;
+    border: 1px solid rgba(var(--accent-rgb), 0.7);
+    border-bottom: 3px solid var(--accent);
+    background: rgba(var(--accent-rgb), 0.16);
+    box-shadow: 0 0 12px rgba(var(--accent-rgb), 0.2);
   }
 
   .settings-tab.active:active {
@@ -629,6 +763,15 @@
     margin-left: 0;
     border-color: rgba(232, 115, 108, 0.35);
     border-bottom-color: rgba(232, 115, 108, 0.5);
+  }
+
+  .settings-select {
+    max-width: 100%;
+    width: 100%;
+  }
+
+  .settings-select-wrap {
+    width: 100%;
   }
 
   .settings-content {
@@ -693,4 +836,21 @@
     flex: 1;
     justify-content: center;
   }
+}
+
+/* ─── Low Graphics Mode Safety ───────────────────────────────── */
+body.low-graphics .settings-section__content,
+body.low-graphics .settings-action-bar {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: none !important;
+}
+
+body.low-graphics .settings-section__content:hover {
+  transform: none !important;
+  box-shadow: none !important;
+}
+
+body.low-graphics .settings-tab__pill {
+  box-shadow: none !important;
 }

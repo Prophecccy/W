@@ -57,11 +57,23 @@ export function diffDays(startDateStr: string, endDateStr: string): number {
   return Math.round((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24));
 }
 
+function parseResetTime(resetTime: string | undefined | null): [number, number] {
+  if (typeof resetTime !== "string") return [4, 0];
+  const match = resetTime.trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return [4, 0];
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  if (!Number.isInteger(hour) || !Number.isInteger(minute) || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+    return [4, 0];
+  }
+  return [hour, minute];
+}
+
 /**
  * Given a reset time like '04:00', determines if the current time is before the reset boundary.
  */
 export function isBeforeResetTime(date: Date, resetTime: string): boolean {
-  const [resetHour, resetMinute] = resetTime.split(':').map(Number);
+  const [resetHour, resetMinute] = parseResetTime(resetTime);
   const hour = date.getHours();
   const minute = date.getMinutes();
   
@@ -74,7 +86,7 @@ export function isBeforeResetTime(date: Date, resetTime: string): boolean {
  * Calculates milliseconds remaining until the next daily reset time.
  */
 export function getMsUntilReset(dailyResetTime: string, now: Date = new Date()): number {
-  const [resetH, resetM] = dailyResetTime.split(":").map(Number);
+  const [resetH, resetM] = parseResetTime(dailyResetTime);
   const resetDate = new Date(now);
   resetDate.setHours(resetH, resetM, 0, 0);
   if (now.getTime() >= resetDate.getTime()) {
@@ -87,7 +99,7 @@ export function getMsUntilReset(dailyResetTime: string, now: Date = new Date()):
  * Calculates milliseconds remaining until exactly 5 minutes before the next daily reset time.
  */
 export function getMsUntilBackup(dailyResetTime: string, now: Date = new Date()): number {
-  const [resetH, resetM] = dailyResetTime.split(":").map(Number);
+  const [resetH, resetM] = parseResetTime(dailyResetTime);
   const resetDate = new Date(now);
   resetDate.setHours(resetH, resetM, 0, 0);
   
@@ -125,9 +137,11 @@ export function getMonthStart(dateStr: string): string {
 export function getIntervalStart(habit: { period: string; intervalDays?: number; startDate?: string; createdAt: any }, todayStr: string): string {
   if (habit.period !== "interval" || !habit.intervalDays || habit.intervalDays <= 0) return todayStr;
   const baseDate = habit.startDate ? new Date(habit.startDate + "T12:00:00") : new Date(habit.createdAt);
+  if (isNaN(baseDate.getTime())) return todayStr;
   baseDate.setHours(12, 0, 0, 0); // Normalize to noon to match today comparison
   const today = new Date(todayStr + "T12:00:00");
-  const diffDays = Math.floor((today.getTime() - baseDate.getTime()) / (1000 * 60 * 60 * 24));
+  if (isNaN(today.getTime())) return todayStr;
+  const diffDays = Math.round((today.getTime() - baseDate.getTime()) / (1000 * 60 * 60 * 24));
   if (diffDays <= 0) return formatDate(baseDate);
   const segmentStart = diffDays - (diffDays % habit.intervalDays);
   baseDate.setDate(baseDate.getDate() + segmentStart);

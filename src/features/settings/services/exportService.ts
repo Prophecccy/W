@@ -1,7 +1,10 @@
 import { db, auth, collection, getDocs } from "../../../shared/config/firebase";
+import { getEncryptionPolicy } from "../../../shared/utils/encryptionPolicy";
 import { computePayloadSha256 } from "../../../shared/utils/integrity";
+import { sealBackupPayloadIfEnabled } from "./backupService";
 import { getUserDoc } from "../../auth/services/userService";
 import { getLocalNoteHistory } from "../../logs/services/localLogService";
+import { isTauri } from "../../../shared/utils/tauri";
 
 // ─── Helpers ────────────────────────────────────────────────────
 
@@ -32,20 +35,24 @@ export async function exportJSON(): Promise<boolean> {
   const logs = await getAllCollectionData("logs");
   const groups = await getAllCollectionData("groups");
   const stickyNotes = await getAllCollectionData("sticky-notes");
+  const timetable = await getAllCollectionData("timetable");
   const dailyNotes = await getLocalNoteHistory();
 
+  const exportedAt = new Date().toISOString();
   const unsigned = {
-    exportedAt: new Date().toISOString(),
+    exportedAt,
     user: userDoc,
     habits,
     todos,
     logs,
     groups,
     "sticky-notes": stickyNotes,
+    timetable,
     dailyNotes,
   };
-  const integritySha256 = await computePayloadSha256(unsigned);
-  const data = { ...unsigned, integritySha256 };
+  const data = getEncryptionPolicy(userId).backupEncrypted
+    ? await sealBackupPayloadIfEnabled(userId, unsigned, exportedAt)
+    : { ...unsigned, integritySha256: await computePayloadSha256(unsigned) };
 
   const json = JSON.stringify(data, null, 2);
   const now = new Date();
@@ -60,6 +67,7 @@ export async function exportCSV(): Promise<boolean> {
   const habits = await getAllCollectionData("habits");
   const todos = await getAllCollectionData("todos");
   const logs = await getAllCollectionData("logs");
+  const timetable = await getAllCollectionData("timetable");
 
   const sections: string[] = [];
 
@@ -155,6 +163,49 @@ export async function exportCSV(): Promise<boolean> {
     sections.push("=== DAILY LOGS ===");
     sections.push(logHeaders.join(","));
     sections.push(...logRows);
+    sections.push("");
+  }
+
+  // ── Timetable CSV ──────────────────────────────────────────────
+  if (timetable.length > 0) {
+    const ttHeaders = ["id", "dayOfWeek", "blockId", "title", "startMin", "endMin", "note", "color", "notificationsEnabled"];
+    const ttRows: string[] = [];
+
+    for (const entry of timetable) {
+      if (Array.isArray(entry.blocks) && entry.blocks.length > 0) {
+        for (const blk of entry.blocks as Array<Record<string, unknown>>) {
+          ttRows.push([
+            escapeCSV(String(entry.id ?? "")),
+            escapeCSV(String(entry.dayOfWeek ?? "")),
+            escapeCSV(String(blk.id ?? "")),
+            escapeCSV(String(blk.title ?? "")),
+            escapeCSV(String(blk.startMin ?? "")),
+            escapeCSV(String(blk.endMin ?? "")),
+            escapeCSV(String(blk.note ?? "")),
+            escapeCSV(String(blk.color ?? "")),
+            "",
+          ].join(","));
+        }
+      } else if (entry.id === "settings" || entry.notificationsEnabled !== undefined) {
+        ttRows.push([
+          escapeCSV(String(entry.id ?? "")),
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          escapeCSV(String(entry.notificationsEnabled ?? "")),
+        ].join(","));
+      }
+    }
+
+    if (ttRows.length > 0) {
+      sections.push("=== TIMETABLE ===");
+      sections.push(ttHeaders.join(","));
+      sections.push(...ttRows);
+    }
   }
 
   const csv = sections.join("\n");
@@ -180,25 +231,24 @@ export function escapeCSV(value: string): string {
 }
 
 async function saveFileAs(content: string, filename: string, mimeType: string, ext: string): Promise<boolean> {
-  try {
-    const { save } = await import("@tauri-apps/plugin-dialog");
-    const { writeTextFile } = await import("@tauri-apps/plugin-fs");
-
-    const filePath = await save({
-      defaultPath: filename,
-      filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
-    });
-
-    if (filePath) {
-      await writeTextFile(filePath, content);
-      return true;
-    }
-    return false;
-  } catch (err) {
-    console.warn("Tauri APIs failed, falling back to browser download:", err);
+  if (!isTauri()) {
     triggerDownload(content, filename, mimeType);
     return true;
   }
+
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  const { writeTextFile } = await import("@tauri-apps/plugin-fs");
+
+  const filePath = await save({
+    defaultPath: filename,
+    filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
+  });
+
+  if (filePath) {
+    await writeTextFile(filePath, content);
+    return true;
+  }
+  return false;
 }
 
 function triggerDownload(content: string, filename: string, mimeType: string) {
@@ -210,5 +260,5 @@ function triggerDownload(content: string, filename: string, mimeType: string) {
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

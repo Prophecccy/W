@@ -1,5 +1,10 @@
-import { useState } from "react";
+import { useState, type PointerEvent, type MouseEvent } from "react";
+import { motion } from "framer-motion";
 import { LucideIcon } from "../../../shared/components/IconPicker/LucideIcon";
+import { TextDecode } from "../../../shared/components/TextDecode/TextDecode";
+import { OdometerNumber } from "../../../shared/components/OdometerNumber/OdometerNumber";
+import { ProgressActionButton, type ProgressActionState } from "../../../shared/components/ProgressActionButton/ProgressActionButton";
+import { MASK_REVEAL_VARIANTS } from "../../../shared/constants/motion";
 import { isTauri } from "../../../shared/utils/tauri";
 import { playMechanicalClick } from "../../../shared/services/tactileAudioService";
 import "./LockoutOverlay.css";
@@ -10,11 +15,15 @@ interface LockoutOverlayProps {
 
 export function LockoutOverlay({ onResolve }: LockoutOverlayProps) {
   const [syncing, setSyncing] = useState(false);
+  const [syncState, setSyncState] = useState<ProgressActionState>("idle");
   const [syncStatus, setSyncStatus] = useState<string | null>(null);
+  const [syncHasError, setSyncHasError] = useState(false);
 
   const handleSyncFromDrive = async () => {
     playMechanicalClick();
     setSyncing(true);
+    setSyncState("busy");
+    setSyncHasError(false);
     setSyncStatus("[ CONNECTING TO GOOGLE DRIVE... ]");
     try {
       const { getValidAccessToken } = await import("../../../shared/services/googleDriveService");
@@ -27,7 +36,9 @@ export function LockoutOverlay({ onResolve }: LockoutOverlayProps) {
       }
 
       if (!token) {
-        setSyncStatus("[ SYNC FAILED: RE-AUTH REQUIRED ]");
+        setSyncState("error");
+        setSyncHasError(true);
+        setSyncStatus("[ SYNC FAILED: RE-AUTH REQUIRED — Check your Google popup & retry. ]");
         return;
       }
 
@@ -36,6 +47,7 @@ export function LockoutOverlay({ onResolve }: LockoutOverlayProps) {
       const pulled = await pullAndMergeFromGoogleDrive(true);
       if (pulled) {
         playMechanicalClick();
+        setSyncState("success");
         setSyncStatus("[ SYNC COMPLETE: REFRESHING... ]");
         setTimeout(() => {
           if (typeof window !== "undefined") {
@@ -44,18 +56,25 @@ export function LockoutOverlay({ onResolve }: LockoutOverlayProps) {
         }, 800);
         return;
       } else {
+        setSyncState("success");
         setSyncStatus("[ UP TO DATE ]");
+        setTimeout(() => {
+          setSyncState("idle");
+          setSyncStatus(null);
+        }, 3000);
       }
-    } catch (err: any) {
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "CHECK CONNECTION";
       console.error("[LockoutOverlay] Cloud sync failed:", err);
-      setSyncStatus(`[ SYNC ERROR: ${err?.message || "CHECK CONNECTION"} ]`);
+      setSyncState("error");
+      setSyncHasError(true);
+      setSyncStatus(`[ SYNC ERROR: ${msg} — Check internet/VPN and retry sync. ]`);
     } finally {
       setSyncing(false);
-      setTimeout(() => setSyncStatus(null), 4000);
     }
   };
 
-  const handleDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+  const handleDrag = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     if (e.target instanceof Element && (
       e.target.closest("button") ||
@@ -70,7 +89,7 @@ export function LockoutOverlay({ onResolve }: LockoutOverlayProps) {
     }
   };
 
-  const handleMinimize = async (e: React.MouseEvent) => {
+  const handleMinimize = async (e: MouseEvent) => {
     e.stopPropagation();
     try {
       const { getCurrentWindow } = await import("@tauri-apps/api/window");
@@ -78,7 +97,7 @@ export function LockoutOverlay({ onResolve }: LockoutOverlayProps) {
     } catch {}
   };
 
-  const handleClose = async (e: React.MouseEvent) => {
+  const handleClose = async (e: MouseEvent) => {
     e.stopPropagation();
     try {
       const { getCurrentWindow } = await import("@tauri-apps/api/window");
@@ -115,39 +134,74 @@ export function LockoutOverlay({ onResolve }: LockoutOverlayProps) {
         </div>
       )}
 
-      <div className="lockout-overlay__content">
+      <motion.div
+        className="lockout-overlay__content"
+        variants={MASK_REVEAL_VARIANTS}
+        initial="hidden"
+        animate="visible"
+      >
         <div className="lockout-overlay__icon-ring">
           <LucideIcon name="ShieldAlert" size={48} />
         </div>
-        
-        <h1 className="t-display lockout-overlay__title">[ SYSTEM LOCKED ]</h1>
-        
-        <p className="t-body lockout-overlay__desc">
-          You have reached 5/5 strikes. All habit tracking is suspended until you resolve this lockout.
-        </p>
 
-        <div className="lockout-overlay__strike-bar">
-          {[0, 1, 2, 3, 4].map(i => (
-            <div key={i} className="lockout-overlay__strike-pip filled" />
+        <h1 className="t-display lockout-overlay__title">
+          <TextDecode text="[ SYSTEM LOCKED ]" duration={320} />
+        </h1>
+
+        <motion.p
+          className="t-body lockout-overlay__desc prose-measure"
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ delay: 0.08, duration: 0.25 }}
+        >
+          You have reached <OdometerNumber value={5} suffix="/5" /> strikes. All habit tracking is suspended until you resolve this lockout.
+        </motion.p>
+
+        <div className="lockout-overlay__strike-bar" aria-label="5 of 5 strikes accrued">
+          {[0, 1, 2, 3, 4].map((i) => (
+            <motion.div
+              key={i}
+              className="lockout-overlay__strike-pip filled"
+              initial={{ scaleX: 0, opacity: 0.25 }}
+              animate={{ scaleX: 1, opacity: 1 }}
+              transition={{ delay: 0.14 + i * 0.06, duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+              style={{ transformOrigin: "left center" }}
+            />
           ))}
         </div>
 
         <div className="lockout-overlay__actions">
-          <button className="lockout-overlay__resolve t-label" onClick={onResolve}>
+          <button
+            type="button"
+            className="lockout-overlay__resolve t-label"
+            onClick={() => {
+              playMechanicalClick();
+              onResolve();
+            }}
+          >
             [ RESOLVE LOCKOUT ]
           </button>
-          <button 
-            className="lockout-overlay__sync t-label" 
+          <ProgressActionButton
+            className="lockout-overlay__sync t-label"
+            state={syncState}
+            busyLabel="[ SYNCING... ]"
+            successLabel="SYNCED"
+            errorLabel="RETRY SYNC"
             onClick={handleSyncFromDrive}
             disabled={syncing}
           >
-            {syncing ? (syncStatus || "[ SYNCING... ]") : "[ SYNC FROM GOOGLE DRIVE ]"}
-          </button>
+            [ SYNC FROM GOOGLE DRIVE ]
+          </ProgressActionButton>
         </div>
-        {syncStatus && !syncing && (
-          <div className="lockout-overlay__sync-status t-meta">{syncStatus}</div>
+        {syncStatus && (
+          <div
+            role={syncHasError ? "alert" : "status"}
+            className={`lockout-overlay__sync-status t-meta ${syncHasError ? "is-error" : ""}`}
+          >
+            {syncStatus}
+          </div>
         )}
-      </div>
+      </motion.div>
     </div>
   );
 }

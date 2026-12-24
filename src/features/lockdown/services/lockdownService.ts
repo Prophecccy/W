@@ -62,6 +62,18 @@ let lastAppliedBlocklistJson = "";
 let wasBlocking = false;
 let lastRemainingMode: "none" | "timed" | null = null;
 let lastManualStartedAt: number | null = null;
+let lastSyncedUid: string | null = null;
+
+function hasFiniteDuration(duration: number | null | undefined): duration is number {
+  return typeof duration === "number" && Number.isFinite(duration) && duration >= 0;
+}
+
+export function resetLockdownMonitorState(): void {
+  wasBlocking = false;
+  lastAppliedBlocklistJson = "";
+  lastRemainingMode = null;
+  lastManualStartedAt = null;
+}
 
 // ─── Read ────────────────────────────────────────────────────────
 
@@ -105,7 +117,7 @@ async function syncActiveLockdownStateInner(userId?: string): Promise<void> {
     let manualActive = false;
     let manualRemainingSecs: number | null = null;
     if (state.active) {
-      if (state.duration && state.startedAt) {
+      if (hasFiniteDuration(state.duration) && state.startedAt != null) {
         const elapsedMs = Date.now() - state.startedAt;
         const elapsedMins = elapsedMs / 1000 / 60;
         if (elapsedMins < state.duration) {
@@ -119,6 +131,10 @@ async function syncActiveLockdownStateInner(userId?: string): Promise<void> {
           await deactivateLockdownInDb(activeUid);
           state = await getLockdownState(activeUid);
         }
+      } else if (state.duration !== null && state.duration !== undefined && (!Number.isFinite(state.duration) || state.duration < 0)) {
+        console.log("[lockdown] Invalid manual duration — deactivating in DB");
+        await deactivateLockdownInDb(activeUid);
+        state = await getLockdownState(activeUid);
       } else {
         manualActive = true;
       }
@@ -138,13 +154,16 @@ async function syncActiveLockdownStateInner(userId?: string): Promise<void> {
     const desiredMode: "none" | "timed" = desiredRemainingSecs !== null ? "timed" : "none";
     const manualStartStamp = manualActive ? (state.startedAt ?? null) : null;
 
+    const userChanged = lastSyncedUid !== null && lastSyncedUid !== activeUid;
+    lastSyncedUid = activeUid;
+
     const { isTauri } = await import("../../../shared/utils/tauri");
     if (!isTauri()) return;
 
     const { invoke } = await import("@tauri-apps/api/core");
 
     if (shouldBeBlocking) {
-      if (!wasBlocking) {
+      if (!wasBlocking || userChanged) {
         console.log("[lockdown] Starting Rust monitor:", combined);
         await invoke("start_lockdown_monitor", {
           blocklist: combined,
@@ -174,10 +193,7 @@ async function syncActiveLockdownStateInner(userId?: string): Promise<void> {
     } else if (wasBlocking) {
       console.log("[lockdown] Syncing to inactive — stopping Rust monitor");
       await invoke("stop_lockdown_monitor");
-      wasBlocking = false;
-      lastAppliedBlocklistJson = "";
-      lastRemainingMode = null;
-      lastManualStartedAt = null;
+      resetLockdownMonitorState();
       await hideBlockOverlayWindow();
     }
   } catch (err) {
@@ -196,13 +212,18 @@ export function activateLockdown(
     const activeUid = uid();
     const state = await getLockdownState(activeUid);
 
+    const normalizedDuration =
+      duration !== null && duration !== undefined
+        ? (Number.isFinite(duration) && duration >= 0 ? duration : 0)
+        : null;
+
     await updateDoc(doc(db, "users", activeUid), {
       "lockdown.active": true,
       "lockdown.startedAt": Date.now(),
-      "lockdown.duration": duration,
+      "lockdown.duration": normalizedDuration,
       "lockdown.blocklist": blocklist,
       "lockdown.totalSessions": (state.totalSessions || 0) + 1,
-      "lockdown.remainingSeconds": duration ? duration * 60 : null,
+      "lockdown.remainingSeconds": normalizedDuration !== null ? normalizedDuration * 60 : null,
     });
     console.log("[lockdown] DB updated — active: true");
 
@@ -239,7 +260,7 @@ export function resumeLockdownIfActive(userId?: string): Promise<boolean> {
       const activeUid = userId || uid();
       const state = await getLockdownState(activeUid);
       const hasSchedules = getActiveSchedules(state.schedules ?? []).length > 0;
-      const hasManual = Boolean(state.active && state.blocklist && state.blocklist.length > 0);
+      let hasManual = Boolean(state.active && state.blocklist && state.blocklist.length > 0);
       console.log(
         "[lockdown] resumeLockdownIfActive — manual:",
         hasManual,
@@ -247,16 +268,20 @@ export function resumeLockdownIfActive(userId?: string): Promise<boolean> {
         hasSchedules
       );
 
-      if (hasManual && state.duration && state.startedAt) {
+      if (hasManual && hasFiniteDuration(state.duration) && state.startedAt != null) {
         const elapsedMs = Date.now() - state.startedAt;
         const elapsed = elapsedMs / 1000 / 60;
 
-        if (elapsed >= state.duration) {
+        if (elapsedMs < 0) {
+          console.warn("[lockdown] Clock tampering detected on resume! Locking down.");
+        } else if (elapsed >= state.duration) {
           console.log("[lockdown] Duration expired — deactivating");
           await deactivateLockdownInDb(activeUid);
-        } else if (elapsedMs < 0 || elapsed > state.duration + 5) {
-          console.warn("[lockdown] Clock tampering detected on resume! Locking down.");
+          hasManual = false;
         }
+      } else if (hasManual && state.duration !== null && state.duration !== undefined && (!Number.isFinite(state.duration) || state.duration < 0)) {
+        await deactivateLockdownInDb(activeUid);
+        hasManual = false;
       }
 
       await syncActiveLockdownStateInner(activeUid);
@@ -265,6 +290,19 @@ export function resumeLockdownIfActive(userId?: string): Promise<boolean> {
       console.error("[lockdown] resumeLockdownIfActive FAILED:", err);
       return false;
     }
+  });
+}
+
+/**
+ * Handles Rust's `lockdown-expired` event cleanly:
+ * resets cached monitor flags (Rust already stopped the polling thread) and
+ * re-syncs so >24h manual sessions re-arm for their next chunk instead of
+ * deactivating prematurely, while truly expired sessions deactivate cleanly.
+ */
+export function handleLockdownExpired(userId?: string): Promise<void> {
+  return enqueueLockdownOp(async () => {
+    resetLockdownMonitorState();
+    await syncActiveLockdownStateInner(userId);
   });
 }
 

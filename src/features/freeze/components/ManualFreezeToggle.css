@@ -9,12 +9,35 @@
   border-radius: 6px;
 }
 
+.freeze-toggle--active {
+  border-color: rgba(var(--accent-rgb), 0.35);
+}
+
 .freeze-toggle__header {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
   color: var(--accent);
   margin-bottom: 16px;
+}
+
+.freeze-toggle__title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.freeze-toggle__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.freeze-toggle__btn-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .freeze-toggle__body {
@@ -39,9 +62,11 @@
 }
 
 .freeze-toggle__btn {
-  display: flex;
+  display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
+  min-height: 36px;
   padding: 8px 16px;
   background: transparent;
   color: var(--accent);
@@ -51,7 +76,7 @@
   font-size: 9px;
   letter-spacing: 1px;
   cursor: pointer;
-  transition: background 0.15s, color 0.15s;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
   white-space: nowrap;
   flex-shrink: 0;
 }

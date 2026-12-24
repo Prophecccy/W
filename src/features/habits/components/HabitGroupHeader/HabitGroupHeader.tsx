@@ -1,5 +1,8 @@
 import { useState, ReactNode } from "react";
-import { LucideIcon } from "../../../../shared/components/IconPicker/LucideIcon";
+import { AnimatePresence, motion } from "framer-motion";
+import { ChevronDown, ChevronRight } from "lucide-react";
+import { OdometerNumber } from "../../../../shared/components/OdometerNumber/OdometerNumber";
+import { ICON_BLUR_SWAP_VARIANTS, SPRING_LAYOUT } from "../../../../shared/constants/motion";
 import "./HabitGroupHeader.css";
 
 interface HabitGroupHeaderProps {
@@ -14,24 +17,49 @@ export function HabitGroupHeader({ title, defaultExpanded = true, children, coun
 
   return (
     <div className="habit-group-section">
-      <button 
+      <button
+        type="button"
         className="habit-group-header t-label"
-        onClick={() => setExpanded(!expanded)}
+        aria-expanded={expanded}
+        onClick={() => setExpanded((prev) => !prev)}
       >
         <div className="habit-group-header__left">
-          <LucideIcon name={expanded ? "ChevronDown" : "ChevronRight"} size={16} />
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.span
+              key={expanded ? "open" : "closed"}
+              variants={ICON_BLUR_SWAP_VARIANTS}
+              initial="initial"
+              animate="animate"
+              exit="exit"
+              className="habit-group-header__chevron"
+              aria-hidden="true"
+            >
+              {expanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+            </motion.span>
+          </AnimatePresence>
           <span>[ {title.toUpperCase()} ]</span>
         </div>
         {count !== undefined && (
-          <span className="habit-group-header__count">{count}</span>
+          <span className="habit-group-header__count">
+            <OdometerNumber value={count} />
+          </span>
         )}
       </button>
-      
-      {expanded && (
-        <div className="habit-group-content">
-          {children}
-        </div>
-      )}
+
+      <AnimatePresence initial={false}>
+        {expanded && (
+          <motion.div
+            key="content"
+            className="habit-group-content"
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: "auto" }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={SPRING_LAYOUT}
+          >
+            {children}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

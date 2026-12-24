@@ -20,7 +20,7 @@
         "width": 1200,
         "height": 800,
         "center": true,
-        "visible": true
+        "visible": false
       },
       {
         "label": "sticky-overlay",
@@ -92,10 +92,10 @@
     ],
 
     "security": {
-      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: https: data: blob:; font-src 'self' data:; connect-src 'self' https://accounts.google.com https://www.googleapis.com https://oauth2.googleapis.com https://github.com https://api.github.com https://api.groq.com https://huggingface.co https://*.huggingface.co https://cdn-lfs.huggingface.co https://hf.co https://*.hf.co https://cdn.jsdelivr.net;",
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; font-src 'self' data:; connect-src 'self' https://accounts.google.com https://www.googleapis.com https://oauth2.googleapis.com https://github.com https://api.github.com https://api.groq.com https://huggingface.co https://*.huggingface.co https://cdn-lfs.huggingface.co https://hf.co https://*.hf.co https://cdn.jsdelivr.net;",
       "assetProtocol": {
-        "enable": true,
-        "scope": ["$APPDATA/**", "$RESOURCE/**"]
+        "enable": false,
+        "scope": []
       }
     }
   },

@@ -940,3 +940,91 @@ Before submitting or approving any UI code:
 - [ ] **Zero Anti-Patterns**: Verified 0 rainbow meters, 0 heavy box outlines, 0 raw unsprung layout snaps.
 - [ ] **Automated Tests**: Does `npx vitest run` pass completely with 0 regressions?
 - [ ] **Type Safety**: Does `npx tsc --noEmit` exit with 0 errors?
+
+---
+
+## 9. W Motion & UX Craft Blueprint (Permanent Standard)
+
+> **Purpose:** Single source of truth derived from the 40 motion & UI/UX craft principles applied across every surface of W (Desktop, Web, Mobile, Timetable, Widget, Sticky Overlay, Tray Menu, Block Overlay, Todo Creator, Update HUD). Every future feature, modal, card, or page **must** follow this blueprint automatically.
+
+### 9.1 Velocity & Restraint Tiers (Anti-Spam Rule)
+
+| Tier | Scope | Timing / Feel | Mandatory Rule |
+|---|---|---|---|
+| **T0 — Hot Paths** | `CommandPalette` (`Ctrl+K`), `TrayMenuPage`, keyboard navigation, typing | `0–120ms` (`TRANSITION_HOT_PATH`) | **Frequency-of-use law.** NO `TextDecode`, NO `MagneticButton`, NO slow stagger, NO decorative blur sweeps. Instant responsiveness wins. |
+| **T1 — Everyday UI** | Tabs, toggles, cards, popovers, accordions, forms, lists, HUDs | `140–240ms`, centralized springs in `motion.ts` | GPU-composited only (`transform`, `opacity`, `clip-path`, `scaleX`/`scaleY`, `filter` when `low-graphics` is off). Subtle, crisp, zero wobble. |
+| **T2 — Signature Moments** | Lockout / Access Denied / Welcome Back / Sync Required reveals, Accent Wipe confirm, desktop `SleepTube` meniscus slosh, hero CTAs, 100% completion pulses | `300–800ms`, one-shot | Triggered **once per meaningful state transition**, never looping idly at rest, always gated behind `body.low-graphics` and `<MotionConfig reducedMotion="user">`. |
+
+### 9.2 Shared Reusable Primitives (`src/shared/` & `src/mobile/`)
+
+Always reuse these primitives instead of inventing one-off keyframes:
+
+| Primitive | Path | Use When |
+|---|---|---|
+| `<OdometerNumber />` | `src/shared/components/OdometerNumber/OdometerNumber.tsx` | Discrete numeric changes (streaks, fuel `%`, KPIs, counters, strike pip counts). Pass `instant={true}` while actively scrubbing sliders. |
+| `<TextDecode />` | `src/shared/components/TextDecode/TextDecode.tsx` | **T2 only:** `[ SYSTEM LOCKED ]`, `[ ACCESS DENIED ]`, `[ WELCOME BACK ]`, `[ SYNC REQUIRED ]`, decrypting header, login `[ W ]`. Never in lists, `Ctrl+K`, or timetable floors. |
+| `<CheckmarkDraw />` | `src/shared/components/CheckmarkDraw/CheckmarkDraw.tsx` | Stroke-drawn checkmarks on completion, selected swatches/cards, verified states, ready HUDs, and success toasts (`withCircle`, `pulse`). |
+| `<TactileToggle />` | `src/shared/components/TactileToggle/TactileToggle.tsx` | Boolean switches (`role="switch"` + knob squash/stretch + tactile audio + 44px+ mobile hit target). |
+| `<HoldToConfirmButton />` | `src/shared/components/HoldToConfirmButton/HoldToConfirmButton.tsx` | Destructive / irreversible actions (Delete, Wipe, Sign Out, Disable Strikes, Stop Lockdown, Copy Day overwrite). GPU `scaleX` fill + drain-back on early release. |
+| `<ProgressActionButton />` | `src/shared/components/ProgressActionButton/ProgressActionButton.tsx` | Async CTAs (Save, Sync, Backup, Export, Restore, Sign-In, Update). Determinate bar or spinner → `CheckmarkDraw` pulse → idle. |
+| `<Skeleton />` / `<SkeletonCard />` | `src/shared/components/Skeleton/Skeleton.tsx` | Route/panel loading matching final geometry (never bare `"LOADING..."` text or blank `null`). |
+| `<EmptyState />` | `src/shared/components/EmptyState/EmptyState.tsx` | Explains *why* empty and offers one clear next action CTA. |
+| `<MagneticButton />` | `src/shared/components/MagneticButton/MagneticButton.tsx` | **Max 4 desktop hero CTAs** (Sign-In, Onboarding Launch, WelcomeBack Resume, Windows Download). Auto-disabled on touch, `low-graphics`, and reduced motion. Swap (do not nest!) with `<ProgressActionButton />` while busy. |
+| `<SwipeActionRow />` | `src/mobile/components/SwipeActionRow/SwipeActionRow.tsx` | Mobile/touch horizontal swipe actions (`HabitCard`, `TodoCard`, `UndoHistory`) with explicit deadzone (`dx > dy * 1.6`). Never on `TimetablePage`, `StickyNote`, or `WidgetHabitCard`. |
+| `useAccentWipe()` | `src/shared/hooks/useAccentWipe.ts` | Radial View Transition wipe radiating from clicked swatch **only on commit** (never on live drag/preview). |
+| `useVelocityTilt()` | `src/shared/hooks/useVelocityTilt.ts` | Subtle rAF-only tilt on **floating slider value bubbles** (`WallpaperPicker`, `TimetablePage` preview clock bubble). Never on structural cards/slabs. |
+| `useScrollMemory()` | `src/shared/hooks/useScrollMemory.ts` | Preserves `scrollTop` across tabs, chapter switches, layouts, and mobile routes. |
+| Motion exports | `src/shared/constants/motion.ts` | `ELASTIC_PILL_TRANSITION`, `ORIGIN_MENU_VARIANTS`, `ICON_BLUR_SWAP_VARIANTS`, `MASK_REVEAL_VARIANTS`, `DELETE_COLLAPSE_VARIANTS`, `SHEET_MOBILE_VARIANTS`, `HOLD_POWER_EASE`, `TRANSITION_HOT_PATH`. (Existing 4 springs are frozen for `motion.test.ts`.) |
+| Global CSS helpers | `src/index.css` | `.scroll-fade-x`, `.scroll-fade-y` (mandatory on hidden-scrollbar overflow rails), `.prose-measure` (`max-width: 65ch; line-height: 1.6`), `.sr-only`. |
+
+### 9.3 The 40-Pattern Decision Matrix
+
+| Principle / Motion | Standard Rule in W |
+|---|---|
+| Toggle squash | `<TactileToggle />` on all switches. |
+| Hold to confirm | `<HoldToConfirmButton />` on destructive actions; GPU `scaleX` drain-back on card holds. |
+| Magnetic button | Hero CTAs only (desktop mouse). Never lists, nav, or touch. |
+| Elastic tab pill glide | Shared `layoutId` + `ELASTIC_PILL_TRANSITION` on segment tabs, day tabs, and nav pills. |
+| Skeleton handoff | Geometry-matched `<SkeletonCard />` / `<Skeleton />` with crossfade. |
+| Button to progress | `<ProgressActionButton />` on all async mutations/sync/export/upload. |
+| Origin-aware menu | `ORIGIN_MENU_VARIANTS` with `transform-origin` anchored to trigger/click point. |
+| Search expand | Expanding/clearable search bars in `ManualPage`, `IconPicker`, `LogbookPage`, timezone selector. Never bloat `Ctrl+K` trigger. |
+| Velocity tilt | Slider floating numeric bubble only. Never tilt building slabs or transparent windows. |
+| Liquid fill / slosh | Desktop vertical `SleepTube` SVG meniscus wave & Onboarding fuel demo only (`low-graphics` + widget excluded). No heart icons. |
+| Radial theme wipe | `useAccentWipe()` on accent color confirm only. |
+| Number odometer | `<OdometerNumber />` on discrete stat/counter updates (`instant` during scrub). |
+| Text decode | `<TextDecode />` on T2 signature reveals only. |
+| Drag lift | `Reorder.Group` subtle lift on `GroupManager`/`TodoForm` sub-todos; CSS-only `scale(1.02)` ref drag on `StickyNote`; border glow (no scale) on `TimetablePage` resize. |
+| Avatar / badge fan-out | Micro-spacing only where badges naturally crowd; never fake avatars. |
+| Toast stack | Single global `ToastProvider` (`MAX_STACK = 3`); desktop bottom-up, mobile top-down below header + swipe-to-dismiss + drain bar + focus/hover pause. |
+| Swipe actions | Touch-only `<SwipeActionRow />` with hold-cancelling deadzone; month/page swipe on `ActivityHeatmap`/`DiaryNotebookReader`; edge swipe-close on drawers. |
+| Checkmark draw | `<CheckmarkDraw />` on completions, selected swatches/cards, verified states. |
+| Carousel depth | `ActivityHeatmap` (desktop + mobile) and directional page turn in `DiaryNotebookReader`. Never on `TimetablePage` floors. |
+| Delete collapse | `AnimatePresence mode="popLayout"` + `DELETE_COLLAPSE_VARIANTS` (opacity/scale exit on absolute-positioned timetable slabs). |
+| Pulse to confirm | Brief one-shot border/check pulse on saves, syncs, edits, and 100% goals. |
+| Expand same element | `layout` / accordion morph on `HabitGroupHeader`, `PunishmentModal`, `TodoForm`, `DataSection` voice panel, `LockdownPage` presets. |
+| Crossfade icons w/ blur | `ICON_BLUR_SWAP_VARIANTS` on state flips (`Menu/X`, `Plus/X`, `Mic/Square/Loader`, `Bell/BellOff`, chevrons, toggles). |
+| Rubber band past edge | Camera pan/wheel overscroll spring-back in `TimetablePage`; pull resistance in `BottomSheet`. |
+| Reveal with masks | `MASK_REVEAL_VARIANTS` on signature overlays; `.scroll-fade-x`/`.scroll-fade-y` on clipped scroll containers. |
+| Stage the focus | Focus traps + `Escape` + focus restoration on every modal/drawer; subtle dim of non-lit slabs only on altitude hover/modal open in `TimetablePage`. |
+| Frequency of use | `CommandPalette` (`Ctrl+K`) stays T0 minimal; `ManualPage` puts chapter nav above export card. |
+| Fitts's Law | Minimum `44px` touch targets on `<=768px` (or invisible `::before` hit pads on dense desktop HUDs like `TimetablePage`). |
+| Hick's Law | One primary export trigger in `ManualPage`; deduplicated `<PresetPicker />` in `LockdownPage`. |
+| Doherty threshold (<400ms) | Optimistic updates on Habit/Todo actions (desktop + mobile), cached heatmap months, zero forced layout reflow in `TimetablePage` `rAF`. |
+| Main button same spot | Sticky bottom CTA footers across `OnboardingFlow`, `HabitForm`, `TodoForm`, `QuickAddSheet`, and consistent `PunishmentModal` footer. |
+| Labels above inputs | Semantic `<label htmlFor>` above every field (never placeholder-only). |
+| Errors explain the fix | Inline `role="alert"` + `aria-describedby` explaining *how* to resolve (no `alert()`, no silent swallows, no auto-clearing sync errors). |
+| Preserve scroll position | `useScrollMemory` across tabs/chapters/layouts/routes; `TimetablePage` camera stays put on edit/resize/delete. |
+| Show progress (multi-step) | `Step X of Y` + elastic progress bar in `OnboardingFlow`, `HabitForm`, `TodoForm`, `PunishmentModal`, `RadialTimePicker`, `WallpaperCropEditor`, `ManualPage` reader bar. |
+| Obvious selected states | Border + checkmark (`aria-checked`/`aria-pressed`) — never tint alone. |
+| Separate destructive actions | Spatially isolate Delete/Wipe/Reset/Sign Out from Save/Edit/Enable (`space-between`, sibling card, or hold-to-confirm). |
+| Empty states teach | `<EmptyState />` explaining context + primary action CTA. |
+| Explain disabled buttons | Visible helper text or `aria-describedby` / `title` telling *why* disabled (never silent opacity drop). |
+| Readable line length | `.prose-measure` (`max-width: 65ch; line-height: 1.6`) on `ManualPage`, `LogbookPage`, `TodoCard` descriptions, `DailyNote`, and card prose. |
+
+### 9.4 Mandatory Pre-Flight Gate (Future Changes)
+- [ ] `<MotionConfig reducedMotion="user">` stays mounted in `src/App.tsx`; all continuous/blur/wave effects honor `body.low-graphics`.
+- [ ] No `import React from 'react'` namespace imports; pure Vanilla CSS consuming `var(--accent)` / `var(--accent-rgb)` (zero hardcoded blue drift).
+- [ ] Mobile `<=768px` uses `SHEET_MOBILE_VARIANTS` for bottom-docked modals/sheets, `useDragControls` scoped to handle/header, and no CSS `:active` transform competing with Framer `whileTap`.
+- [ ] Transparent Tauri windows (`WidgetApp`, `StickyNote`, `TrayMenuPage`, `TodoCreatorPage`, `BlockOverlay`) maintain zero mid-drag React state updates, `shadow: false`, `transparentRoutes` exact-pathname matching, and `TrayMenuPage` empty SSR / zero `background-position:`.
+- [ ] Preserve all test contracts (`motion.test.ts`, `DailyNote.test.ts`, `security.test.ts`, `TrayMenuPage.test.ts`, `timetableUtils.test.ts`).

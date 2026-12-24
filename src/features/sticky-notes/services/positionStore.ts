@@ -25,13 +25,36 @@ const STORAGE_KEY_PLACEMENTS = "w_sticky_placements";
 // Local-only persistence: remembers note placements and monitor context
 // across PC restarts without sending coordinates to cloud.
 
+function isFiniteCoord(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function sanitizePlacement(raw: any): StickyPlacement | null {
+  if (!raw || typeof raw !== "object" || !isFiniteCoord(raw.x) || !isFiniteCoord(raw.y)) {
+    return null;
+  }
+  const placement: StickyPlacement = { ...raw, x: raw.x, y: raw.y };
+  if (placement.relativeX !== undefined && !isFiniteCoord(placement.relativeX)) {
+    delete placement.relativeX;
+  }
+  if (placement.relativeY !== undefined && !isFiniteCoord(placement.relativeY)) {
+    delete placement.relativeY;
+  }
+  return placement;
+}
+
 export function loadPlacementsLocal(): PlacementMap {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_PLACEMENTS);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return parsed as PlacementMap;
+        const clean: PlacementMap = {};
+        for (const [id, entry] of Object.entries(parsed)) {
+          const valid = sanitizePlacement(entry);
+          if (valid) clean[id] = valid;
+        }
+        return clean;
       }
     }
   } catch (e) {
@@ -49,12 +72,17 @@ export function loadPlacementsLocal(): PlacementMap {
 
 export function savePlacementsLocal(placements: PlacementMap): void {
   try {
-    localStorage.setItem(STORAGE_KEY_PLACEMENTS, JSON.stringify(placements));
-    // Also mirror to legacy key for backwards compatibility
+    const cleanPlacements: PlacementMap = {};
     const posMap: PositionMap = {};
     for (const [id, p] of Object.entries(placements)) {
-      posMap[id] = { x: p.x, y: p.y };
+      const valid = sanitizePlacement(p);
+      if (valid) {
+        cleanPlacements[id] = valid;
+        posMap[id] = { x: valid.x, y: valid.y };
+      }
     }
+    localStorage.setItem(STORAGE_KEY_PLACEMENTS, JSON.stringify(cleanPlacements));
+    // Also mirror to legacy key for backwards compatibility
     localStorage.setItem(STORAGE_KEY_POS, JSON.stringify(posMap));
   } catch (e) {
     console.error("Failed to save sticky placements locally:", e);
@@ -62,8 +90,10 @@ export function savePlacementsLocal(placements: PlacementMap): void {
 }
 
 export function saveStickyPlacementLocal(todoId: string, placement: StickyPlacement): void {
+  const valid = sanitizePlacement(placement);
+  if (!valid) return;
   const placements = loadPlacementsLocal();
-  placements[todoId] = placement;
+  placements[todoId] = valid;
   savePlacementsLocal(placements);
 }
 
@@ -73,7 +103,13 @@ export function loadPositions(): PositionMap {
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return parsed as PositionMap;
+      const clean: PositionMap = {};
+      for (const [id, entry] of Object.entries(parsed)) {
+        if (entry && typeof entry === "object" && isFiniteCoord((entry as any).x) && isFiniteCoord((entry as any).y)) {
+          clean[id] = { x: (entry as any).x, y: (entry as any).y };
+        }
+      }
+      return clean;
     }
     return {};
   } catch {
@@ -83,14 +119,26 @@ export function loadPositions(): PositionMap {
 
 export function savePositionsLocal(positions: PositionMap): void {
   try {
-    localStorage.setItem(STORAGE_KEY_POS, JSON.stringify(positions));
+    const clean: PositionMap = {};
+    for (const [id, entry] of Object.entries(positions)) {
+      if (entry && isFiniteCoord(entry.x) && isFiniteCoord(entry.y)) {
+        clean[id] = { x: entry.x, y: entry.y };
+      }
+    }
+    localStorage.setItem(STORAGE_KEY_POS, JSON.stringify(clean));
   } catch (e) {
     console.error("Failed to save sticky positions locally:", e);
   }
 }
 
 export function savePositionLocal(todoId: string, pos: { x: number; y: number }): void {
-  saveStickyPlacementLocal(todoId, { x: pos.x, y: pos.y });
+  if (!isFiniteCoord(pos.x) || !isFiniteCoord(pos.y)) return;
+  const existing = loadPlacementsLocal()[todoId];
+  saveStickyPlacementLocal(todoId, {
+    ...(existing ?? {}),
+    x: pos.x,
+    y: pos.y,
+  });
 }
 
 export function removePositionLocal(todoId: string): void {

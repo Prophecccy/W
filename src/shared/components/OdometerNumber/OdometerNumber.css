@@ -1,0 +1,49 @@
+.odometer-number {
+  display: inline-flex;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.odometer-number__visual {
+  display: inline-flex;
+  align-items: center;
+}
+
+.odometer-number__slot {
+  display: inline-flex;
+  align-items: flex-start;
+  height: 1.1em;
+  line-height: 1.1em;
+  overflow: hidden;
+  position: relative;
+  vertical-align: baseline;
+}
+
+.odometer-number__strip {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  align-self: flex-start;
+  height: auto;
+  will-change: transform;
+}
+
+.odometer-number__digit,
+.odometer-number__static {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 1.1em;
+  line-height: 1.1em;
+  box-sizing: border-box;
+}
+
+.odometer-number__digit {
+  flex: 0 0 1.1em;
+  height: 1.1em;
+}
+
+.odometer-number__static {
+  flex: 0 0 auto;
+}

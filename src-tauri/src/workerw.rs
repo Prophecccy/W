@@ -4,23 +4,22 @@
 
 #[cfg(target_os = "windows")]
 mod platform {
-    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
     use windows::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, SetWindowLongPtrW, GetWindowLongPtrW,
-        GWL_EXSTYLE, GWLP_HWNDPARENT, SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE, SWP_NOZORDER,
-        WS_EX_TOOLWINDOW, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
-        HWND_BOTTOM,
+        GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect, IsWindowVisible,
+        SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWLP_HWNDPARENT, GW_HWNDNEXT,
+        HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
 
-    /// Pushes a window to the bottom of the Z-order and hides it from Alt+Tab.
-    /// The window remains a normal top-level window — fully draggable, clickable.
-    pub fn pin_to_bottom(hwnd: isize) -> Result<(), String> {
+    /// Configures a window's extended styles for desktop bottom-pinning without altering Z-order.
+    pub fn configure_desktop_styles(hwnd: isize) {
         unsafe {
             let target = HWND(hwnd as *mut _);
 
             // 1. Break parent/owner linkage so the window is completely unowned.
             // An owned window cannot sink below its owner in the Win32 Z-order.
-            // Breaking ownership allows the window to freely sit at HWND_BOTTOM (desktop wallpaper layer).
             SetWindowLongPtrW(target, GWLP_HWNDPARENT, 0);
 
             // 2. Add WS_EX_TOOLWINDOW to hide from Alt+Tab and taskbar without needing an owner.
@@ -28,17 +27,143 @@ mod platform {
             // Clear WS_EX_APPWINDOW to ensure it does not appear on the taskbar.
             let ex_style = GetWindowLongPtrW(target, GWL_EXSTYLE);
             let new_style = (ex_style as u32 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) & !WS_EX_APPWINDOW.0;
-            SetWindowLongPtrW(target, GWL_EXSTYLE, new_style as isize);
-
-            // 3. Push to bottom of Z-order (behind all applications, directly above desktop)
-            SetWindowPos(
-                target,
-                HWND_BOTTOM,
-                0, 0, 0, 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            ).map_err(|e| format!("SetWindowPos failed: {e}"))?;
+            if new_style != ex_style as u32 {
+                SetWindowLongPtrW(target, GWL_EXSTYLE, new_style as isize);
+            }
         }
-        Ok(())
+    }
+
+    /// Returns true for hidden, cloaked, zero-sized, or desktop shell (Progman/WorkerW) windows
+    /// that may legitimately sit below bottom-pinned desktop overlays.
+    unsafe fn is_desktop_shell_or_ignored(hwnd: HWND) -> bool {
+        if !IsWindowVisible(hwnd).as_bool() {
+            return true;
+        }
+
+        let mut cloaked: u32 = 0;
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut std::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        )
+        .is_ok()
+            && cloaked != 0
+        {
+            return true;
+        }
+
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_err()
+            || rect.right <= rect.left
+            || rect.bottom <= rect.top
+        {
+            return true;
+        }
+
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if (ex_style & WS_EX_TOOLWINDOW.0) != 0 {
+            return true;
+        }
+
+        let mut class_buf = [0u16; 64];
+        let len = GetClassNameW(hwnd, &mut class_buf) as usize;
+        if len > 0 {
+            let name = String::from_utf16_lossy(&class_buf[..len]);
+            if matches!(
+                name.as_str(),
+                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+            ) {
+                return true;
+            }
+        }
+
+        false
+    }
+
+    /// Scans downwards from `hwnd` in Z-order.
+    /// Returns `(has_normal_app_below, saw_other_below)`.
+    unsafe fn scan_below(hwnd: HWND, other: Option<HWND>) -> (bool, bool) {
+        let mut saw_other = false;
+        let mut cur = GetWindow(hwnd, GW_HWNDNEXT).unwrap_or(HWND(std::ptr::null_mut()));
+        for _ in 0..2048 {
+            if cur.0.is_null() {
+                break;
+            }
+            if Some(cur) == other {
+                saw_other = true;
+            } else if !is_desktop_shell_or_ignored(cur) {
+                return (true, saw_other);
+            }
+            cur = GetWindow(cur, GW_HWNDNEXT).unwrap_or(HWND(std::ptr::null_mut()));
+        }
+        (false, saw_other)
+    }
+
+    /// Ensures `[Normal Apps] -> widget -> sticky-overlay -> Desktop` without ever using
+    /// `HWND_NOTOPMOST` or a topmost `GW_HWNDPREV` HWND when repositioning `widget`.
+    pub fn ensure_desktop_zorder(widget_hwnd: Option<isize>, sticky_hwnd: Option<isize>) {
+        unsafe {
+            let w_hwnd = widget_hwnd
+                .map(|h| HWND(h as *mut _))
+                .filter(|h| IsWindowVisible(*h).as_bool());
+            let s_hwnd = sticky_hwnd
+                .map(|h| HWND(h as *mut _))
+                .filter(|h| IsWindowVisible(*h).as_bool());
+
+            match (w_hwnd, s_hwnd) {
+                (Some(w), Some(s)) => {
+                    let (widget_has_normal_below, sticky_is_below_widget) = scan_below(w, Some(s));
+                    if widget_has_normal_below {
+                        // Place widget at the very bottom (below all normal apps), then place
+                        // sticky-overlay immediately behind widget.
+                        let _ = SetWindowPos(
+                            w,
+                            HWND_BOTTOM,
+                            0, 0, 0, 0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                        let _ = SetWindowPos(
+                            s,
+                            w,
+                            0, 0, 0, 0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                    } else if !sticky_is_below_widget {
+                        // Widget is already below all normal apps; tuck sticky-overlay directly behind it.
+                        let _ = SetWindowPos(
+                            s,
+                            w,
+                            0, 0, 0, 0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                    }
+                }
+                (Some(w), None) => {
+                    let (has_normal_below, _) = scan_below(w, None);
+                    if has_normal_below {
+                        let _ = SetWindowPos(
+                            w,
+                            HWND_BOTTOM,
+                            0, 0, 0, 0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                    }
+                }
+                (None, Some(s)) => {
+                    let (has_normal_below, _) = scan_below(s, None);
+                    if has_normal_below {
+                        let _ = SetWindowPos(
+                            s,
+                            HWND_BOTTOM,
+                            0, 0, 0, 0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                    }
+                }
+                (None, None) => {}
+            }
+        }
     }
 
     /// Removes the bottom-pinning and restores normal Alt+Tab visibility.
@@ -105,15 +230,17 @@ pub fn embed_widget_in_desktop(
     {
         if let Some(widget_window) = app.get_webview_window("widget") {
             if let Ok(hwnd) = widget_window.hwnd() {
-                let _ = platform::pin_to_bottom(hwnd.0 as isize);
+                platform::configure_desktop_styles(hwnd.0 as isize);
             }
         }
-        
+
         if let Some(sticky_window) = app.get_webview_window("sticky-overlay") {
             if let Ok(hwnd) = sticky_window.hwnd() {
-                let _ = platform::pin_to_bottom(hwnd.0 as isize);
+                platform::configure_desktop_styles(hwnd.0 as isize);
             }
         }
+
+        let _ = pin_widget_bottom_inner(&app);
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -149,42 +276,21 @@ pub fn detach_widget_from_desktop(
     Ok(())
 }
 
-/// Internal helper to re-pin widget and sticky overlay to bottom of Z-order.
+/// Internal helper to re-pin widget and sticky overlay to bottom of Z-order
+/// while keeping `widget` deterministically above `sticky-overlay` without swapping.
 pub(crate) fn pin_widget_bottom_inner(app: &tauri::AppHandle) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            SetWindowPos, SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE, HWND_BOTTOM,
-        };
-        use windows::Win32::Foundation::HWND;
+        let widget_hwnd = app
+            .get_webview_window("widget")
+            .and_then(|w| w.hwnd().ok())
+            .map(|h| h.0 as isize);
+        let sticky_hwnd = app
+            .get_webview_window("sticky-overlay")
+            .and_then(|w| w.hwnd().ok())
+            .map(|h| h.0 as isize);
 
-        if let Some(widget_window) = app.get_webview_window("widget") {
-            if let Ok(hwnd) = widget_window.hwnd() {
-                unsafe {
-                    let target = HWND(hwnd.0 as *mut _);
-                    let _ = SetWindowPos(
-                        target,
-                        HWND_BOTTOM,
-                        0, 0, 0, 0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                    );
-                }
-            }
-        }
-        
-        if let Some(sticky_window) = app.get_webview_window("sticky-overlay") {
-            if let Ok(hwnd) = sticky_window.hwnd() {
-                unsafe {
-                    let target = HWND(hwnd.0 as *mut _);
-                    let _ = SetWindowPos(
-                        target,
-                        HWND_BOTTOM,
-                        0, 0, 0, 0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                    );
-                }
-            }
-        }
+        platform::ensure_desktop_zorder(widget_hwnd, sticky_hwnd);
     }
 
     Ok(())
@@ -241,7 +347,7 @@ pub fn start_desktop_zorder_guard(app: tauri::AppHandle) {
         use windows::Win32::Foundation::HWND;
         use windows::Win32::UI::WindowsAndMessaging::{
             GetForegroundWindow, SetWindowPos, GetSystemMetrics,
-            HWND_BOTTOM, SWP_NOMOVE, SWP_NOSIZE, SWP_NOACTIVATE, SWP_NOZORDER,
+            SWP_NOACTIVATE, SWP_NOZORDER,
             SM_CMONITORS, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
         };
         use std::sync::atomic::Ordering;
@@ -274,15 +380,17 @@ pub fn start_desktop_zorder_guard(app: tauri::AppHandle) {
                     last_virt_screen = (vx, vy, vcx, vcy);
 
                     // Resize sticky-overlay to cover the new virtual desktop spanning all monitors
-                    if let Some(sticky_win) = app.get_webview_window("sticky-overlay") {
-                        if let Ok(shwnd) = sticky_win.hwnd() {
-                            unsafe {
-                                let _ = SetWindowPos(
-                                    HWND(shwnd.0 as *mut _),
-                                    HWND(0 as *mut _),
-                                    vx, vy, vcx, vcy,
-                                    SWP_NOZORDER | SWP_NOACTIVATE,
-                                );
+                    if vcx > 0 && vcy > 0 {
+                        if let Some(sticky_win) = app.get_webview_window("sticky-overlay") {
+                            if let Ok(shwnd) = sticky_win.hwnd() {
+                                unsafe {
+                                    let _ = SetWindowPos(
+                                        HWND(shwnd.0 as *mut _),
+                                        HWND(0 as *mut _),
+                                        vx, vy, vcx, vcy,
+                                        SWP_NOZORDER | SWP_NOACTIVATE,
+                                    );
+                                }
                             }
                         }
                     }
@@ -297,7 +405,7 @@ pub fn start_desktop_zorder_guard(app: tauri::AppHandle) {
                 // ── 2. Skip Z-order defense during active drag ────────────────────────
                 let now = crate::now_ms();
                 let last_move = crate::LAST_MOVE_EVENT_MS.load(Ordering::Relaxed);
-                if now.saturating_sub(last_move) < 600 {
+                if now.saturating_sub(last_move) < 600 || crate::sticky_overlay::is_sticky_drag_mode() {
                     continue;
                 }
 
@@ -316,27 +424,7 @@ pub fn start_desktop_zorder_guard(app: tauri::AppHandle) {
 
                 // If foreground window is not the widget itself, ensure widget and sticky are at HWND_BOTTOM
                 if !is_fg_widget && !is_fg_sticky {
-                    if let Some(h) = widget_hwnd {
-                        unsafe {
-                            let _ = SetWindowPos(
-                                HWND(h.0 as *mut _),
-                                HWND_BOTTOM,
-                                0, 0, 0, 0,
-                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                            );
-                        }
-                    }
-
-                    if let Some(h) = sticky_hwnd {
-                        unsafe {
-                            let _ = SetWindowPos(
-                                HWND(h.0 as *mut _),
-                                HWND_BOTTOM,
-                                0, 0, 0, 0,
-                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                            );
-                        }
-                    }
+                    let _ = pin_widget_bottom_inner(&app);
                 }
             }
         });

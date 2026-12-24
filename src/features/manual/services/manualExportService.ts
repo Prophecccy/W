@@ -1,4 +1,7 @@
 import { MANUAL_CHAPTERS, ManualChapter } from "../data/manualContent";
+import packageJson from "../../../../package.json";
+import { formatAppVersion } from "../../../shared/utils/version";
+import { isTauri } from "../../../shared/utils/tauri";
 
 /**
  * Compiles the entire in-app manual into a single structured, high-density plain-text file
@@ -6,11 +9,13 @@ import { MANUAL_CHAPTERS, ManualChapter } from "../data/manualContent";
  */
 export function generateLLMManualContent(): string {
   const generatedDate = new Date().toISOString().split("T")[0];
+  const appVersion = packageJson.version;
+  const displayVersion = formatAppVersion(appVersion);
 
   const header = `================================================================================
 W COMMAND CENTER — OFFICIAL MANUAL & AI ASSISTANT KNOWLEDGE BASE
 ================================================================================
-VERSION: 1.8.5 (Tactical Release)
+VERSION: ${appVersion} (${displayVersion} — Tactical Release)
 GENERATED ON: ${generatedDate}
 FORMAT: Optimized LLM Prompt & Grounding Knowledge Base
 
@@ -121,25 +126,24 @@ export async function exportManualForLLM(): Promise<boolean> {
   const content = generateLLMManualContent();
   const filename = `W_COMMAND_CENTER_MANUAL_FOR_LLM.txt`;
 
-  try {
-    const { save } = await import("@tauri-apps/plugin-dialog");
-    const { writeTextFile } = await import("@tauri-apps/plugin-fs");
-
-    const filePath = await save({
-      defaultPath: filename,
-      filters: [{ name: "Text File", extensions: ["txt"] }],
-    });
-
-    if (filePath) {
-      await writeTextFile(filePath, content);
-      return true;
-    }
-    return false;
-  } catch (err) {
-    console.warn("Tauri file dialog unavailable, falling back to browser download:", err);
+  if (!isTauri()) {
     triggerBrowserDownload(content, filename, "text/plain;charset=utf-8");
     return true;
   }
+
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  const { writeTextFile } = await import("@tauri-apps/plugin-fs");
+
+  const filePath = await save({
+    defaultPath: filename,
+    filters: [{ name: "Text File", extensions: ["txt"] }],
+  });
+
+  if (filePath) {
+    await writeTextFile(filePath, content);
+    return true;
+  }
+  return false;
 }
 
 function triggerBrowserDownload(content: string, filename: string, mimeType: string) {
@@ -151,5 +155,5 @@ function triggerBrowserDownload(content: string, filename: string, mimeType: str
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

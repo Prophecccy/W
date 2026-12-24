@@ -1,12 +1,23 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, PointerEvent } from "react";
 import { motion, AnimatePresence } from "framer-motion";
+import { AlertTriangle, Check, ShieldCheck } from "lucide-react";
 import { useAuthContext } from "../context";
 import { createUserDoc } from "../services/userService";
 import { useNavigate } from "react-router-dom";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useToast } from "../../../shared/components/Toast/Toast";
 import { TimeInput } from "../../../shared/components/RadialTimePicker/TimeInput";
-import { SPRING_TACTILE, SPRING_POP } from "../../../shared/constants/motion";
+import { OdometerNumber } from "../../../shared/components/OdometerNumber/OdometerNumber";
+import { MagneticButton } from "../../../shared/components/MagneticButton/MagneticButton";
+import {
+  ProgressActionButton,
+  ProgressActionState,
+} from "../../../shared/components/ProgressActionButton/ProgressActionButton";
+import {
+  ELASTIC_PILL_TRANSITION,
+  SPRING_TACTILE,
+  SPRING_POP,
+} from "../../../shared/constants/motion";
 import {
   playMechanicalClick,
   playSubtleThud,
@@ -36,19 +47,23 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
 
   // Step 2: Interactive Strike State
   const [demoStrikes, setDemoStrikes] = useState(2);
+  const [breachShakeKey, setBreachShakeKey] = useState(0);
 
   // Step 3: Calibration Parameters
   const [wakeTime, setWakeTime] = useState("07:00");
   const [sleepTime, setSleepTime] = useState("23:00");
   const [resetTime, setResetTime] = useState("04:00");
+  const [securityMode, setSecurityMode] = useState<"standard" | "vault">("standard");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [launchState, setLaunchState] = useState<ProgressActionState>("idle");
 
-  const handleDrag = (e: React.PointerEvent) => {
+  const handleDrag = (e: PointerEvent) => {
     if (
       e.target instanceof Element &&
       (e.target.closest("button") || e.target.closest("input") || e.target.closest("a"))
-    )
+    ) {
       return;
+    }
     try {
       getCurrentWindow().startDragging();
     } catch {
@@ -62,6 +77,7 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
 
     if (nextStrikes >= 5) {
       playLockLatch();
+      setBreachShakeKey((prev) => prev + 1);
     } else {
       playSubtleThud();
       playMilestoneChirp();
@@ -69,8 +85,9 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
   };
 
   const handleCompleteSetup = async () => {
-    if (!user) return;
+    if (!user || isSubmitting) return;
     setIsSubmitting(true);
+    setLaunchState("busy");
     playCompletionSound();
     try {
       const defaultTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -83,17 +100,24 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
       });
 
       console.log("[OnboardingFlow] User initialized:", newDoc.uid);
+      setLaunchState("success");
       await new Promise((resolve) => setTimeout(resolve, 350));
 
       if (onComplete) {
         await onComplete();
       }
 
-      navigate("/");
-      showToast("[ SYSTEM INITIALIZED ] - Operational parameters active.");
+      if (securityMode === "vault") {
+        navigate("/settings?tab=security");
+        showToast("[ SYSTEM INITIALIZED ] — Set up your encrypted Vault credentials.");
+      } else {
+        navigate("/");
+        showToast("[ SYSTEM INITIALIZED ] - Operational parameters active.");
+      }
     } catch (err) {
       console.error("[OnboardingFlow] Setup failed:", err);
       showToast("Error establishing preferences. Please retry.");
+      setLaunchState("error");
       setIsSubmitting(false);
     }
   };
@@ -131,7 +155,6 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         // Fallback to web routing
       }
     }
-    // Web environment: check if user already has an existing user profile (e.g. restored from cloud)
     if (user) {
       try {
         const { getUserDoc } = await import("../services/userService");
@@ -147,7 +170,6 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         console.warn("[OnboardingFlow] Check user doc error:", err);
       }
     }
-    // No profile exists, sign out to login screen
     try {
       await signOut();
       navigate("/login");
@@ -155,6 +177,8 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
       console.error(e);
     }
   };
+
+  const progressRatio = step / 3;
 
   return (
     <div className="onboarding-flow" onPointerDown={handleDrag}>
@@ -171,14 +195,31 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
       </div>
 
       <div className="onboarding-flow__container">
-        {/* Progress Stepper Pills */}
-        <div className="onboarding-flow__stepper">
-          {[1, 2, 3].map((s) => (
-            <div
-              key={s}
-              className={`onboarding-flow__stepper-pill ${s <= step ? "stepper-pill--active" : ""}`}
+        {/* Elastic 3-Stage Progress Bar */}
+        <div
+          className="onboarding-flow__stepper"
+          role="progressbar"
+          aria-valuemin={1}
+          aria-valuemax={3}
+          aria-valuenow={step}
+          aria-label={`Onboarding stage ${step} of 3`}
+        >
+          <div className="onboarding-flow__stepper-track">
+            <motion.div
+              className="onboarding-flow__stepper-fill"
+              initial={false}
+              animate={{ scaleX: progressRatio }}
+              transition={ELASTIC_PILL_TRANSITION}
             />
-          ))}
+          </div>
+          <div className="onboarding-flow__stepper-ticks">
+            {[1, 2, 3].map((s) => (
+              <span
+                key={s}
+                className={`onboarding-flow__stepper-pill ${s <= step ? "stepper-pill--active" : ""}`}
+              />
+            ))}
+          </div>
         </div>
 
         {/* Dynamic Header */}
@@ -197,7 +238,7 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         </header>
 
         {/* Dynamic Kinetic Stage Views */}
-        <div className="onboarding-flow__content">
+        <div className="onboarding-flow__content scroll-fade-y">
           <AnimatePresence mode="wait">
             {/* ─── STAGE 1: WAKING FUEL GAUGE DEMO ─── */}
             {step === 1 && (
@@ -217,16 +258,20 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
                         demoFuel <= 20 ? "fuel--critical" : ""
                       }`}
                     >
-                      {demoFuel}% {demoFuel <= 20 ? "CRITICAL" : "OPERATIONAL"}
+                      <OdometerNumber value={demoFuel} suffix="%" />{" "}
+                      <span>{demoFuel <= 20 ? "CRITICAL" : "OPERATIONAL"}</span>
                     </span>
                   </div>
 
                   <div className="onboarding-fuel-track">
                     <motion.div
                       className={`onboarding-fuel-fill ${demoFuel <= 20 ? "fill--critical" : ""}`}
-                      animate={{ width: `${demoFuel}%` }}
+                      initial={false}
+                      animate={{ scaleX: demoFuel / 100 }}
                       transition={SPRING_TACTILE}
-                    />
+                    >
+                      <span className="onboarding-fuel-wave" aria-hidden="true" />
+                    </motion.div>
                   </div>
                 </div>
 
@@ -235,36 +280,29 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
                     SIMULATE DAILY BURN RATE:
                   </span>
                   <div className="onboarding-pill-row">
-                    <button
-                      type="button"
-                      className={`onboarding-pill-btn ${demoFuel === 100 ? "pill--selected" : ""}`}
-                      onClick={() => {
-                        playMechanicalClick();
-                        setDemoFuel(100);
-                      }}
-                    >
-                      [ 100% WAKE ]
-                    </button>
-                    <button
-                      type="button"
-                      className={`onboarding-pill-btn ${demoFuel === 50 ? "pill--selected" : ""}`}
-                      onClick={() => {
-                        playMechanicalClick();
-                        setDemoFuel(50);
-                      }}
-                    >
-                      [ 50% MIDDAY ]
-                    </button>
-                    <button
-                      type="button"
-                      className={`onboarding-pill-btn ${demoFuel === 15 ? "pill--selected" : ""}`}
-                      onClick={() => {
-                        playSubtleThud();
-                        setDemoFuel(15);
-                      }}
-                    >
-                      [ 15% NIGHT ]
-                    </button>
+                    {[
+                      { value: 100, label: "100% WAKE", thud: false },
+                      { value: 50, label: "50% MIDDAY", thud: false },
+                      { value: 15, label: "15% NIGHT", thud: true },
+                    ].map((preset) => {
+                      const selected = demoFuel === preset.value;
+                      return (
+                        <button
+                          key={preset.value}
+                          type="button"
+                          aria-pressed={selected}
+                          className={`onboarding-pill-btn ${selected ? "pill--selected" : ""}`}
+                          onClick={() => {
+                            if (preset.thud) playSubtleThud();
+                            else playMechanicalClick();
+                            setDemoFuel(preset.value);
+                          }}
+                        >
+                          {selected && <Check size={12} className="onboarding-pill-check" aria-hidden="true" />}
+                          <span>[ {preset.label} ]</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               </motion.div>
@@ -280,8 +318,16 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
                 exit={{ opacity: 0, y: -12 }}
                 transition={SPRING_TACTILE}
               >
-                <div
+                <motion.div
+                  key={breachShakeKey}
                   className={`onboarding-strike-box ${demoStrikes >= 5 ? "strike-box--breach" : ""}`}
+                  initial={false}
+                  animate={
+                    demoStrikes >= 5
+                      ? { x: [0, -6, 6, -4, 4, -2, 0] }
+                      : { x: 0 }
+                  }
+                  transition={{ duration: 0.36, ease: [0.16, 1, 0.3, 1] }}
                 >
                   <div className="onboarding-strike-meta">
                     <span className="t-label">[ PENALTY TELEMETRY ]</span>
@@ -290,7 +336,7 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
                         demoStrikes >= 4 ? "count--alert" : ""
                       }`}
                     >
-                      {demoStrikes} / 5 STRIKES
+                      <OdometerNumber value={demoStrikes} /> / 5 STRIKES
                     </span>
                   </div>
 
@@ -301,6 +347,7 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
                         <motion.button
                           key={i}
                           type="button"
+                          aria-pressed={isArmed}
                           className={`onboarding-strike-cell ${isArmed ? "strike-cell--armed" : ""}`}
                           whileTap={{ scale: 0.92 }}
                           transition={SPRING_POP}
@@ -314,11 +361,16 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
                   </div>
 
                   <p className="onboarding-strike-status t-meta">
-                    {demoStrikes >= 5
-                      ? "⚠ FULL LOCKDOWN TRIGGERED: PENANCE MODAL ENFORCED."
-                      : "TAP STRIKE CELLS TO TEST THE BREACH WARNING SYSTEM."}
+                    {demoStrikes >= 5 ? (
+                      <span className="onboarding-strike-breach-text">
+                        <AlertTriangle size={12} aria-hidden="true" />
+                        <span>FULL LOCKDOWN TRIGGERED: PENANCE MODAL ENFORCED.</span>
+                      </span>
+                    ) : (
+                      "TAP STRIKE CELLS TO TEST THE BREACH WARNING SYSTEM."
+                    )}
                   </p>
-                </div>
+                </motion.div>
               </motion.div>
             )}
 
@@ -334,27 +386,93 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
               >
                 <div className="onboarding-time-grid">
                   <div className="onboarding-time-card">
-                    <label className="t-label">[ WAKE TIME ]</label>
+                    <label htmlFor="onboarding-wake-time" className="t-label">
+                      [ WAKE TIME ]
+                    </label>
                     <span className="t-meta">START FUEL DRAIN</span>
-                    <TimeInput value={wakeTime} onChange={(v) => setWakeTime(v)} />
+                    <TimeInput id="onboarding-wake-time" value={wakeTime} onChange={(v) => setWakeTime(v)} />
                   </div>
 
                   <div className="onboarding-time-card">
-                    <label className="t-label">[ BED TIME ]</label>
+                    <label htmlFor="onboarding-bed-time" className="t-label">
+                      [ BED TIME ]
+                    </label>
                     <span className="t-meta">EMPTY FUEL CEILING</span>
-                    <TimeInput value={sleepTime} onChange={(v) => setSleepTime(v)} />
+                    <TimeInput id="onboarding-bed-time" value={sleepTime} onChange={(v) => setSleepTime(v)} />
                   </div>
                 </div>
 
                 <div className="onboarding-reset-row">
-                  <label className="t-label">[ DAILY RESET TIME ]</label>
+                  <label htmlFor="onboarding-reset-time" className="t-label">
+                    [ DAILY RESET TIME ]
+                  </label>
                   <span className="t-meta">DEFAULT: 04:00 AM ROLLOVER</span>
-                  <TimeInput value={resetTime} onChange={(v) => setResetTime(v)} />
+                  <TimeInput id="onboarding-reset-time" value={resetTime} onChange={(v) => setResetTime(v)} />
+                </div>
+
+                {/* Optional Signal-style Security Mode Choice */}
+                <div className="onboarding-reset-row" role="group" aria-label="Security mode">
+                  <span className="t-label">[ SECURITY MODE — OPTIONAL ]</span>
+                  <div className="onboarding-pill-row">
+                    {(
+                      [
+                        {
+                          id: "standard",
+                          label: "STANDARD",
+                          desc: "Default convenience. Change anytime in Settings.",
+                        },
+                        {
+                          id: "vault",
+                          label: "ENCRYPTED VAULT",
+                          desc: "Set up 5-word passphrase + Recovery Key after launch.",
+                        },
+                      ] as const
+                    ).map((opt) => {
+                      const selected = securityMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          aria-pressed={selected}
+                          className={`onboarding-pill-btn ${selected ? "pill--selected" : ""}`}
+                          onClick={() => {
+                            playMechanicalClick();
+                            setSecurityMode(opt.id);
+                          }}
+                          style={{
+                            flex: "1 1 180px",
+                            display: "flex",
+                            flexDirection: "column",
+                            alignItems: "flex-start",
+                            gap: 4,
+                            padding: "10px 12px",
+                            textAlign: "left",
+                            minHeight: 44,
+                          }}
+                        >
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                            {selected ? (
+                              <Check size={12} className="onboarding-pill-check" aria-hidden="true" />
+                            ) : opt.id === "vault" ? (
+                              <ShieldCheck size={12} aria-hidden="true" />
+                            ) : null}
+                            <span>[ {opt.label} ]</span>
+                          </span>
+                          <span className="t-meta" style={{ fontSize: "9px", textTransform: "none" }}>
+                            {opt.desc}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 {/* Authentication / Authorization Gate */}
                 {!user && (
                   <div className="onboarding-auth-gate">
+                    <p id="onboarding-launch-hint" className="onboarding-launch-hint t-meta">
+                      Sign in with Google above to unlock Command Center launch.
+                    </p>
                     <button
                       type="button"
                       className="onboarding-google-btn t-label"
@@ -380,7 +498,7 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
           </AnimatePresence>
         </div>
 
-        {/* High-Contrast Tactical Navigation Footer */}
+        {/* Sticky Unified Navigation Footer */}
         <footer className="onboarding-flow__footer">
           {step > 1 ? (
             <button
@@ -417,17 +535,29 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
             >
               {step === 1 ? "[ NEXT: STRIKES → ]" : "[ NEXT: CALIBRATE → ]"}
             </motion.button>
-          ) : (
-            <motion.button
-              type="button"
-              className="onboarding-nav-btn onboarding-nav-btn--launch t-label"
-              whileTap={{ scale: 0.96 }}
-              transition={SPRING_TACTILE}
+          ) : launchState !== "idle" ? (
+            <ProgressActionButton
+              state={launchState}
+              busyLabel="[ INITIALIZING... ]"
+              successLabel="[ LAUNCHED ]"
+              errorLabel="[ RETRY LAUNCH ]"
               onClick={handleCompleteSetup}
-              disabled={!user || isSubmitting}
+              disabled={!user}
+              ariaDescribedBy={!user ? "onboarding-launch-hint" : undefined}
+              className="onboarding-nav-btn onboarding-nav-btn--launch t-label"
             >
-              {isSubmitting ? "[ INITIALIZING SYSTEM... ]" : "[ LAUNCH COMMAND CENTER ]"}
-            </motion.button>
+              [ LAUNCH COMMAND CENTER ]
+            </ProgressActionButton>
+          ) : (
+            <MagneticButton
+              className="onboarding-nav-btn onboarding-nav-btn--launch t-label"
+              onClick={handleCompleteSetup}
+              disabled={!user}
+              ariaDescribedBy={!user ? "onboarding-launch-hint" : undefined}
+              strength={4}
+            >
+              [ LAUNCH COMMAND CENTER ]
+            </MagneticButton>
           )}
         </footer>
       </div>

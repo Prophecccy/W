@@ -28,18 +28,29 @@ export interface RiskScoreMap {
 // ─── Persistence Helpers ──────────────────────────────────────────
 const getWarningKey = (resetTime?: string) => `w_risk_warnings_${getToday(undefined, resetTime)}`;
 
+const readWarnedIds = (resetTime?: string): string[] => {
+  try {
+    const raw = localStorage.getItem(getWarningKey(resetTime));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
 const hasWarned = (habitId: string, resetTime?: string) => {
-  const key = getWarningKey(resetTime);
-  const warnedIds = JSON.parse(localStorage.getItem(key) || "[]");
-  return warnedIds.includes(habitId);
+  return readWarnedIds(resetTime).includes(habitId);
 };
 
 const markWarned = (habitId: string, resetTime?: string) => {
   const key = getWarningKey(resetTime);
-  const warnedIds = JSON.parse(localStorage.getItem(key) || "[]");
+  const warnedIds = readWarnedIds(resetTime);
   if (!warnedIds.includes(habitId)) {
     warnedIds.push(habitId);
-    localStorage.setItem(key, JSON.stringify(warnedIds));
+    try {
+      localStorage.setItem(key, JSON.stringify(warnedIds));
+    } catch {}
   }
 };
 
@@ -59,44 +70,66 @@ export function useRiskEngine(
   const [riskScores, setRiskScores] = useState<RiskScoreMap>({});
   const historicalLogsRef = useRef<HabitLog[]>([]);
   const lastQueryTimeRef = useRef<number>(0);
+  const habitsRef = useRef<Habit[]>(habits);
+  const todayLogRef = useRef<HabitLog | null>(todayLog);
+  const userDocRef = useRef(userDoc);
+  const mountedRef = useRef(true);
+
+  habitsRef.current = habits;
+  todayLogRef.current = todayLog;
+  userDocRef.current = userDoc;
 
   // ─── Core calculation cycle ─────────────────────────────────────
-  const runCycle = useCallback(async () => {
-    if (!userDoc || habits.length === 0) return;
+  const runCycle = useCallback(async (isCancelled?: () => boolean) => {
+    const currentUserDoc = userDocRef.current;
+    const currentHabits = habitsRef.current;
+    const currentTodayLog = todayLogRef.current;
+    if (!currentUserDoc || currentHabits.length === 0) return;
 
-    const resetTime = userDoc.settings.dailyResetTime || "04:00";
+    const resetTime = currentUserDoc.settings.dailyResetTime || "04:00";
     const today = getToday(undefined, resetTime);
-    const weeklyResetDay = userDoc.settings.weeklyResetDay ?? 1;
+    const yesterday = subtractDays(today, 1);
+    const weeklyResetDay = currentUserDoc.settings.weeklyResetDay ?? 1;
 
     // 1. Filter to uncompleted, scheduled, active habits (exclude limiters)
-    const uncompleted = habits.filter((h) => {
+    const activeHabitIds = currentHabits
+      .filter((h) => h.isActive && !h.isArchived)
+      .map((h) => h.id);
+
+    const uncompleted = currentHabits.filter((h) => {
       if (!h.isActive) return false;
       if (h.type === "limiter") return false;
       if (!isHabitScheduledToday(h, today, weeklyResetDay)) return false;
-      const logEntry = todayLog?.habits?.[h.id];
+      const logEntry = currentTodayLog?.habits?.[h.id];
       return !logEntry?.completed;
     });
 
     if (uncompleted.length === 0) {
-      setRiskScores({});
+      if (mountedRef.current && !isCancelled?.()) {
+        setRiskScores({});
+      }
       return;
     }
 
-    // 2. Fetch historical logs (throttled duplicate reads: only allow a database read once every 15 seconds)
+    // 2. Fetch historical logs through yesterday (throttled: once per 15s, timestamp updated only on success)
     const nowTime = Date.now();
     const needsFetch = nowTime - lastQueryTimeRef.current >= 15000 || historicalLogsRef.current.length === 0;
-    
+
     let historicalLogs = historicalLogsRef.current;
     if (needsFetch) {
       try {
-        lastQueryTimeRef.current = nowTime;
         const startDate = subtractDays(today, LOOKBACK_DAYS);
-        historicalLogs = await getLogRange(startDate, today);
-        historicalLogsRef.current = historicalLogs;
+        const fetched = await getLogRange(startDate, yesterday);
+        if (!mountedRef.current || isCancelled?.()) return;
+        historicalLogs = fetched;
+        historicalLogsRef.current = fetched;
+        lastQueryTimeRef.current = nowTime;
       } catch (err) {
         console.warn("[RiskEngine] Failed to fetch historical logs:", err);
       }
     }
+
+    if (!mountedRef.current || isCancelled?.()) return;
 
     // 3. Calculate scores
     const now = new Date();
@@ -109,7 +142,8 @@ export function useRiskEngine(
         resetTime,
         uncompleted.length,
         weeklyResetDay,
-        now
+        now,
+        activeHabitIds
       );
 
       newScores[habit.id] = result.score;
@@ -138,25 +172,42 @@ export function useRiskEngine(
         const nudge = getRandomNudge(scenario, habit.title);
 
         if (
-          userDoc.settings.notifications && 
-          userDoc.settings.predictiveWarnings !== false &&
-          userDoc.settings.strikeSystemEnabled !== false
+          currentUserDoc.settings.notifications &&
+          currentUserDoc.settings.predictiveWarnings !== false &&
+          currentUserDoc.settings.strikeSystemEnabled !== false
         ) {
           sendNotification("[ W: STRIKE RISK ]", nudge).catch(() => {}); // non-critical
         }
       }
     }
 
-    setRiskScores(newScores);
-  }, [habits, todayLog, userDoc]);
+    if (mountedRef.current && !isCancelled?.()) {
+      setRiskScores(newScores);
+    }
+  }, []);
 
-  // ─── Polling interval ───────────────────────────────────────────
+  // Re-evaluate when dependencies change
   useEffect(() => {
-    // Run immediately on mount / dependency change
-    runCycle();
+    let cancelled = false;
+    runCycle(() => cancelled).catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [habits, todayLog, userDoc, runCycle]);
 
-    const interval = setInterval(runCycle, POLL_INTERVAL_MS);
-    return () => clearInterval(interval);
+  // Stable polling interval decoupled from state churn
+  useEffect(() => {
+    mountedRef.current = true;
+    let cancelled = false;
+    const interval = setInterval(() => {
+      runCycle(() => cancelled).catch(() => {});
+    }, POLL_INTERVAL_MS);
+
+    return () => {
+      cancelled = true;
+      mountedRef.current = false;
+      clearInterval(interval);
+    };
   }, [runCycle]);
 
   return riskScores;

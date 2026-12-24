@@ -83,3 +83,18 @@
   color: var(--strike-red, #E8736C);
   text-shadow: 0 0 10px rgba(232, 115, 108, 0.5);
 }
+
+.stats-deck__stat-value--pulse {
+  color: #4ade80;
+  text-shadow: 0 0 12px rgba(74, 222, 128, 0.55);
+  animation: statsCompletePulse 1.8s ease-in-out infinite;
+}
+
+@keyframes statsCompletePulse {
+  0%, 100% { opacity: 0.9; transform: scale(1); }
+  50% { opacity: 1; transform: scale(1.06); }
+}
+
+body.low-graphics .stats-deck__stat-value--pulse {
+  animation: none !important;
+}

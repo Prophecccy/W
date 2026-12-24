@@ -1,12 +1,14 @@
-import { useState, ReactNode } from "react";
+import { useState, useEffect, useMemo, type ReactNode } from "react";
 import { useLocation } from "react-router-dom";
-import { Plus, Search } from "lucide-react";
-import { motion } from "framer-motion";
+import { Plus, Search, X } from "lucide-react";
+import { AnimatePresence, motion } from "framer-motion";
 import { MobileNav } from "../../shared/components/MobileNav/MobileNav";
 import { QuickAddSheet } from "../components/QuickAddSheet/QuickAddSheet";
+import { OdometerNumber } from "../../shared/components/OdometerNumber/OdometerNumber";
+import { useScrollMemory } from "../../shared/hooks/useScrollMemory";
 import { useTimeLeft } from "../../features/dashboard/hooks/useTimeLeft";
-import { User } from "../../shared/types";
-import { SPRING_TACTILE } from "../../shared/constants/motion";
+import type { User } from "../../shared/types";
+import { ICON_BLUR_SWAP_VARIANTS, SPRING_TACTILE } from "../../shared/constants/motion";
 import { playMechanicalClick, playSubtleThud } from "../../shared/services/tactileAudioService";
 import "./MobileLayout.css";
 
@@ -34,6 +36,23 @@ export function MobileLayout({
   const location = useLocation();
   const isDashboard = location.pathname === "/";
 
+  const { ref: scrollRef } = useScrollMemory<HTMLElement>(`mobile-route:${location.pathname}`);
+
+  const platformTag = useMemo(() => {
+    if (typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent)) {
+      return "ANDROID";
+    }
+    return "MOBILE";
+  }, []);
+
+  useEffect(() => {
+    const openQuickAdd = () => {
+      if (!isLocked) setQuickAddOpen(true);
+    };
+    window.addEventListener("w:open-quick-add", openQuickAdd);
+    return () => window.removeEventListener("w:open-quick-add", openQuickAdd);
+  }, [isLocked]);
+
   const timeLeft = useTimeLeft(
     userDoc?.settings?.wakeUpTime || "07:00",
     userDoc?.settings?.bedTime || "23:00"
@@ -41,6 +60,7 @@ export function MobileLayout({
 
   const strikeCount = strikes?.current ?? userDoc?.strikes?.current ?? 0;
   const isStrikeEnabled = userDoc?.settings?.strikeSystemEnabled ?? true;
+  const fuelPct = Math.max(0, Math.min(100, Math.round(timeLeft.percent)));
 
   return (
     <div className="mobile-shell">
@@ -48,12 +68,18 @@ export function MobileLayout({
       <header className="mobile-shell__header">
         <div className="mobile-shell__brand">
           <span className="mobile-shell__logo">[ W ]</span>
-          <span className="mobile-shell__build-tag">ANDROID</span>
+          <span className="mobile-shell__build-tag">{platformTag}</span>
         </div>
 
         <div className="mobile-shell__telemetry-pill">
           <span className="mobile-shell__fuel-val">
-            {timeLeft.phase === "sleeping" ? "[ SLEEP ]" : `[ ${Math.round(timeLeft.percent)}% FUEL ]`}
+            {timeLeft.phase === "sleeping" ? (
+              "[ SLEEP ]"
+            ) : (
+              <>
+                [ <OdometerNumber value={fuelPct} suffix="%" /> FUEL ]
+              </>
+            )}
           </span>
         </div>
 
@@ -70,14 +96,14 @@ export function MobileLayout({
               }}
               aria-label="Search and Commands"
             >
-              <Search size={17} strokeWidth={2} />
+              <Search size={18} strokeWidth={2} aria-hidden="true" />
             </motion.button>
           )}
         </div>
       </header>
 
       {/* ─── Main Touch Viewport Scroll Container ─── */}
-      <main className="mobile-shell__content" id="mobile-main-scroll">
+      <main ref={scrollRef} className="mobile-shell__content" id="mobile-main-scroll">
         {children}
       </main>
 
@@ -90,11 +116,36 @@ export function MobileLayout({
           transition={SPRING_TACTILE}
           onClick={() => {
             playSubtleThud();
-            setQuickAddOpen(true);
+            setQuickAddOpen((prev) => !prev);
           }}
-          aria-label="Quick Add Protocol or Directive"
+          aria-label={quickAddOpen ? "Close quick add sheet" : "Quick Add Habit or Todo"}
+          aria-expanded={quickAddOpen}
         >
-          <Plus size={22} strokeWidth={2.5} />
+          <AnimatePresence mode="wait" initial={false}>
+            {quickAddOpen ? (
+              <motion.span
+                key="close"
+                className="mobile-shell__fab-icon"
+                variants={ICON_BLUR_SWAP_VARIANTS}
+                initial="initial"
+                animate="animate"
+                exit="exit"
+              >
+                <X size={22} strokeWidth={2.5} aria-hidden="true" />
+              </motion.span>
+            ) : (
+              <motion.span
+                key="plus"
+                className="mobile-shell__fab-icon"
+                variants={ICON_BLUR_SWAP_VARIANTS}
+                initial="initial"
+                animate="animate"
+                exit="exit"
+              >
+                <Plus size={22} strokeWidth={2.5} aria-hidden="true" />
+              </motion.span>
+            )}
+          </AnimatePresence>
         </motion.button>
       )}
 

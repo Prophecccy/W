@@ -47,14 +47,31 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
   checkForUpdates: async (manual = false) => {
     if (!isTauri()) return;
 
+    const currentPhase = get().phase;
+    if (
+      currentPhase === 'checking' ||
+      currentPhase === 'downloading' ||
+      currentPhase === 'ready'
+    ) {
+      return;
+    }
+
     try {
-      set({ phase: 'checking' });
+      set({
+        phase: 'checking',
+        ...(manual ? { dismissed: false, error: null } : {}),
+      });
 
       // Dynamic import — never bundled into browser builds
       const { check } = await import('@tauri-apps/plugin-updater');
       const update = await check();
 
+      const oldRef = get().updateRef;
       if (update) {
+        const isNewerVersion = get().updateInfo?.version !== update.version;
+        if (oldRef && oldRef !== update && typeof oldRef.close === 'function') {
+          oldRef.close().catch(() => {});
+        }
         set({
           updateRef: update,
           updateInfo: {
@@ -62,9 +79,19 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
             body: update.body || null,
           },
           phase: 'available',
+          error: null,
+          dismissed: manual || isNewerVersion ? false : get().dismissed,
         });
       } else {
-        set({ phase: 'idle' });
+        if (oldRef && typeof oldRef.close === 'function') {
+          oldRef.close().catch(() => {});
+        }
+        set({
+          phase: 'idle',
+          updateRef: null,
+          updateInfo: null,
+          error: null,
+        });
         if (manual) {
           window.dispatchEvent(new CustomEvent('w:toast', { detail: '[ ALREADY UP TO DATE ]' }));
         }
@@ -80,8 +107,38 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
   },
 
   startUpdate: async () => {
-    const { updateRef, phase } = get();
-    if (!updateRef || phase !== 'available') return;
+    let { updateRef, phase } = get();
+    if (phase !== 'available' && phase !== 'error') return;
+
+    if (!updateRef) {
+      if (!isTauri()) return;
+      try {
+        set({ phase: 'checking', error: null, dismissed: false });
+        const { check } = await import('@tauri-apps/plugin-updater');
+        const freshUpdate = await check();
+        if (!freshUpdate) {
+          set({ phase: 'idle', updateRef: null, updateInfo: null });
+          return;
+        }
+        updateRef = freshUpdate;
+        set({
+          updateRef: freshUpdate,
+          updateInfo: {
+            version: freshUpdate.version,
+            body: freshUpdate.body || null,
+          },
+          phase: 'available',
+        });
+      } catch (err) {
+        console.error('[Evolution Protocol] Update re-check failed:', err);
+        set({
+          error: 'Update check failed. Try again later.',
+          phase: 'error',
+          progress: null,
+        });
+        return;
+      }
+    }
 
     try {
       // Safety flush: ensure all notes are saved to $APPDATA disk and GDrive before updating
@@ -99,14 +156,6 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
         console.warn('[Evolution Protocol] Pre-update GDrive sync failed:', err);
       }
 
-      // Tell Rust to allow window closing so the installer can close W
-      try {
-        const { invoke } = await import('@tauri-apps/api/core');
-        await invoke('allow_app_close');
-      } catch (err) {
-        console.warn('[Evolution Protocol] Failed to call allow_app_close:', err);
-      }
-
       set({ phase: 'downloading', error: null });
 
       let downloadedBytes = 0;
@@ -115,20 +164,23 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
       await updateRef.downloadAndInstall((event: any) => {
         switch (event.event) {
           case 'Started':
-            totalBytes = event.data?.contentLength || 1;
+            totalBytes = event.data?.contentLength || 0;
             set({ progress: { downloaded: 0, total: totalBytes, percent: 0 } });
             break;
-          case 'Progress':
+          case 'Progress': {
             downloadedBytes += event.data?.chunkLength || 0;
-            const percent = Math.min(
-              Math.round((downloadedBytes / totalBytes) * 100),
-              100
-            );
+            const percent =
+              totalBytes > 0
+                ? Math.min(Math.round((downloadedBytes / totalBytes) * 100), 100)
+                : 0;
             set({ progress: { downloaded: downloadedBytes, total: totalBytes, percent } });
             break;
-          case 'Finished':
-            set({ progress: { downloaded: totalBytes, total: totalBytes, percent: 100 } });
+          }
+          case 'Finished': {
+            const finalTotal = totalBytes > 0 ? totalBytes : downloadedBytes;
+            set({ progress: { downloaded: finalTotal, total: finalTotal, percent: 100 } });
             break;
+          }
         }
       });
 
@@ -151,6 +203,14 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
         await flushAllNotesToDisk();
       } catch (err) {
         console.warn('[Evolution Protocol] Pre-reboot notes flush failed:', err);
+      }
+
+      // Tell Rust to allow window closing right before relaunch so failed downloads never unlock close
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        await invoke('allow_app_close');
+      } catch (err) {
+        console.warn('[Evolution Protocol] Failed to call allow_app_close:', err);
       }
 
       const { relaunch } = await import('@tauri-apps/plugin-process');

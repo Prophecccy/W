@@ -1,0 +1,2436 @@
+.timetable-page {
+  height: 100%;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-base);
+  user-select: none;
+}
+
+/* ── Top Tactical Bar ── */
+.timetable-topbar {
+  flex: none;
+  min-height: 54px;
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: rgba(14, 15, 20, 0.9);
+  backdrop-filter: blur(12px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  z-index: 20;
+}
+
+.timetable-topbar__left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.timetable-days {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.timetable-day-btn {
+  position: relative;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 5px 9px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+  font-variant-numeric: tabular-nums;
+}
+
+.timetable-day-btn:hover {
+  border-color: var(--text-secondary);
+  color: var(--text-primary);
+}
+
+.timetable-day-btn.active {
+  border-color: transparent;
+  color: var(--accent);
+}
+
+.timetable-day-btn__pill {
+  position: absolute;
+  inset: 0;
+  border-radius: 3px;
+  border: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  z-index: 0;
+  pointer-events: none;
+}
+
+.timetable-day-btn__label {
+  position: relative;
+  z-index: 1;
+}
+
+.timetable-topbar__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.timetable-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 6px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease, opacity 0.15s ease;
+}
+
+.timetable-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.timetable-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.timetable-btn__swap {
+  display: inline-block;
+}
+
+.timetable-btn--primary {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.timetable-btn--on {
+  border-color: #4ade80;
+  color: #4ade80;
+  background: rgba(74, 222, 128, 0.08);
+}
+
+.timetable-btn--edit-active {
+  border-color: #f59e0b;
+  color: #f59e0b;
+  background: rgba(245, 158, 11, 0.12);
+}
+
+/* ── City Viewport Stage ── */
+.timetable-stage {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+  transition: background 0.8s ease;
+}
+
+.timetable-stage.panning {
+  cursor: grabbing;
+}
+
+.timetable-sky-stars {
+  position: absolute;
+  inset: 0;
+  background-image:
+    radial-gradient(rgba(255, 255, 255, 0.25) 1px, transparent 1px),
+    radial-gradient(rgba(91, 141, 239, 0.28) 1px, transparent 1px);
+  background-size: 85px 85px, 140px 140px;
+  background-position: 12px 24px, 54px 72px;
+  pointer-events: none;
+  z-index: 0;
+  transition: opacity 0.8s ease;
+}
+
+.timetable-ambient-tint {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  transition: background 0.8s ease;
+}
+
+.timetable-horizon-glow {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 38%;
+  pointer-events: none;
+  z-index: 4;
+  transition: background 0.8s ease;
+}
+
+/* ── Grounded Parallax Background Skyline ── */
+.timetable-skyline-layer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 100%;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.timetable-skyline-far {
+  z-index: 2;
+  opacity: 0.55;
+}
+
+.timetable-skyline-mid {
+  z-index: 3;
+  opacity: 0.85;
+}
+
+.timetable-skyline-skirt {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -400px;
+  height: 404px;
+  background: rgba(8, 10, 15, 0.96);
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.timetable-bg-tower {
+  position: absolute;
+  bottom: 0;
+  background: linear-gradient(180deg, rgba(16, 20, 30, 0.92) 0%, rgba(8, 10, 15, 0.98) 100%);
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  border-left: 1px solid rgba(255, 255, 255, 0.04);
+  border-right: 1px solid rgba(255, 255, 255, 0.04);
+}
+
+.timetable-bg-antenna {
+  position: absolute;
+  top: -30px;
+  left: 50%;
+  width: 2px;
+  height: 30px;
+  margin-left: -1px;
+  background: linear-gradient(to top, rgba(255, 255, 255, 0.22), transparent);
+}
+
+.timetable-bg-antenna::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #e8736c;
+  box-shadow: 0 0 8px #e8736c;
+}
+
+.timetable-bg-windows {
+  position: absolute;
+  inset: 14px 10px 18px;
+  background-image:
+    linear-gradient(to right, rgba(91, 141, 239, 0.14) 2px, transparent 2px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.06) 2px, transparent 2px);
+  background-size: 16px 18px;
+  opacity: 0.45;
+}
+
+/* ── Hero Center Building ── */
+.timetable-camera-rig {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 500px;
+  margin-left: -250px;
+  transform-origin: center top;
+  will-change: transform;
+  z-index: 10;
+}
+
+.timetable-building-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 44px;
+}
+
+.timetable-roof-crown {
+  width: 472px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.timetable-roof-spire {
+  width: 3px;
+  height: 46px;
+  background: linear-gradient(to top, var(--accent), transparent);
+  position: relative;
+}
+
+.timetable-roof-spire::before {
+  content: "";
+  position: absolute;
+  top: -4px;
+  left: -3px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #4ade80;
+  box-shadow: 0 0 12px #4ade80;
+}
+
+.timetable-roof-penthouse {
+  width: 320px;
+  height: 22px;
+  background: rgba(18, 20, 28, 0.94);
+  border: 1px solid var(--border-subtle);
+  border-bottom: none;
+  border-radius: 4px 4px 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  color: var(--accent);
+}
+
+.timetable-roof-cornice {
+  width: 488px;
+  height: 10px;
+  background: linear-gradient(90deg, rgba(18, 20, 28, 0.95), rgba(40, 48, 68, 0.95), rgba(18, 20, 28, 0.95));
+  border: 1px solid var(--border-subtle);
+  border-radius: 3px 3px 0 0;
+}
+
+.timetable-body-row {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+}
+
+/* ── Graduated Depth Meter (1h / 30m / 15m) ── */
+.timetable-depth-meter {
+  position: absolute;
+  left: -98px;
+  top: 0;
+  bottom: 0;
+  width: 84px;
+  border-right: 2px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  pointer-events: none;
+}
+
+.timetable-depth-tick {
+  position: absolute;
+  right: 0;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.timetable-depth-stroke {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.timetable-depth-tick--hour {
+  color: var(--text-secondary);
+  font-size: 10px;
+}
+
+.timetable-depth-tick--hour .timetable-depth-stroke {
+  width: 22px;
+  height: 1.5px;
+  background: color-mix(in srgb, var(--accent) 70%, transparent);
+}
+
+.timetable-depth-tick--half .timetable-depth-stroke {
+  width: 13px;
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.timetable-depth-tick--quarter .timetable-depth-stroke {
+  width: 7px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.timetable-depth-needle {
+  position: absolute;
+  left: 0;
+  right: -12px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  transform: translateY(-50%);
+  z-index: 12;
+  transition: top 0.25s ease-out;
+}
+
+.timetable-depth-pill {
+  background: #4ade80;
+  color: #090a0e;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  padding: 2px 5px;
+  border-radius: 3px;
+  margin-right: 5px;
+  box-shadow: 0 0 10px rgba(74, 222, 128, 0.65);
+}
+
+.timetable-depth-line {
+  width: 12px;
+  height: 2px;
+  background: #4ade80;
+}
+
+/* ── Building Frame & Floors ── */
+.timetable-building-frame {
+  position: relative;
+  width: 500px;
+  padding: 0;
+  background: rgba(14, 16, 22, 0.92);
+  backdrop-filter: blur(12px);
+  border-left: 2px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  border-right: 2px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.85);
+}
+
+/* ── Empty Architectural Void Slots (06:00–24:00) ── */
+.timetable-empty-void {
+  position: absolute;
+  left: 14px;
+  right: 64px;
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(255, 255, 255, 0.012) 0px,
+    rgba(255, 255, 255, 0.012) 10px,
+    transparent 10px,
+    transparent 20px
+  );
+  border: 1px dashed rgba(255, 255, 255, 0.12);
+  border-radius: 5px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  z-index: 2;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.timetable-empty-void:hover {
+  background: rgba(255, 255, 255, 0.03);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.timetable-empty-void.is-tiny {
+  flex-direction: row;
+  gap: 6px;
+}
+
+.timetable-empty-void__meta {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+}
+
+.timetable-empty-void__cta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  background: rgba(14, 16, 22, 0.85);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  padding: 5px 12px;
+  border-radius: 4px;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.timetable-empty-void.is-tiny .timetable-empty-void__cta {
+  font-size: 9px;
+  padding: 2px 7px;
+}
+
+.timetable-empty-void:hover .timetable-empty-void__cta {
+  background: var(--accent);
+  color: #090a0e;
+}
+
+.timetable-elevator-shaft {
+  position: absolute;
+  right: 8px;
+  top: 0;
+  bottom: 0;
+  width: 50px;
+  background: rgba(6, 7, 11, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 5px;
+  overflow: hidden;
+  z-index: 12;
+}
+
+.timetable-elevator-car {
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  height: 62px;
+  background: linear-gradient(180deg, rgba(226, 242, 255, 0.88), rgba(168, 218, 255, 0.72));
+  border: 1.5px solid #4ade80;
+  border-radius: 4px;
+  box-shadow: 0 0 18px rgba(74, 222, 128, 0.45), inset 0 0 10px rgba(255, 255, 255, 0.45);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 0;
+  overflow: visible;
+  pointer-events: auto;
+  cursor: default;
+  transition: top 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* ── Searchlight Helicopter ── */
+.timetable-chopper-rig {
+  position: absolute;
+  right: -182px;
+  width: 164px;
+  height: 86px;
+  pointer-events: none;
+  z-index: 16;
+  transition: top 0.85s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.timetable-chopper-bob {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  animation: ttChopperHover 3.2s ease-in-out infinite;
+}
+
+@keyframes ttChopperHover {
+  0%, 100% { transform: translateY(0px) rotate(-1.5deg); }
+  50% { transform: translateY(-6px) rotate(1.2deg); }
+}
+
+.timetable-chopper-rotor {
+  transform-origin: 92px 20px;
+  animation: ttRotorSpin 0.16s linear infinite;
+}
+
+@keyframes ttRotorSpin {
+  0% { transform: scaleX(1); opacity: 0.9; }
+  50% { transform: scaleX(0.18); opacity: 0.45; }
+  100% { transform: scaleX(1); opacity: 0.9; }
+}
+
+.timetable-chopper-beam {
+  position: absolute;
+  left: 43px;
+  top: 41px;
+  width: 315px;
+  height: 108px;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.11) 58%,
+    rgba(255, 255, 255, 0.28) 100%
+  );
+  clip-path: polygon(100% 3%, 0% 0%, 0% 100%, 100% 8%);
+  filter: blur(1px);
+  pointer-events: none;
+}
+
+/* ── Architectural Floor-Bar Loading Skeleton ── */
+.timetable-skeleton-tower {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.timetable-skeleton-floor {
+  position: absolute;
+  left: 14px;
+  right: 64px;
+  padding: 12px 14px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  border-left: 4px solid rgba(255, 255, 255, 0.12);
+  background: rgba(20, 24, 34, 0.72);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+}
+
+.timetable-skeleton-floor__meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ── Floor Slabs (Zero pop-up / zero scale jump on scroll) ── */
+.timetable-slab {
+  position: absolute;
+  left: 14px;
+  right: 64px;
+  background: rgba(20, 24, 34, 0.96);
+  border: 1px solid var(--border-subtle);
+  border-left: 4px solid var(--slab-color, var(--accent));
+  border-radius: 6px;
+  padding: 12px 14px 10px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  overflow: hidden;
+  z-index: 6;
+  cursor: pointer;
+  transition: border-color 0.15s ease, opacity 0.18s ease, box-shadow 0.18s ease;
+}
+
+.timetable-stage.is-focus-staged .timetable-slab:not(.is-stage-lit) {
+  opacity: 0.4;
+}
+
+.timetable-slab.is-compact {
+  padding: 6px 12px;
+}
+
+.timetable-slab.is-compact .timetable-slab-title {
+  margin-top: 2px;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Expand compact slabs only when selected, hovered, focused, or actively resized so neighbors stay legible */
+.timetable-stage.edit-mode .timetable-slab.is-compact.is-selected-slab,
+.timetable-stage.edit-mode .timetable-slab.is-compact:hover,
+.timetable-stage.edit-mode .timetable-slab.is-compact:focus-within,
+.timetable-stage.edit-mode .timetable-slab.is-compact.is-resizing {
+  height: auto !important;
+  min-height: 78px;
+  z-index: 16;
+  overflow: visible;
+  background: rgba(20, 24, 34, 0.99);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.72);
+}
+
+.timetable-stage.edit-mode .timetable-slab.is-compact:not(.is-selected-slab):not(:hover):not(:focus-within):not(.is-resizing) .timetable-slab-controls {
+  display: none;
+}
+
+/* Subtle drag-lift outline/glow during resize (zero scale) */
+.timetable-slab.is-resizing {
+  z-index: 18;
+  border-color: var(--slab-color, var(--accent));
+  box-shadow:
+    0 0 0 1px var(--slab-color, var(--accent)),
+    0 12px 28px rgba(0, 0, 0, 0.72);
+}
+
+/* One-shot border pulse-to-confirm after add/edit */
+.timetable-slab.is-confirmed-pulse {
+  animation: ttSlabConfirmPulse 0.85s ease-out 1;
+}
+
+@keyframes ttSlabConfirmPulse {
+  0% {
+    border-color: var(--slab-color, var(--accent));
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--slab-color, var(--accent)) 65%, transparent);
+  }
+  45% {
+    border-color: var(--slab-color, var(--accent));
+    box-shadow:
+      0 0 0 4px color-mix(in srgb, var(--slab-color, var(--accent)) 24%, transparent),
+      0 0 18px color-mix(in srgb, var(--slab-color, var(--accent)) 32%, transparent);
+  }
+  100% {
+    border-color: var(--border-subtle);
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.timetable-slab:hover {
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.timetable-slab.is-live-now {
+  border-color: rgba(255, 240, 180, 0.6);
+  background: linear-gradient(
+    90deg,
+    rgba(255, 232, 150, 0.1) 0%,
+    rgba(74, 222, 128, 0.06) 48%,
+    rgba(255, 255, 255, 0.02) 95%
+  );
+}
+
+.timetable-slab-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.timetable-slab-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.timetable-slab-sync-btn {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.05em;
+  padding: 2px 6px;
+  border-radius: 3px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.timetable-stage.edit-mode .timetable-slab-sync-btn {
+  opacity: 1;
+}
+
+.timetable-slab-sync-btn:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.timetable-slab-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.timetable-floor-num {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border-subtle);
+  padding: 2px 6px;
+  border-radius: 3px;
+}
+
+.timetable-slab-time {
+  font-size: 11px;
+  color: var(--slab-color, var(--accent));
+}
+
+.timetable-slab-dur {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.timetable-live-badge {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  color: #090a0e;
+  background: #4ade80;
+  padding: 2px 6px;
+  border-radius: 3px;
+}
+
+.timetable-slab-title {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-top: 6px;
+}
+
+.timetable-slab-note {
+  font-size: 11px;
+  color: var(--text-secondary);
+  margin-top: 3px;
+}
+
+.timetable-slab-controls {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.timetable-stage.edit-mode .timetable-slab-controls {
+  display: flex;
+}
+
+.timetable-nudge-group {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.timetable-nudge-group--actions {
+  gap: 8px;
+}
+
+.timetable-action-divider {
+  width: 1px;
+  height: 14px;
+  background: rgba(255, 255, 255, 0.14);
+  flex-shrink: 0;
+}
+
+.timetable-mini-btn {
+  position: relative;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 3px 7px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+/* Fitts's Law invisible hit pad expansion */
+.timetable-mini-btn::before {
+  content: "";
+  position: absolute;
+  inset: -4px -2px;
+}
+
+.timetable-mini-btn:hover:not(:disabled) {
+  color: var(--text-primary);
+  border-color: var(--accent);
+}
+
+.timetable-mini-btn:disabled {
+  opacity: 0.25;
+  cursor: not-allowed;
+}
+
+.timetable-mini-btn--del {
+  border-color: rgba(232, 115, 108, 0.28);
+  color: rgba(232, 115, 108, 0.9);
+}
+
+.timetable-mini-btn--del:hover:not(:disabled) {
+  color: var(--strike-red);
+  border-color: var(--strike-red);
+  background: rgba(232, 115, 108, 0.1);
+}
+
+/* Resize handle anchored at TOP edge (endMin) so dragging UP stretches floor toward rooftop */
+.timetable-slab-resize {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  top: 0;
+  height: 10px;
+  cursor: ns-resize;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+}
+
+/* Fitts's Law invisible hit pad: 10px visual -> 20px interactive height */
+.timetable-slab-resize::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -6px;
+  bottom: -4px;
+}
+
+.timetable-stage.edit-mode .timetable-slab-resize {
+  display: flex;
+}
+
+.timetable-slab-resize::after {
+  content: "";
+  width: 42px;
+  height: 2px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.28);
+  transition: background 0.15s ease, width 0.15s ease;
+}
+
+.timetable-slab-resize:hover::after,
+.timetable-slab.is-resizing .timetable-slab-resize::after {
+  background: var(--slab-color, var(--accent));
+  width: 56px;
+}
+
+/* ── Ground Lobby, Asymmetric Silhouette Shops, Streetlights & NPCs ── */
+.timetable-ground-row {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  width: 2600px;
+  z-index: 3;
+}
+
+.timetable-ground-lobby {
+  width: 492px;
+  height: 56px;
+  background: linear-gradient(180deg, rgba(22, 26, 38, 0.96), rgba(10, 12, 18, 0.98));
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  border-top: 2px solid rgba(255, 255, 255, 0.14);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 20px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+  z-index: 2;
+}
+
+.timetable-lobby-doors {
+  width: 74px;
+  height: 32px;
+  border: 1px solid rgba(74, 222, 128, 0.45);
+  background: rgba(74, 222, 128, 0.08);
+  border-radius: 3px 3px 0 0;
+  align-self: flex-end;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #4ade80;
+  font-size: 9px;
+}
+
+.timetable-shops-wing {
+  flex: 1;
+  display: flex;
+  align-items: flex-end;
+  gap: 0;
+}
+
+.timetable-shops-wing--left {
+  justify-content: flex-end;
+}
+
+.timetable-shops-wing--right {
+  justify-content: flex-start;
+}
+
+/* Pure dark silhouette shop blocks with warm interior light openings */
+.timetable-shop-sil {
+  position: relative;
+  background: #06070a;
+  flex-shrink: 0;
+}
+
+.timetable-shop-light {
+  position: absolute;
+  background: linear-gradient(180deg, rgba(254, 240, 138, 0.52), rgba(245, 158, 11, 0.36));
+  box-shadow: 0 4px 16px rgba(254, 240, 138, 0.28);
+  pointer-events: none;
+  transition: opacity 0.8s ease;
+}
+
+.timetable-shop-light--window {
+  left: 22%;
+  top: 28%;
+  width: 34%;
+  height: 26%;
+  border-radius: 1px;
+}
+
+.timetable-shop-light--door {
+  left: 34%;
+  bottom: 0;
+  width: 24%;
+  height: 54%;
+  border-radius: 1px 1px 0 0;
+}
+
+.timetable-shop-light--wide {
+  left: 14%;
+  bottom: 0;
+  width: 68%;
+  height: 44%;
+  border-radius: 2px 2px 0 0;
+  background: linear-gradient(180deg, rgba(254, 240, 138, 0.44), rgba(245, 158, 11, 0.25));
+}
+
+.timetable-shop-sil--slanted::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  right: -2px;
+  top: -10px;
+  height: 12px;
+  background: #06070a;
+  clip-path: polygon(6% 0%, 100% 0%, 96% 100%, 0% 100%);
+}
+
+.timetable-shop-sil--stepped::before {
+  content: "";
+  position: absolute;
+  left: 14%;
+  right: 20%;
+  top: -14px;
+  height: 14px;
+  background: #06070a;
+}
+
+.timetable-shop-sil--ac::after {
+  content: "";
+  position: absolute;
+  right: 12px;
+  top: -9px;
+  width: 18px;
+  height: 9px;
+  background: #06070a;
+}
+
+.timetable-shop-sil--gable::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -18px;
+  height: 18px;
+  background: #06070a;
+  clip-path: polygon(50% 0%, 100% 100%, 0% 100%);
+}
+
+.timetable-streetlamp {
+  position: relative;
+  width: 3px;
+  background: #080a0f;
+  flex-shrink: 0;
+  z-index: 4;
+}
+
+.timetable-streetlamp-head {
+  position: absolute;
+  top: 0;
+  left: -4px;
+  width: 11px;
+  height: 3px;
+  background: #fef08a;
+  border-radius: 2px;
+  box-shadow: 0 0 12px rgba(254, 240, 138, 0.8);
+}
+
+.timetable-streetlamp-cone {
+  position: absolute;
+  top: 3px;
+  left: -46px;
+  width: 96px;
+  height: 76px;
+  background: radial-gradient(ellipse at 50% 0%, rgba(254, 240, 138, 0.22), transparent 72%);
+  pointer-events: none;
+  transition: opacity 0.8s ease;
+}
+
+.timetable-street-npcs {
+  position: relative;
+  width: 2600px;
+  height: 38px;
+  margin-top: -38px;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.timetable-npc {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  will-change: transform;
+  pointer-events: auto;
+  cursor: default;
+}
+
+.npc-sprite {
+  display: block;
+  line-height: 0;
+}
+
+.npc-sprite svg {
+  display: block;
+}
+
+.timetable-npc__tag {
+  position: absolute;
+  bottom: 42px;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  color: var(--text-primary);
+  background: rgba(10, 12, 18, 0.92);
+  border: 1px solid var(--border-subtle);
+  padding: 3px 6px;
+  border-radius: 3px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+  z-index: 10;
+}
+
+.timetable-npc:hover .timetable-npc__tag {
+  opacity: 1;
+}
+
+/* Articulated limb animations */
+.timetable-npc .npc-leg-a {
+  transform-box: fill-box;
+  transform-origin: top center;
+  animation: npcStrideA 0.72s ease-in-out infinite;
+}
+
+.timetable-npc .npc-leg-b {
+  transform-box: fill-box;
+  transform-origin: top center;
+  animation: npcStrideB 0.72s ease-in-out infinite;
+}
+
+.timetable-npc .npc-arm-a {
+  transform-box: fill-box;
+  transform-origin: top center;
+  animation: npcStrideB 0.72s ease-in-out infinite;
+}
+
+.timetable-npc .npc-arm-b {
+  transform-box: fill-box;
+  transform-origin: top center;
+  animation: npcStrideA 0.72s ease-in-out infinite;
+}
+
+.timetable-npc .npc-sprite--jogger .npc-leg-a,
+.timetable-npc .npc-sprite--jogger .npc-leg-b,
+.timetable-npc .npc-sprite--jogger .npc-arm-a,
+.timetable-npc .npc-sprite--jogger .npc-arm-b {
+  animation-duration: 0.42s;
+}
+
+.timetable-npc.is-paused .npc-leg-a,
+.timetable-npc.is-paused .npc-leg-b,
+.timetable-npc.is-paused .npc-arm-a,
+.timetable-npc.is-paused .npc-arm-b {
+  animation: none;
+  transform: rotate(0deg);
+}
+
+.npc-dog-tail {
+  transform-box: fill-box;
+  transform-origin: right bottom;
+  animation: npcTailWag 0.55s ease-in-out infinite;
+}
+
+.npc-steam {
+  animation: npcSteam 1.8s ease-in-out infinite;
+}
+
+@keyframes npcStrideA {
+  0%, 100% { transform: rotate(-18deg); }
+  50% { transform: rotate(18deg); }
+}
+
+@keyframes npcStrideB {
+  0%, 100% { transform: rotate(18deg); }
+  50% { transform: rotate(-18deg); }
+}
+
+@keyframes npcTailWag {
+  0%, 100% { transform: rotate(-12deg); }
+  50% { transform: rotate(16deg); }
+}
+
+@keyframes npcSteam {
+  0% { opacity: 0.2; transform: translateY(0px); }
+  50% { opacity: 0.75; transform: translateY(-2px); }
+  100% { opacity: 0.2; transform: translateY(-4px); }
+}
+
+/* Street bench & bin silhouettes */
+.timetable-street-prop {
+  position: relative;
+  flex-shrink: 0;
+  background: #050609;
+  z-index: 4;
+}
+
+.timetable-bench-sil {
+  width: 34px;
+  height: 12px;
+  border-top: 2px solid #050609;
+  background: linear-gradient(180deg, #050609 4px, transparent 4px);
+  box-shadow: inset 6px 0 0 #050609, inset -6px 0 0 #050609;
+}
+
+.timetable-bin-sil {
+  width: 11px;
+  height: 15px;
+  border-radius: 2px 2px 0 0;
+}
+
+.timetable-city-ground {
+  width: 4000px;
+  height: 900px;
+  background:
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.025) 0px, rgba(255, 255, 255, 0.025) 1px, transparent 1px, transparent 80px),
+    linear-gradient(180deg, #0d1018 0%, #07080d 45%, #050609 100%);
+  border-top: 2px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  margin-top: -1px;
+}
+
+/* ── Floating HUDs & Altitude Strip ── */
+.timetable-altitude-strip {
+  position: absolute;
+  right: 16px;
+  top: 16px;
+  bottom: 24px;
+  width: 18px;
+  background: rgba(14, 16, 22, 0.86);
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  z-index: 20;
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: space-between;
+  padding: 6px 3px;
+  gap: 3px;
+}
+
+/* Fitts's Law invisible hit pad: 18px visual -> 28px interactive width */
+.timetable-altitude-strip::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -5px;
+  right: -5px;
+}
+
+.timetable-alt-pip {
+  position: relative;
+  flex: 1;
+  border-radius: 999px;
+  background: var(--pip-color, rgba(255, 255, 255, 0.2));
+  opacity: 0.45;
+  cursor: pointer;
+  transition: opacity 0.15s ease, box-shadow 0.15s ease;
+}
+
+.timetable-alt-pip::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  left: -8px;
+  right: -8px;
+}
+
+.timetable-alt-pip:hover,
+.timetable-alt-pip.active {
+  opacity: 1;
+  box-shadow: 0 0 8px var(--pip-color, var(--accent));
+}
+
+.timetable-hud-dock {
+  display: contents;
+}
+
+.timetable-corner-bubbles {
+  position: absolute;
+  left: 16px;
+  bottom: 16px;
+  z-index: 22;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.timetable-bubble-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.timetable-free-bubble {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: rgba(14, 16, 22, 0.9);
+  border: 1px solid var(--border-subtle);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+
+.timetable-free-bubble__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #4ade80;
+  box-shadow: 0 0 8px rgba(74, 222, 128, 0.65);
+  flex-shrink: 0;
+}
+
+.timetable-free-bubble__label {
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--text-secondary);
+}
+
+.timetable-free-bubble__val {
+  font-size: 12px;
+  color: #4ade80;
+  font-variant-numeric: tabular-nums;
+}
+
+.timetable-edit-bubble-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.timetable-edit-bubble {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(14, 16, 22, 0.9);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  cursor: pointer;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  transition: border-color 0.16s ease, color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+
+.timetable-edit-bubble:hover,
+.timetable-edit-bubble:focus-visible {
+  border-color: var(--accent);
+  color: var(--text-primary);
+  outline: none;
+}
+
+.timetable-edit-bubble.is-active {
+  border-color: #f59e0b;
+  color: #f59e0b;
+  background: rgba(245, 158, 11, 0.14);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5), 0 0 14px rgba(245, 158, 11, 0.25);
+}
+
+.timetable-edit-bubble__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.timetable-edit-bubble__tip {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  transform: translateX(-50%) translateY(4px);
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: rgba(14, 16, 22, 0.96);
+  border: 1px solid var(--border-default);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
+}
+
+.timetable-edit-bubble-wrap:hover .timetable-edit-bubble__tip,
+.timetable-edit-bubble-wrap:focus-within .timetable-edit-bubble__tip {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+.timetable-edit-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(14, 16, 22, 0.94);
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.58);
+  min-width: 210px;
+}
+
+.timetable-edit-popover__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+
+.timetable-edit-popover__meta > span:first-child {
+  color: #f59e0b;
+}
+
+.timetable-edit-popover__actions {
+  display: flex;
+  gap: 6px;
+}
+
+.timetable-hud-right {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: 22;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: rgba(14, 16, 22, 0.9);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 12px 14px;
+  backdrop-filter: blur(10px);
+  width: 265px;
+}
+
+.timetable-hud-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+
+.timetable-hud-clock {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.timetable-hud-now-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* Velocity-tilted floating slider value bubble */
+.timetable-slider-wrap {
+  position: relative;
+  padding-top: 2px;
+}
+
+.timetable-clock-slider {
+  width: 100%;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.timetable-slider-bubble-pos {
+  position: absolute;
+  top: -26px;
+  transform: translateX(-50%);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.timetable-slider-bubble-pos.is-visible {
+  opacity: 1;
+}
+
+.timetable-slider-bubble {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(14, 16, 22, 0.96);
+  border: 1px solid var(--accent);
+  color: #4ade80;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.55);
+  transform-origin: center bottom;
+  transition: transform 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: transform;
+}
+
+/* ── Modal ── */
+.timetable-modal-bg {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(5px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 60;
+}
+
+.timetable-modal {
+  width: 390px;
+  max-width: 92vw;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.timetable-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.timetable-field input,
+.timetable-field textarea {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 8px 10px;
+  border-radius: 4px;
+  outline: none;
+}
+
+.timetable-field input:focus,
+.timetable-field textarea:focus {
+  border-color: var(--accent);
+}
+
+.timetable-row-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.timetable-field .rtp-trigger {
+  width: 100%;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 8px 10px;
+  border-radius: 4px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.timetable-field .rtp-trigger:hover,
+.timetable-field .rtp-trigger--open {
+  border-color: var(--accent);
+}
+
+.timetable-accent-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.timetable-accent-hex {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.06em;
+}
+
+.timetable-swatches {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.timetable-swatch {
+  position: relative;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.timetable-swatch::before {
+  content: "";
+  position: absolute;
+  inset: -5px;
+  border-radius: 50%;
+}
+
+.timetable-swatch.active {
+  border-color: #ffffff;
+  transform: scale(1.1);
+}
+
+.timetable-custom-color-wrap {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1.5px dashed var(--border-default);
+  background: rgba(255, 255, 255, 0.04);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  color: var(--text-secondary);
+  transition: transform 0.15s ease, border-color 0.15s ease;
+}
+
+.timetable-custom-color-wrap::before {
+  content: "";
+  position: absolute;
+  inset: -6px;
+  border-radius: 50%;
+}
+
+.timetable-custom-color-wrap:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.timetable-custom-color-wrap.active {
+  border: 2px solid #ffffff;
+  transform: scale(1.1);
+  color: #ffffff;
+}
+
+.timetable-custom-color-input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+  padding: 0;
+  border: none;
+}
+
+.timetable-pipette-icon {
+  pointer-events: none;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.85));
+}
+
+/* ── Copy Day Target Picker Modal ── */
+.timetable-copy-days-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+.timetable-copy-day-pill {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 8px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.timetable-copy-day-pill:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.timetable-copy-day-pill.selected {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.timetable-copy-day-pill:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.timetable-copy-day-pill.is-busy {
+  opacity: 0.25;
+  background: rgba(255, 255, 255, 0.01);
+  border-style: dashed;
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+
+.timetable-copy-presets {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.timetable-apply-days-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.timetable-apply-days-row .timetable-copy-day-pill {
+  padding: 7px 4px;
+  font-size: 10px;
+}
+
+.timetable-conflict-summary {
+  margin: 4px 0 0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.timetable-conflict-summary--warn {
+  color: #f59e0b;
+}
+
+/* ── Floor-Anchored User Silhouette & 22 Single-Shot Open Animations ── */
+.elev-user {
+  position: relative;
+  width: 40px;
+  height: 54px;
+  display: block;
+  line-height: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.elev-user--pushup-swap {
+  position: relative;
+}
+
+.elev-rig-layer {
+  position: absolute;
+  inset: 0;
+  transition: opacity 0.36s ease;
+}
+
+.elev-rig-layer.is-visible {
+  opacity: 1;
+}
+
+.elev-rig-layer.is-hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.elev-user svg {
+  display: block;
+  overflow: visible;
+}
+
+.elev-body-rig,
+.elev-upper,
+.elev-arm-l,
+.elev-arm-r,
+.elev-leg-l,
+.elev-leg-r,
+.elev-shin-l,
+.elev-shin-r,
+.elev-head,
+.elev-cup,
+.elev-hat {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+/* 1. Sipping Tea */
+.elev-anim--sipping_tea .elev-arm-r,
+.elev-anim--sipping_tea .elev-cup {
+  transform-origin: top center;
+  animation: elevSip 2.3s ease-in-out 1 forwards;
+}
+.elev-anim--sipping_tea .elev-steam,
+.elev-anim--coffee_hold .elev-steam {
+  animation: npcSteam 2.2s ease-in-out 1 forwards;
+}
+
+/* 2. Wave Hi */
+.elev-anim--wave_hi .elev-arm-r {
+  transform-origin: top center;
+  animation: elevWaveOnce 2.1s ease-in-out 1 forwards;
+}
+
+/* 3. Overhead Stretch */
+.elev-anim--stretch .elev-arm-l {
+  transform-origin: top center;
+  animation: elevStretchL 2.4s ease-in-out 1 forwards;
+}
+.elev-anim--stretch .elev-arm-r {
+  transform-origin: top center;
+  animation: elevStretchR 2.4s ease-in-out 1 forwards;
+}
+
+/* 4. Check Watch */
+.elev-anim--check_watch .elev-arm-l {
+  transform-origin: top center;
+  animation: elevWatch 2.1s ease-in-out 1 forwards;
+}
+.elev-anim--check_watch .elev-head {
+  animation: elevNodOnce 2.1s ease-in-out 1 forwards;
+}
+
+/* 5. Jumping Jacks */
+.elev-anim--jumping_jacks .elev-body-rig {
+  transform-origin: bottom center;
+  animation: elevJumpOnce 2.0s ease-in-out 1 forwards;
+}
+.elev-anim--jumping_jacks .elev-arm-l {
+  transform-origin: top center;
+  animation: elevJackArmLOnce 2.0s ease-in-out 1 forwards;
+}
+.elev-anim--jumping_jacks .elev-arm-r {
+  transform-origin: top center;
+  animation: elevJackArmROnce 2.0s ease-in-out 1 forwards;
+}
+.elev-anim--jumping_jacks .elev-leg-l {
+  transform-origin: top center;
+  animation: elevJackLegLOnce 2.0s ease-in-out 1 forwards;
+}
+.elev-anim--jumping_jacks .elev-leg-r {
+  transform-origin: top center;
+  animation: elevJackLegROnce 2.0s ease-in-out 1 forwards;
+}
+
+/* 6. Backflip */
+.elev-anim--backflip .elev-body-rig {
+  transform-origin: center;
+  animation: elevBackflipOnce 1.9s cubic-bezier(0.32, 0.04, 0.25, 1) 1 forwards;
+}
+
+/* 7. Moonwalk */
+.elev-anim--moonwalk .elev-body-rig {
+  transform-origin: bottom center;
+  animation: elevMoonwalkOnce 2.2s ease-in-out 1 forwards;
+}
+.elev-anim--moonwalk .elev-leg-l {
+  transform-origin: top center;
+  animation: elevStrideOnceA 2.2s ease-in-out 1 forwards;
+}
+.elev-anim--moonwalk .elev-leg-r {
+  transform-origin: top center;
+  animation: elevStrideOnceB 2.2s ease-in-out 1 forwards;
+}
+
+/* 8. Lean Chill */
+.elev-anim--lean_chill .elev-body-rig {
+  transform-origin: bottom center;
+  animation: elevLeanOnce 2.3s ease-in-out 1 forwards;
+}
+
+/* 9. Meditate Float */
+.elev-anim--meditate_float .elev-body-rig {
+  transform-origin: bottom center;
+  animation: elevFloatOnce 2.4s ease-in-out 1 forwards;
+}
+.elev-anim--meditate_float .elev-leg-l {
+  transform-origin: top center;
+  animation: elevLotusL 2.4s ease-in-out 1 forwards;
+}
+.elev-anim--meditate_float .elev-leg-r {
+  transform-origin: top center;
+  animation: elevLotusR 2.4s ease-in-out 1 forwards;
+}
+
+/* 10. Headbop Music */
+.elev-anim--headbop_music .elev-head {
+  animation: elevBopOnce 2.1s ease-in-out 1 forwards;
+}
+.elev-anim--headbop_music .elev-upper {
+  transform-origin: bottom center;
+  animation: elevGrooveOnce 2.1s ease-in-out 1 forwards;
+}
+
+/* 11. Juggle */
+.elev-anim--juggle .elev-orb-1 { animation: elevOrbOnce 2.2s ease-in-out 1 forwards; }
+.elev-anim--juggle .elev-orb-2 { animation: elevOrbOnceB 2.2s ease-in-out 1 forwards; }
+.elev-anim--juggle .elev-orb-3 { animation: elevOrbOnce 2.2s ease-in-out 1 forwards; }
+
+/* 12. Fist Pump */
+.elev-anim--fist_pump .elev-arm-r {
+  transform-origin: top center;
+  animation: elevPumpOnce 2.0s ease-in-out 1 forwards;
+}
+
+/* 13. Binoculars Lookout */
+.elev-anim--binoculars .elev-arm-r {
+  transform-origin: top center;
+  animation: elevBinocArm 2.4s ease-in-out 1 forwards;
+}
+.elev-anim--binoculars .elev-upper {
+  transform-origin: bottom center;
+  animation: elevLookoutOnce 2.4s ease-in-out 1 forwards;
+}
+
+/* 14. Yawn */
+.elev-anim--yawn .elev-arm-r {
+  transform-origin: top center;
+  animation: elevYawnOnce 2.3s ease-in-out 1 forwards;
+}
+.elev-anim--yawn .elev-head {
+  animation: elevNodOnce 2.3s ease-in-out 1 forwards;
+}
+
+/* 15. True Floor Push-ups (horizontal plank anchored at y=54) */
+.elev-anim--pushups .elev-pushup-rig {
+  transform-box: view-box;
+  transform-origin: 33px 54px;
+  animation: elevPushupFloor 2.3s ease-in-out 1 forwards;
+}
+.elev-anim--pushups .elev-pushup-arms {
+  transform-box: view-box;
+  transform-origin: 13px 54px;
+  animation: elevPushupArmFlex 2.3s ease-in-out 1 forwards;
+}
+
+/* 16. True Grounded Squats (soles locked on y=54) */
+.elev-anim--squats .elev-upper {
+  transform-origin: bottom center;
+  animation: elevSquatUpper 2.3s ease-in-out 1 forwards;
+}
+.elev-anim--squats .elev-arm-l,
+.elev-anim--squats .elev-arm-r {
+  transform-origin: top center;
+  animation: elevSquatArms 2.3s ease-in-out 1 forwards;
+}
+.elev-anim--squats .elev-leg-l {
+  transform-origin: bottom center;
+  animation: elevSquatLegL 2.3s ease-in-out 1 forwards;
+}
+.elev-anim--squats .elev-leg-r {
+  transform-origin: bottom center;
+  animation: elevSquatLegR 2.3s ease-in-out 1 forwards;
+}
+
+/* 17. Tip Hat / Salute */
+.elev-anim--tip_hat .elev-arm-r {
+  transform-origin: top center;
+  animation: elevSaluteOnce 2.1s ease-in-out 1 forwards;
+}
+.elev-anim--tip_hat .elev-hat {
+  animation: elevHatLift 2.1s ease-in-out 1 forwards;
+}
+
+/* 18. Selfie */
+.elev-anim--selfie .elev-arm-r {
+  transform-origin: top center;
+  animation: elevSelfieArm 2.2s ease-in-out 1 forwards;
+}
+.elev-anim--selfie .elev-flash {
+  animation: elevFlashOnce 2.2s ease-out 1 forwards;
+}
+
+/* 19. Reading Book */
+.elev-anim--read_book .elev-head {
+  animation: elevNodOnce 2.4s ease-in-out 1 forwards;
+}
+.elev-anim--read_book .elev-book {
+  animation: elevBookHold 2.4s ease-in-out 1 forwards;
+}
+
+/* 20. Dance Groove */
+.elev-anim--dance_groove .elev-body-rig {
+  transform-origin: bottom center;
+  animation: elevDanceOnce 2.2s ease-in-out 1 forwards;
+}
+.elev-anim--dance_groove .elev-arm-l {
+  transform-origin: top center;
+  animation: elevDanceArmL 2.2s ease-in-out 1 forwards;
+}
+.elev-anim--dance_groove .elev-arm-r {
+  transform-origin: top center;
+  animation: elevDanceArmR 2.2s ease-in-out 1 forwards;
+}
+
+/* 21. Shadow Box */
+.elev-anim--shadow_box .elev-arm-l {
+  transform-origin: top center;
+  animation: elevJabL 2.0s ease-in-out 1 forwards;
+}
+.elev-anim--shadow_box .elev-arm-r {
+  transform-origin: top center;
+  animation: elevCrossR 2.0s ease-in-out 1 forwards;
+}
+.elev-anim--shadow_box .elev-upper {
+  transform-origin: bottom center;
+  animation: elevGrooveOnce 2.0s ease-in-out 1 forwards;
+}
+
+/* 22. Coffee Hold */
+.elev-anim--coffee_hold .elev-arm-r,
+.elev-anim--coffee_hold .elev-cup {
+  transform-origin: top center;
+  animation: elevCoffeeHold 2.3s ease-in-out 1 forwards;
+}
+
+/* Single-shot keyframes: always start neutral (0%) and finish standing cleanly at floor (100%) */
+@keyframes elevSip { 0%, 100% { transform: translateY(0) rotate(0deg); } 30%, 65% { transform: translateY(-9px) rotate(-18deg); } }
+@keyframes elevWaveOnce { 0%, 100% { transform: rotate(0deg); } 20% { transform: rotate(-145deg); } 35% { transform: rotate(-165deg); } 50% { transform: rotate(-132deg); } 65% { transform: rotate(-162deg); } 80% { transform: rotate(-135deg); } }
+@keyframes elevStretchL { 0%, 100% { transform: rotate(0deg); } 30%, 65% { transform: rotate(155deg); } }
+@keyframes elevStretchR { 0%, 100% { transform: rotate(0deg); } 30%, 65% { transform: rotate(-155deg); } }
+@keyframes elevWatch { 0%, 100% { transform: rotate(0deg); } 25%, 70% { transform: rotate(88deg); } }
+@keyframes elevNodOnce { 0%, 100% { transform: translateY(0); } 35%, 65% { transform: translateY(1.8px); } }
+@keyframes elevJumpOnce { 0%, 50%, 100% { transform: translateY(0); } 25%, 75% { transform: translateY(-5px); } }
+@keyframes elevJackArmLOnce { 0%, 50%, 100% { transform: rotate(0deg); } 25%, 75% { transform: rotate(145deg); } }
+@keyframes elevJackArmROnce { 0%, 50%, 100% { transform: rotate(0deg); } 25%, 75% { transform: rotate(-145deg); } }
+@keyframes elevJackLegLOnce { 0%, 50%, 100% { transform: rotate(0deg); } 25%, 75% { transform: rotate(16deg); } }
+@keyframes elevJackLegROnce { 0%, 50%, 100% { transform: rotate(0deg); } 25%, 75% { transform: rotate(-16deg); } }
+@keyframes elevBackflipOnce { 0% { transform: translateY(0) rotate(0deg); } 16% { transform: translateY(2px) scaleY(0.92) rotate(0deg); } 55% { transform: translateY(-10px) rotate(-360deg); } 85%, 100% { transform: translateY(0) rotate(-360deg); } }
+@keyframes elevMoonwalkOnce { 0%, 100% { transform: translateX(0); } 35% { transform: translateX(-5px); } 70% { transform: translateX(4px); } }
+@keyframes elevStrideOnceA { 0%, 50%, 100% { transform: rotate(0deg); } 25% { transform: rotate(-16deg); } 75% { transform: rotate(14deg); } }
+@keyframes elevStrideOnceB { 0%, 50%, 100% { transform: rotate(0deg); } 25% { transform: rotate(16deg); } 75% { transform: rotate(-14deg); } }
+@keyframes elevLeanOnce { 0%, 100% { transform: rotate(0deg) translateX(0); } 35%, 65% { transform: rotate(-6deg) translateX(-2px); } }
+@keyframes elevFloatOnce { 0%, 100% { transform: translateY(0); } 35%, 65% { transform: translateY(-6px); } }
+@keyframes elevLotusL { 0%, 100% { transform: rotate(0deg); } 35%, 65% { transform: rotate(22deg); } }
+@keyframes elevLotusR { 0%, 100% { transform: rotate(0deg); } 35%, 65% { transform: rotate(-22deg); } }
+@keyframes elevBopOnce { 0%, 50%, 100% { transform: translateY(0); } 25%, 75% { transform: translateY(2px); } }
+@keyframes elevGrooveOnce { 0%, 50%, 100% { transform: rotate(0deg); } 25% { transform: rotate(-4deg); } 75% { transform: rotate(4deg); } }
+@keyframes elevOrbOnce { 0%, 100% { opacity: 0; transform: translateY(0); } 20%, 80% { opacity: 1; } 35% { transform: translateY(-8px); } 65% { transform: translateY(-3px); } }
+@keyframes elevOrbOnceB { 0%, 100% { opacity: 0; transform: translateY(0); } 20%, 80% { opacity: 1; } 40% { transform: translateY(-3px); } 70% { transform: translateY(-9px); } }
+@keyframes elevPumpOnce { 0%, 100% { transform: rotate(0deg); } 25%, 65% { transform: rotate(-148deg); } 45% { transform: rotate(-110deg); } }
+@keyframes elevBinocArm { 0%, 100% { transform: rotate(0deg); } 20%, 80% { transform: rotate(-122deg); } }
+@keyframes elevLookoutOnce { 0%, 100% { transform: rotate(0deg); } 35% { transform: rotate(-6deg); } 65% { transform: rotate(6deg); } }
+@keyframes elevYawnOnce { 0%, 100% { transform: rotate(0deg); } 30%, 65% { transform: rotate(-118deg); } }
+@keyframes elevPushupFloor { 0%, 50%, 100% { transform: rotate(0deg); } 25%, 75% { transform: rotate(-6deg); } }
+@keyframes elevPushupArmFlex { 0%, 50%, 100% { transform: scaleY(1); } 25%, 75% { transform: scaleY(0.72); } }
+@keyframes elevSquatUpper { 0%, 50%, 100% { transform: translateY(0); } 25%, 75% { transform: translateY(9px); } }
+@keyframes elevSquatArms { 0%, 50%, 100% { transform: rotate(0deg); } 25%, 75% { transform: rotate(-72deg); } }
+@keyframes elevSquatLegL { 0%, 50%, 100% { transform: scaleY(1) skewX(0deg); } 25%, 75% { transform: scaleY(0.72) skewX(-14deg); } }
+@keyframes elevSquatLegR { 0%, 50%, 100% { transform: scaleY(1) skewX(0deg); } 25%, 75% { transform: scaleY(0.72) skewX(14deg); } }
+@keyframes elevSaluteOnce { 0%, 100% { transform: rotate(0deg); } 30%, 65% { transform: rotate(-122deg); } }
+@keyframes elevHatLift { 0%, 100% { transform: translateY(0) rotate(0deg); } 45%, 60% { transform: translateY(-2px) rotate(-8deg); } }
+@keyframes elevSelfieArm { 0%, 100% { transform: rotate(0deg); } 20%, 75% { transform: rotate(-108deg); } }
+@keyframes elevFlashOnce { 0%, 42%, 68%, 100% { opacity: 0; transform: scale(0.5); } 50% { opacity: 0.95; transform: scale(1.65); } }
+@keyframes elevBookHold { 0%, 100% { opacity: 0; transform: translateY(3px); } 20%, 80% { opacity: 0.95; transform: translateY(0); } }
+@keyframes elevDanceOnce { 0%, 50%, 100% { transform: translateX(0) rotate(0deg); } 25% { transform: translateX(-2px) rotate(-4deg); } 75% { transform: translateX(2px) rotate(4deg); } }
+@keyframes elevDanceArmL { 0%, 50%, 100% { transform: rotate(0deg); } 25% { transform: rotate(125deg); } 75% { transform: rotate(45deg); } }
+@keyframes elevDanceArmR { 0%, 50%, 100% { transform: rotate(0deg); } 25% { transform: rotate(-45deg); } 75% { transform: rotate(-125deg); } }
+@keyframes elevJabL { 0%, 40%, 100% { transform: rotate(0deg); } 20% { transform: rotate(92deg); } }
+@keyframes elevCrossR { 0%, 35%, 80%, 100% { transform: rotate(0deg); } 55% { transform: rotate(-98deg); } }
+@keyframes elevCoffeeHold { 0%, 100% { transform: translateY(0); } 30%, 70% { transform: translateY(-5px); } }
+
+/* ── Responsive Layout & Toast Clearance ── */
+@media (max-width: 1024px) {
+  .timetable-topbar {
+    padding: 8px 12px;
+    gap: 8px;
+  }
+
+  .timetable-camera-rig {
+    width: 420px;
+    margin-left: -210px;
+  }
+
+  .timetable-building-frame {
+    width: 420px;
+  }
+
+  .timetable-roof-crown {
+    width: 400px;
+  }
+
+  .timetable-roof-penthouse {
+    width: 280px;
+  }
+
+  .timetable-roof-cornice {
+    width: 416px;
+  }
+
+  .timetable-ground-lobby {
+    width: 412px;
+    padding: 0 12px;
+    font-size: 9px;
+  }
+
+  .timetable-depth-meter {
+    left: -72px;
+    width: 62px;
+  }
+
+  .timetable-chopper-rig {
+    right: -134px;
+    transform: scale(0.76);
+    transform-origin: left center;
+  }
+
+  .timetable-corner-bubbles {
+    left: 12px;
+    bottom: 12px;
+  }
+
+  .timetable-hud-right {
+    width: 218px;
+    padding: 10px 12px;
+    right: 12px;
+    bottom: 12px;
+  }
+
+  .timetable-altitude-strip {
+    right: 12px;
+    bottom: 20px;
+  }
+}
+
+@media (min-width: 769px) and (max-width: 1024px) {
+  body:has(.timetable-page) .toast-container {
+    bottom: 162px;
+  }
+}
+
+@media (max-width: 768px) {
+  .timetable-topbar {
+    padding: 6px 10px;
+    gap: 6px;
+    min-height: 0;
+  }
+
+  .timetable-topbar__left,
+  .timetable-topbar__actions {
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    gap: 6px;
+  }
+
+  .timetable-topbar__left::-webkit-scrollbar,
+  .timetable-topbar__actions::-webkit-scrollbar {
+    display: none;
+  }
+
+  .timetable-days {
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+  }
+
+  .timetable-day-btn {
+    white-space: nowrap;
+    padding: 5px 8px;
+  }
+
+  .timetable-camera-rig {
+    left: calc(50% - min(calc(100vw - 82px), 420px) / 2 + 10px);
+    margin-left: 0;
+    width: min(calc(100vw - 82px), 420px);
+  }
+
+  .timetable-building-frame,
+  .timetable-roof-crown,
+  .timetable-roof-cornice,
+  .timetable-ground-lobby {
+    width: 100%;
+  }
+
+  .timetable-roof-penthouse {
+    width: 84%;
+    font-size: 8px;
+    letter-spacing: 0.08em;
+  }
+
+  .timetable-ground-lobby {
+    height: 50px;
+    padding: 0 8px;
+    font-size: 8px;
+  }
+
+  .timetable-lobby-doors {
+    width: 56px;
+    height: 28px;
+    font-size: 8px;
+  }
+
+  .timetable-depth-meter {
+    left: -46px;
+    width: 42px;
+  }
+
+  .timetable-depth-tick--quarter {
+    display: none;
+  }
+
+  .timetable-depth-tick--hour {
+    font-size: 8px;
+    gap: 3px;
+  }
+
+  .timetable-depth-tick--hour .timetable-depth-stroke {
+    width: 10px;
+  }
+
+  .timetable-depth-tick--half .timetable-depth-stroke {
+    width: 6px;
+  }
+
+  .timetable-depth-pill {
+    font-size: 8px;
+    padding: 1px 4px;
+    margin-right: 3px;
+  }
+
+  .timetable-slab,
+  .timetable-empty-void,
+  .timetable-skeleton-floor {
+    left: 8px;
+    right: 48px;
+  }
+
+  .timetable-slab {
+    padding: 10px 9px 8px;
+  }
+
+  .timetable-slab-meta {
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+
+  .timetable-slab-time {
+    font-size: 10px;
+  }
+
+  .timetable-slab-title {
+    font-size: 12px;
+  }
+
+  .timetable-slab-controls {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .timetable-elevator-shaft {
+    right: 4px;
+    width: 40px;
+  }
+
+  .elev-user {
+    transform: scale(0.84);
+    transform-origin: bottom center;
+  }
+
+  .timetable-chopper-rig {
+    right: -18px;
+    transform: scale(0.56);
+    transform-origin: right center;
+  }
+
+  .timetable-altitude-strip {
+    right: 6px;
+    top: 10px;
+    bottom: 84px;
+    width: 14px;
+    padding: 4px 2px;
+  }
+
+  .timetable-hud-dock {
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    z-index: 22;
+    display: flex;
+    justify-content: flex-start;
+    align-items: flex-end;
+  }
+
+  .timetable-corner-bubbles {
+    position: static;
+    width: auto;
+    min-width: 0;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+
+  .timetable-edit-popover {
+    min-width: 0;
+    width: 100%;
+    padding: 8px 10px;
+  }
+
+  .timetable-free-bubble {
+    height: 44px;
+    padding: 0 11px;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+    justify-content: center;
+  }
+
+  .timetable-free-bubble__label {
+    font-size: 9px;
+  }
+
+  .timetable-edit-bubble {
+    width: 44px;
+    height: 44px;
+    flex-shrink: 0;
+  }
+
+  .timetable-hud-right {
+    position: static;
+    width: auto;
+    min-width: 0;
+    padding: 8px 10px;
+    gap: 6px;
+  }
+
+  .timetable-hud-clock {
+    font-size: 11px !important;
+  }
+
+  .timetable-modal {
+    padding: 16px;
+    gap: 12px;
+  }
+
+  body:has(.timetable-page) .toast-container {
+    top: calc(144px + env(safe-area-inset-top));
+    bottom: unset;
+  }
+}
+
+@media (max-width: 480px) {
+  .timetable-hud-dock {
+    grid-template-columns: 1fr;
+  }
+
+  .timetable-altitude-strip {
+    bottom: 228px;
+  }
+}
+
+/* ── Reduced Motion & Low-Graphics Overrides ── */
+body.low-graphics .timetable-topbar,
+body.low-graphics .timetable-building-frame,
+body.low-graphics .timetable-free-bubble,
+body.low-graphics .timetable-edit-bubble,
+body.low-graphics .timetable-edit-popover,
+body.low-graphics .timetable-modal-bg,
+body.low-graphics .timetable-chopper-beam {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  filter: none;
+}
+
+body.low-graphics .timetable-chopper-bob,
+body.low-graphics .timetable-chopper-rotor,
+body.low-graphics .timetable-npc .npc-leg-a,
+body.low-graphics .timetable-npc .npc-leg-b,
+body.low-graphics .timetable-npc .npc-arm-a,
+body.low-graphics .timetable-npc .npc-arm-b,
+body.low-graphics .npc-dog-tail,
+body.low-graphics .npc-steam,
+body.low-graphics .timetable-slab.is-confirmed-pulse {
+  animation: none !important;
+}
+
+body.low-graphics .timetable-chopper-rotor {
+  opacity: 0.72;
+}
+
+body.low-graphics .elev-user * {
+  animation: none !important;
+}
+
+body.low-graphics .elev-rig-layer {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .timetable-chopper-bob,
+  .timetable-chopper-rotor,
+  .timetable-npc .npc-leg-a,
+  .timetable-npc .npc-leg-b,
+  .timetable-npc .npc-arm-a,
+  .timetable-npc .npc-arm-b,
+  .npc-dog-tail,
+  .npc-steam,
+  .timetable-slab.is-confirmed-pulse {
+    animation: none !important;
+  }
+
+  .timetable-chopper-rotor {
+    opacity: 0.72;
+  }
+
+  .elev-user * {
+    animation: none !important;
+  }
+
+  .elev-rig-layer,
+  .timetable-elevator-car,
+  .timetable-chopper-rig,
+  .timetable-depth-needle,
+  .timetable-slider-bubble,
+  .timetable-stage,
+  .timetable-slab {
+    transition: none !important;
+  }
+}

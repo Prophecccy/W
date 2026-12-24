@@ -1,5 +1,5 @@
 import { logSecurityEvent } from "./audit.js";
-import { ApiRequest, ApiResponse, getHeader, getRequestOrigin, sendJson } from "./http.js";
+import { ApiRequest, ApiResponse, getHeader, getRequestOrigin, sendJson, setNoStoreHeaders } from "./http.js";
 
 const DEV_LOCAL_ORIGINS = [
   "http://localhost:5173",
@@ -78,6 +78,7 @@ export function enforceCorsAndCsrf(
   const allowedOrigins = resolveAllowedOrigins(req);
 
   res.setHeader("Vary", "Origin");
+  let hasVerifiedOrigin = false;
 
   if (origin) {
     let normalizedOrigin: string | null = null;
@@ -99,6 +100,7 @@ export function enforceCorsAndCsrf(
       return false;
     }
 
+    hasVerifiedOrigin = true;
     res.setHeader("Access-Control-Allow-Origin", normalizedOrigin);
     res.setHeader("Access-Control-Allow-Credentials", "true");
     res.setHeader("Access-Control-Allow-Methods", options.methods.join(","));
@@ -106,13 +108,14 @@ export function enforceCorsAndCsrf(
   }
 
   if (req.method === "OPTIONS") {
+    setNoStoreHeaders(res);
     res.statusCode = 204;
     res.end();
     return false;
   }
 
   if (options.requireSameOriginFetch) {
-    const fetchSite = getHeader(req, "sec-fetch-site")?.toLowerCase();
+    const fetchSite = getHeader(req, "sec-fetch-site")?.trim().toLowerCase();
     if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
       logSecurityEvent({
         owasp: "A01",
@@ -121,6 +124,21 @@ export function enforceCorsAndCsrf(
         req,
         reason: "cross_site_forbidden",
         details: { fetchSite },
+      });
+      sendJson(res, 403, { error: "cross_site_forbidden" });
+      return false;
+    }
+
+    const method = (req.method || "").toUpperCase();
+    const isStateChanging = method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
+    if (isStateChanging && !hasVerifiedOrigin && fetchSite !== "same-origin") {
+      logSecurityEvent({
+        owasp: "A01",
+        event: "ACCESS_DENIED_CSRF",
+        severity: "HIGH",
+        req,
+        reason: "missing_origin_and_fetch_site",
+        details: fetchSite ? { fetchSite } : undefined,
       });
       sendJson(res, 403, { error: "cross_site_forbidden" });
       return false;

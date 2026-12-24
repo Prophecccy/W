@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useNavigate, useOutletContext } from 'react-router-dom';
-import { AnimatePresence } from 'framer-motion';
+import { AnimatePresence, motion } from 'framer-motion';
+import { CheckCircle2, Shield, ListTodo, Snowflake } from 'lucide-react';
 import { HabitCard } from '../../habits/components/HabitCard/HabitCard';
 import { TodoCard } from '../../todos/components/TodoCard/TodoCard';
 import { DailyNote } from '../../habits/components/DailyNote/DailyNote';
@@ -10,10 +11,16 @@ import { getHabits, deleteHabit, archiveExpiredEndpointHabits } from '../../habi
 import { getGroups } from '../../habits/services/groupService';
 import { getTodayLog, getLogRange, completeHabit, uncompleteHabit } from '../../habits/services/logService';
 import { getLocalNote } from '../../logs/services/localLogService';
-import { getTodos, completeTodo, completeNumberedTodoFull, incrementNumberedTodo, deleteTodo } from '../../todos/services/todoService';
+import { getTodos, completeTodo, completeNumberedTodoFull, incrementNumberedTodo, deleteTodo, toggleSubTodo } from '../../todos/services/todoService';
+import { applySubTodoToggle, canCompleteParentTodo } from '../../todos/utils/subtodoUtils';
 import { isHabitScheduledToday, isHabitResting, isHabitWithinActiveWindow } from '../../habits/utils/scheduleEngine';
 import { HabitDetail } from '../../habits/components/HabitDetail/HabitDetail';
 import { useLogicalToday } from '../../../shared/hooks/useLogicalToday';
+import { useScrollMemory } from '../../../shared/hooks/useScrollMemory';
+import { SkeletonCard } from '../../../shared/components/Skeleton/Skeleton';
+import { EmptyState } from '../../../shared/components/EmptyState/EmptyState';
+import { OdometerNumber } from '../../../shared/components/OdometerNumber/OdometerNumber';
+import { ELASTIC_PILL_TRANSITION } from '../../../shared/constants/motion';
 import { User } from '../../../shared/types';
 import { SleepTube } from './SleepTube';
 import { isTauri, confirmDialog } from '../../../shared/utils/tauri';
@@ -50,6 +57,7 @@ function DesktopDashboard({ userDoc }: { userDoc: User }) {
   const [selectedHabitId, setSelectedHabitId] = useState<string | null>(null);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
   const [mobileTab, setMobileTab] = useState<'all' | 'habits' | 'limiters' | 'todos'>('all');
+  const scrollMem = useScrollMemory<HTMLDivElement>('dashboard-desktop');
 
   const today = useLogicalToday(userDoc?.settings?.dailyResetTime);
 
@@ -417,6 +425,9 @@ function DesktopDashboard({ userDoc }: { userDoc: User }) {
     try {
       const completedTodo = updatedTodo || todos.find(t => t.id === todoId);
       if (completedTodo) {
+        if (!canCompleteParentTodo(completedTodo)) {
+          return;
+        }
         setTodos(prev => prev.filter(t => t.id !== todoId));
         if (completedTodo.type === "numbered") {
            await completeNumberedTodoFull(todoId, completedTodo);
@@ -427,6 +438,36 @@ function DesktopDashboard({ userDoc }: { userDoc: User }) {
     } catch (e) {
       console.error(e);
       setRefreshTrigger(prev => prev + 1); // trigger reload to revert optimistic UI
+    }
+  };
+
+  const handleToggleSubTodo = async (todoId: string, subtodoId: string) => {
+    const todo = todos.find(t => t.id === todoId);
+    if (!todo) return;
+
+    const preview = applySubTodoToggle(todo, subtodoId);
+    if (!preview.ok) return;
+
+    if (preview.shouldCompleteParent) {
+      setTodos(prev => prev.filter(t => t.id !== todoId));
+    } else {
+      setTodos(prev =>
+        prev.map(t =>
+          t.id === todoId
+            ? { ...t, subtodos: preview.subtodos, updatedAt: Date.now() }
+            : t
+        )
+      );
+    }
+
+    try {
+      const res = await toggleSubTodo(todoId, subtodoId);
+      if (!res.ok) {
+        setRefreshTrigger(prev => prev + 1);
+      }
+    } catch (e) {
+      console.error("Failed to toggle sub-todo:", e);
+      setRefreshTrigger(prev => prev + 1);
     }
   };
 
@@ -468,8 +509,13 @@ function DesktopDashboard({ userDoc }: { userDoc: User }) {
 
   if (loading) {
     return (
-      <div className="dashboard-loading">
-        <h1 className="t-display">[ LOADING ]</h1>
+      <div className="dashboard-page dashboard-loading" role="status" aria-busy="true" aria-label="Loading dashboard">
+        <div className="dashboard-loading__grid">
+          <SkeletonCard rows={4} height={240} />
+          <SkeletonCard rows={3} height={180} />
+          <SkeletonCard rows={3} height={180} />
+        </div>
+        <SkeletonCard rows={2} height={110} />
       </div>
     );
   }
@@ -477,57 +523,69 @@ function DesktopDashboard({ userDoc }: { userDoc: User }) {
   const isDefaultCycle = !userDoc?.settings?.wakeUpTime || !userDoc?.settings?.bedTime || (userDoc?.settings?.wakeUpTime === "07:00" && userDoc?.settings?.bedTime === "23:00");
   const isAppFrozen = !!userDoc?.freeze?.active;
 
+  const mobileTabs: Array<{ id: 'all' | 'habits' | 'limiters' | 'todos'; label: string }> = [
+    { id: 'all', label: 'ALL' },
+    { id: 'habits', label: `HABITS (${scheduledHabits.length})` },
+    ...(scheduledLimiters.length > 0
+      ? [{ id: 'limiters' as const, label: `LIMITERS (${scheduledLimiters.length})` }]
+      : []),
+    { id: 'todos', label: `TODOS (${currentTodos.length})` },
+  ];
+
   return (
-    <div className="dashboard-page">
+    <div className="dashboard-page" ref={scrollMem.ref}>
       <div className="dashboard-page__content">
         {isDefaultCycle && (
-          <div className="calibration-banner" onClick={() => navigate('/settings')} style={{ cursor: 'pointer', background: 'var(--bg-elevated)', padding: '16px', borderRadius: '4px', border: '1px solid var(--accent)', marginBottom: '16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <div>
-              <h3 className="t-label" style={{ color: 'var(--accent)', marginBottom: '4px' }}>[ CALIBRATION REQUIRED ]</h3>
-              <p className="t-meta">Your wake/sleep cycle is using default values. Click here to calibrate your Waking Fuel gauge in Settings.</p>
+          <button
+            type="button"
+            className="calibration-banner"
+            onClick={() => navigate('/settings')}
+          >
+            <div className="calibration-banner__copy">
+              <span className="t-label calibration-banner__title">[ CALIBRATION REQUIRED ]</span>
+              <span className="t-meta calibration-banner__desc">
+                Your wake/sleep cycle is using default values. Select to calibrate your Waking Fuel gauge in Settings.
+              </span>
             </div>
-            <span className="t-meta" style={{ color: 'var(--accent)' }}>CONFIGURE &rarr;</span>
+            <span className="t-meta calibration-banner__cta">CONFIGURE &rarr;</span>
+          </button>
+        )}
+
+        {isAppFrozen && (
+          <div className="dashboard-frozen-hint t-meta" role="status">
+            <Snowflake size={12} aria-hidden="true" />
+            <span>[ FROZEN ] Habit completion is paused — tap any card for read-only details.</span>
           </div>
         )}
-        <div className="dashboard-mobile-tabs" role="tablist">
-          <button 
-            className={`dashboard-mobile-tab ${mobileTab === 'all' ? 'dashboard-mobile-tab--active' : ''}`}
-            onClick={() => {
-              playMechanicalClick();
-              setMobileTab('all');
-            }}
-          >
-            [ ALL ]
-          </button>
-          <button 
-            className={`dashboard-mobile-tab ${mobileTab === 'habits' ? 'dashboard-mobile-tab--active' : ''}`}
-            onClick={() => {
-              playMechanicalClick();
-              setMobileTab('habits');
-            }}
-          >
-            [ HABITS ({scheduledHabits.length}) ]
-          </button>
-          {scheduledLimiters.length > 0 && (
-            <button 
-              className={`dashboard-mobile-tab ${mobileTab === 'limiters' ? 'dashboard-mobile-tab--active' : ''}`}
-              onClick={() => {
-                playMechanicalClick();
-                setMobileTab('limiters');
-              }}
-            >
-              [ LIMITERS ({scheduledLimiters.length}) ]
-            </button>
-          )}
-          <button 
-            className={`dashboard-mobile-tab ${mobileTab === 'todos' ? 'dashboard-mobile-tab--active' : ''}`}
-            onClick={() => {
-              playMechanicalClick();
-              setMobileTab('todos');
-            }}
-          >
-            [ TODOS ({currentTodos.length}) ]
-          </button>
+
+        <div className="dashboard-mobile-tabs scroll-fade-x" role="tablist" aria-label="Dashboard sections">
+          {mobileTabs.map((tab) => {
+            const active = mobileTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={`dashboard-mobile-tab ${active ? 'dashboard-mobile-tab--active' : ''}`}
+                onClick={() => {
+                  scrollMem.save();
+                  playMechanicalClick();
+                  setMobileTab(tab.id);
+                  scrollMem.restore();
+                }}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="dash-mobile-tabs"
+                    className="dashboard-mobile-tab__pill"
+                    transition={ELASTIC_PILL_TRANSITION}
+                  />
+                )}
+                <span className="dashboard-mobile-tab__label">[ {tab.label} ]</span>
+              </button>
+            );
+          })}
         </div>
         <div className="dashboard-grid">
           
@@ -538,21 +596,27 @@ function DesktopDashboard({ userDoc }: { userDoc: User }) {
           <div className="dashboard-mobile-stats">
             <div className="dashboard-mobile-stats__cell">
               <span className="dashboard-mobile-stats__label t-label">COMPLETED</span>
-              <span className="dashboard-mobile-stats__value t-data">{completedHabitsCount}</span>
+              <span className="dashboard-mobile-stats__value t-data">
+                <OdometerNumber value={completedHabitsCount} />
+              </span>
             </div>
 
             <div className="dashboard-mobile-stats__divider" />
 
             <div className="dashboard-mobile-stats__cell">
               <span className="dashboard-mobile-stats__label t-label">TOTAL</span>
-              <span className="dashboard-mobile-stats__value t-data">{totalScheduledHabits}</span>
+              <span className="dashboard-mobile-stats__value t-data">
+                <OdometerNumber value={totalScheduledHabits} />
+              </span>
             </div>
 
             <div className="dashboard-mobile-stats__divider" />
 
             <div className="dashboard-mobile-stats__cell">
               <span className="dashboard-mobile-stats__label t-label">PROGRESS</span>
-              <span className="dashboard-mobile-stats__value t-data">{progressPercentage}%</span>
+              <span className="dashboard-mobile-stats__value t-data">
+                <OdometerNumber value={progressPercentage} suffix="%" />
+              </span>
             </div>
           </div>
 
@@ -561,8 +625,8 @@ function DesktopDashboard({ userDoc }: { userDoc: User }) {
             <div className="dashboard-column__header">
               <h2 className="t-label" title="[ TODAY'S HABITS ]">[ TODAY'S HABITS ]</h2>
               <button 
-                className="t-meta" 
-                style={{ background: "transparent", border: "none", color: "var(--accent)", cursor: "pointer", textShadow: "var(--text-shadow-glow)" }}
+                type="button"
+                className="t-meta dashboard-column__add"
                 onClick={() => {
                   navigate("/habits");
                   setTimeout(() => window.dispatchEvent(new CustomEvent("w:open-habit-form")), 50);
@@ -573,9 +637,16 @@ function DesktopDashboard({ userDoc }: { userDoc: User }) {
             </div>
             
             {scheduledHabits.length === 0 ? (
-              <div className="dashboard-empty--tactical t-meta">
-                [ ALL ASSIGNED HABITS COMPLETED ]
-              </div>
+              <EmptyState
+                icon={<CheckCircle2 size={20} strokeWidth={1.6} />}
+                title="ALL ASSIGNED HABITS COMPLETED"
+                description="You are clear for today. Add another protocol or review your full schedule."
+                actionLabel="[ + NEW HABIT ]"
+                onAction={() => {
+                  navigate("/habits");
+                  setTimeout(() => window.dispatchEvent(new CustomEvent("w:open-habit-form")), 50);
+                }}
+              />
             ) : (
               <div className="dashboard-list">
                 <AnimatePresence mode="popLayout" initial={false}>
@@ -614,8 +685,8 @@ function DesktopDashboard({ userDoc }: { userDoc: User }) {
             <div className="dashboard-column__header">
               <h2 className="t-label" title="[ LIMITERS ]" style={{ color: "var(--strike-red)" }}>[ LIMITERS ]</h2>
               <button 
-                className="t-meta" 
-                style={{ background: "transparent", border: "none", color: "var(--accent)", cursor: "pointer", textShadow: "var(--text-shadow-glow)" }}
+                type="button"
+                className="t-meta dashboard-column__add"
                 onClick={() => {
                   navigate("/habits");
                   setTimeout(() => window.dispatchEvent(new CustomEvent("w:open-habit-form")), 50);
@@ -626,9 +697,16 @@ function DesktopDashboard({ userDoc }: { userDoc: User }) {
             </div>
 
             {scheduledLimiters.length === 0 ? (
-              <div className="dashboard-empty--tactical t-meta">
-                [ NO ACTIVE LIMITERS ]
-              </div>
+              <EmptyState
+                icon={<Shield size={20} strokeWidth={1.6} />}
+                title="NO ACTIVE LIMITERS"
+                description="Track habits you want to cap or reduce with automated strike limits."
+                actionLabel="[ + ADD LIMITER ]"
+                onAction={() => {
+                  navigate("/habits");
+                  setTimeout(() => window.dispatchEvent(new CustomEvent("w:open-habit-form")), 50);
+                }}
+              />
             ) : (
               <div className="dashboard-list">
                 <AnimatePresence mode="popLayout" initial={false}>
@@ -658,8 +736,8 @@ function DesktopDashboard({ userDoc }: { userDoc: User }) {
             <div className="dashboard-column__header">
               <h2 className="t-label" title="[ ACTIVE TODOS ]">[ ACTIVE TODOS ]</h2>
               <button 
-                className="t-meta" 
-                style={{ background: "transparent", border: "none", color: "var(--accent)", cursor: "pointer", textShadow: "var(--text-shadow-glow)" }}
+                type="button"
+                className="t-meta dashboard-column__add"
                 onClick={() => {
                   navigate("/todos");
                   setTimeout(() => window.dispatchEvent(new CustomEvent("w:open-todo-form")), 50);
@@ -670,9 +748,16 @@ function DesktopDashboard({ userDoc }: { userDoc: User }) {
             </div>
 
             {currentTodos.length === 0 ? (
-              <div className="dashboard-empty--tactical t-meta">
-                [ NO ACTIVE TODOS ]
-              </div>
+              <EmptyState
+                icon={<ListTodo size={20} strokeWidth={1.6} />}
+                title="NO ACTIVE TODOS"
+                description="Capture a one-off task or multi-step goal to keep your queue focused."
+                actionLabel="[ + NEW TODO ]"
+                onAction={() => {
+                  navigate("/todos");
+                  setTimeout(() => window.dispatchEvent(new CustomEvent("w:open-todo-form")), 50);
+                }}
+              />
             ) : (
               <div className="dashboard-list">
                 <AnimatePresence mode="popLayout" initial={false}>
@@ -683,6 +768,7 @@ function DesktopDashboard({ userDoc }: { userDoc: User }) {
                       dailyResetTime={userDoc?.settings?.dailyResetTime}
                       onComplete={() => handleTodoComplete(todo.id)}
                       onClick={() => handleTodoClick(todo.id)}
+                      onToggleSubTodo={(subtodoId) => handleToggleSubTodo(todo.id, subtodoId)}
                       onDelete={() => handleDelete(todo.id)}
                     />
                   ))}

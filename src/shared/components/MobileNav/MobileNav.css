@@ -44,12 +44,8 @@
     letter-spacing: 1.2px;
     text-transform: uppercase;
     position: relative;
-    transition: color 0.15s ease, transform 0.1s ease;
+    transition: color 0.15s ease;
     -webkit-tap-highlight-color: transparent;
-  }
-
-  .mobile-nav__link:active {
-    transform: scale(0.92);
   }
 
   .mobile-nav__icon-wrapper {
@@ -76,8 +72,7 @@
     transform: translateY(-2px);
   }
 
-  .mobile-nav__link--active::before {
-    content: "";
+  .mobile-nav__active-pill {
     position: absolute;
     top: 0;
     left: 22%;
@@ -86,18 +81,19 @@
     background: var(--accent);
     box-shadow: 0 0 10px var(--accent);
     border-radius: 0 0 3px 3px;
+    pointer-events: none;
   }
 
   .mobile-nav__link--disabled {
-    opacity: 0.3;
-    pointer-events: none;
+    opacity: 0.35;
+    cursor: not-allowed;
   }
 
   /* Badge indicator (strikes warning or active count) */
   .mobile-nav__badge {
     position: absolute;
     top: -4px;
-    right: -9px;
+    right: -10px;
     background: var(--strike-red);
     color: #fff;
     font-size: 9px;
@@ -111,9 +107,22 @@
     box-shadow: 0 0 8px var(--strike-red);
   }
 
+  .mobile-nav__badge--strike {
+    background: var(--strike-red);
+    color: #fff;
+    box-shadow: 0 0 10px rgba(232, 115, 108, 0.85);
+    animation: mobile-nav-strike-pulse 1.4s ease-in-out infinite;
+  }
+
+  @keyframes mobile-nav-strike-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.65; }
+  }
+
   .mobile-nav__badge--accent {
     background: var(--accent);
-    box-shadow: 0 0 8px var(--accent);
+    color: #0b0c0e;
+    box-shadow: 0 0 8px rgba(var(--accent-rgb), 0.7);
   }
 
   .mobile-nav--frozen {

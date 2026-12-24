@@ -83,7 +83,7 @@ export async function updateUserDoc(uid: string, updates: Partial<User>): Promis
  * Wipes all subcollection data for a given user.
  */
 export async function wipeUserSubcollections(uid: string): Promise<void> {
-  const collectionsToWipe = ["groups", "habits", "logs", "todos", "undoHistory", "sticky-notes"];
+  const collectionsToWipe = ["groups", "habits", "logs", "todos", "undoHistory", "sticky-notes", "timetable"];
   
   for (const col of collectionsToWipe) {
     try {

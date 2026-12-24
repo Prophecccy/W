@@ -3,9 +3,42 @@ import { Wallpapers } from '../types';
 import { auth } from '../services/localDb';
 
 const LEGACY_WP_PREFIX = 'wallpaper_';
-const channel = new BroadcastChannel('w_channel');
+const channel: BroadcastChannel | null =
+  typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('w_channel') : null;
 
-const activeUrls = new Map<string, string>();
+interface ActiveWallpaperEntry {
+  url: string;
+  dirty: boolean;
+}
+
+const activeUrls = new Map<string, ActiveWallpaperEntry>();
+const URL_REVOKE_GRACE_MS = 30_000;
+
+function scheduleRevokeUrl(url: string): void {
+  setTimeout(() => {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      /* ignore */
+    }
+  }, URL_REVOKE_GRACE_MS);
+}
+
+if (channel) {
+  channel.addEventListener('message', (e: MessageEvent) => {
+    if (e.data?.type !== 'WALLPAPER_CHANGED') return;
+    const slot = e.data.slot as keyof Wallpapers | undefined;
+    if (slot) {
+      const key = getScopedWallpaperKey(slot);
+      const entry = activeUrls.get(key);
+      if (entry) entry.dirty = true;
+    } else {
+      for (const entry of activeUrls.values()) {
+        entry.dirty = true;
+      }
+    }
+  });
+}
 
 function getScopedWallpaperKey(slot: keyof Wallpapers): string {
   const uid = (auth.currentUser?.uid || 'local_user').replace(/[^A-Za-z0-9_-]/g, '_');
@@ -16,21 +49,25 @@ export async function setLocalWallpaper(slot: keyof Wallpapers, blob: Blob): Pro
   const key = getScopedWallpaperKey(slot);
   await set(key, blob);
 
-  channel.postMessage({ type: 'WALLPAPER_CHANGED' });
-  window.dispatchEvent(new Event('wallpaper-changed'));
-
-  const oldUrl = activeUrls.get(slot);
-  if (oldUrl) {
-    URL.revokeObjectURL(oldUrl);
+  const prev = activeUrls.get(key);
+  const url = URL.createObjectURL(blob);
+  activeUrls.set(key, { url, dirty: false });
+  if (prev && prev.url !== url) {
+    scheduleRevokeUrl(prev.url);
   }
 
-  const url = URL.createObjectURL(blob);
-  activeUrls.set(slot, url);
+  channel?.postMessage({ type: 'WALLPAPER_CHANGED', slot });
+  window.dispatchEvent(new Event('wallpaper-changed'));
   return url;
 }
 
 export async function getLocalWallpaper(slot: keyof Wallpapers): Promise<string | null> {
   const key = getScopedWallpaperKey(slot);
+  const existing = activeUrls.get(key);
+  if (existing && !existing.dirty) {
+    return existing.url;
+  }
+
   let blob = await get<Blob>(key);
 
   if (!blob) {
@@ -44,21 +81,18 @@ export async function getLocalWallpaper(slot: keyof Wallpapers): Promise<string 
   }
 
   if (!blob) {
-    const oldUrl = activeUrls.get(slot);
-    if (oldUrl) {
-      URL.revokeObjectURL(oldUrl);
-      activeUrls.delete(slot);
+    if (existing) {
+      activeUrls.delete(key);
+      scheduleRevokeUrl(existing.url);
     }
     return null;
   }
 
-  const oldUrl = activeUrls.get(slot);
-  if (oldUrl) {
-    URL.revokeObjectURL(oldUrl);
-  }
-
   const url = URL.createObjectURL(blob);
-  activeUrls.set(slot, url);
+  activeUrls.set(key, { url, dirty: false });
+  if (existing && existing.url !== url) {
+    scheduleRevokeUrl(existing.url);
+  }
   return url;
 }
 
@@ -67,14 +101,14 @@ export async function removeLocalWallpaper(slot: keyof Wallpapers): Promise<void
   await del(key);
   await del(`${LEGACY_WP_PREFIX}${slot}`).catch(() => {});
 
-  channel.postMessage({ type: 'WALLPAPER_CHANGED' });
-  window.dispatchEvent(new Event('wallpaper-changed'));
-
-  const oldUrl = activeUrls.get(slot);
-  if (oldUrl) {
-    URL.revokeObjectURL(oldUrl);
-    activeUrls.delete(slot);
+  const prev = activeUrls.get(key);
+  if (prev) {
+    activeUrls.delete(key);
+    scheduleRevokeUrl(prev.url);
   }
+
+  channel?.postMessage({ type: 'WALLPAPER_CHANGED', slot });
+  window.dispatchEvent(new Event('wallpaper-changed'));
 }
 
 export async function getAllLocalWallpapers(): Promise<Wallpapers> {

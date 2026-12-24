@@ -36,14 +36,17 @@ export function sanitizeText(input: unknown, maxLength?: number): string {
   // 5. Remove style tags and contents
   text = text.replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, "");
 
-  // 6. Strip inline event handlers like onclick=, onerror=, onload=
-  text = text.replace(/\bon\w+\s*=\s*(?:'[^']*'|"[^"]*"|[^\s>]+)/gi, "");
+  // 6. Strip known inline DOM event handlers (e.g. onclick=, onerror=, onload=) without stripping prose like online=true
+  text = text.replace(
+    /\bon(?:abort|afterprint|animation\w+|auxclick|before\w+|blur|cancel|canplay\w*|change|click|close|contextmenu|copy|cuechange|cut|dblclick|drag\w*|durationchange|emptied|ended|error|focus\w*|formdata|gotpointercapture|hashchange|input|invalid|key\w+|languagechange|load\w*|lostpointercapture|message\w*|mouse\w+|offline|online|open|page\w+|paste|pause|play\w*|pointer\w+|popstate|progress|ratechange|rejectionhandled|reset|resize|scroll\w*|securitypolicyviolation|seek\w*|select\w*|slotchange|stalled|storage|submit|suspend|timeupdate|toggle|touch\w+|transition\w+|unhandledrejection|unload|volumechange|waiting|webkit\w+|wheel)\s*=\s*(?:'[^']*'|"[^"]*"|[^\s>]+)/gi,
+    ""
+  );
 
-  // 7. Strip dangerous pseudo-protocols like javascript: or data:
-  text = text.replace(/(?:javascript|data|vbscript):/gi, "");
+  // 7. Strip dangerous pseudo-protocols only at word boundaries (preserves prose like "metadata: value")
+  text = text.replace(/\b(?:javascript|data|vbscript):/gi, "");
 
-  // 8. Collapse multiple horizontal spaces into a single space while preserving newlines
-  text = text.replace(/[^\S\r\n]+/g, " ").trim();
+  // 8. Collapse repeated mid-line horizontal whitespace while preserving newlines and leading indentation
+  text = text.replace(/(\S)[^\S\r\n]{2,}/g, "$1 ").trim();
 
   // 9. Enforce max length if specified
   if (maxLength && maxLength > 0 && text.length > maxLength) {

@@ -1,4 +1,4 @@
-import { logSecurityEvent } from "../_lib/audit.js";
+import { flushSecurityAlerts, logSecurityEvent } from "../_lib/audit.js";
 import { enforceCorsAndCsrf, resolveAllowedOrigins } from "../_lib/cors.js";
 import {
   getRequestOrigin,
@@ -13,6 +13,7 @@ import {
   appendSetCookie,
   generateUrlSafeRandom,
   getServerOAuthConfig,
+  OAUTH_MODE_COOKIE_NAME,
   OAUTH_TX_COOKIE_NAME,
   sealPayload,
   sha256Base64Url,
@@ -22,14 +23,14 @@ import {
 const OAUTH_TX_TTL_MS = 10 * 60 * 1000;
 
 export default async function handler(req: ApiRequest, res: ApiResponse): Promise<void> {
-  if (!enforceCorsAndCsrf(req, res, { methods: ["GET", "OPTIONS"] })) return;
-
-  if (req.method !== "GET") {
-    sendJson(res, 405, { error: "method_not_allowed" });
-    return;
-  }
-
   try {
+    if (!enforceCorsAndCsrf(req, res, { methods: ["GET", "OPTIONS"] })) return;
+
+    if (req.method !== "GET") {
+      sendJson(res, 405, { error: "method_not_allowed" });
+      return;
+    }
+
     const { clientId } = getServerOAuthConfig();
     const requestOrigin = getRequestOrigin(req);
     const allowedOrigins = resolveAllowedOrigins(req);
@@ -68,11 +69,19 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       "oauth_tx"
     );
 
+    const secureCookies = shouldUseSecureCookies(req);
     appendSetCookie(res, OAUTH_TX_COOKIE_NAME, sealedTx, {
       path: "/api/auth",
       maxAgeSeconds: 600,
       sameSite: "Lax",
-      secure: shouldUseSecureCookies(req),
+      secure: secureCookies,
+    });
+    // Non-sensitive mode hint outlives w_oauth_tx so expired popup flows redirect cleanly
+    appendSetCookie(res, OAUTH_MODE_COOKIE_NAME, mode, {
+      path: "/api/auth",
+      maxAgeSeconds: 3600,
+      sameSite: "Lax",
+      secure: secureCookies,
     });
 
     const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
@@ -104,5 +113,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       reason: err instanceof Error ? err.message : "server_configuration_error",
     });
     sendJson(res, 500, { error: "server_configuration_error" });
+  } finally {
+    await flushSecurityAlerts();
   }
 }

@@ -15,9 +15,16 @@ import {
   calculateEndDateFromDays,
 } from "../../utils/scheduleEngine";
 import { DatePicker } from "../../../../shared/components/DatePicker/DatePicker";
+import { OdometerNumber } from "../../../../shared/components/OdometerNumber/OdometerNumber";
+import {
+  ProgressActionButton,
+  ProgressActionState,
+} from "../../../../shared/components/ProgressActionButton/ProgressActionButton";
+import { HoldToConfirmButton } from "../../../../shared/components/HoldToConfirmButton/HoldToConfirmButton";
 import { useUserStore } from "../../../../shared/stores/userStore";
+import { useDeviceContext } from "../../../../shared/hooks/useDeviceContext";
 import { confirmDialog } from "../../../../shared/utils/tauri";
-import { SPRING_MODAL } from "../../../../shared/constants/motion";
+import { SHEET_MOBILE_VARIANTS, SPRING_MODAL } from "../../../../shared/constants/motion";
 import { playMechanicalClick, playSubtleThud } from "../../../../shared/services/tactileAudioService";
 import "./HabitDetail.css";
 
@@ -41,6 +48,7 @@ export function HabitDetail({
   onGroupCreated,
 }: HabitDetailProps) {
   const { userDoc } = useUserStore();
+  const { isMobile } = useDeviceContext();
   const [logs, setLogs] = useState<HabitLog[]>([]);
   const { showToast } = useToast();
 
@@ -56,6 +64,9 @@ export function HabitDetail({
   const [newGroupName, setNewGroupName] = useState("");
   const [groups, setGroups] = useState<HabitGroup[]>(propGroups || []);
   const [isSaving, setIsSaving] = useState(false);
+  const [saveState, setSaveState] = useState<ProgressActionState>("idle");
+  const [undoState, setUndoState] = useState<ProgressActionState>("idle");
+  const [selectedHeatmapDate, setSelectedHeatmapDate] = useState<string | null>(null);
 
   useEffect(() => {
     if (propGroups) {
@@ -75,6 +86,7 @@ export function HabitDetail({
     setEndDate(getHabitEndDate(habit) || "");
     setIsCreatingNewGroup(false);
     setNewGroupName("");
+    setSelectedHeatmapDate(null);
   }, [habit]);
 
   const today = getToday(undefined, userResetTime);
@@ -114,10 +126,23 @@ export function HabitDetail({
       } else {
         isCompleted = Boolean(entry?.completed || (hasActivity && isScheduled));
       }
-      cells.push({ date: d, isCompleted, isScheduled });
+      const status = isCompleted
+        ? "Completed"
+        : isScheduled
+          ? "Missed"
+          : "Rest Day (Not Scheduled)";
+      cells.push({
+        date: d,
+        isCompleted,
+        isScheduled,
+        value: entry?.value ?? 0,
+        status,
+      });
     }
     return cells;
   }, [logs, habit, today, userDoc]);
+
+  const selectedCell = heatmapCells.find((c) => c.date === selectedHeatmapDate) || null;
 
   // Generate path data for SVG sparkline (last 14 days)
   const sparklineData = useMemo(() => {
@@ -129,18 +154,17 @@ export function HabitDetail({
       const val = dayLog?.habits?.[habit.id]?.value || 0;
       points.push(val);
     }
-    
+
     const max = Math.max(...points, habit.metric?.targetValue || 1);
-    const min = 0; // Or Math.min(...points)
+    const min = 0;
     const range = max - min || 1;
-    
-    // Normalize to 0-100 height, 0-200 width
+
     const svgPoints = points.map((p, index) => {
       const x = (index / 13) * 200;
-      const y = 50 - ((p - min) / range) * 50; // invert Y for SVG (top is 0)
+      const y = 50 - ((p - min) / range) * 50;
       return `${x},${y}`;
     });
-    
+
     return { points, polyline: svgPoints.join(" "), max };
   }, [logs, habit.id, today, habit]);
 
@@ -157,12 +181,16 @@ export function HabitDetail({
     (isCreatingNewGroup && newGroupName.trim().length > 0);
 
   async function handleSave() {
+    if (!hasChanges || isSaving) return;
     if (durationType === "endpoint" && (!endDate || endDate < habitStartDate)) {
       showToast("[ END DATE MUST BE ON OR AFTER START DATE ]");
+      setSaveState("error");
+      window.setTimeout(() => setSaveState("idle"), 1400);
       return;
     }
 
     setIsSaving(true);
+    setSaveState("busy");
     try {
       let finalGroupId = selectedGroup;
 
@@ -178,7 +206,9 @@ export function HabitDetail({
         } catch (groupErr: any) {
           console.error("Failed to create new group:", groupErr);
           showToast(groupErr?.message ? `[ ${groupErr.message.toUpperCase()} ]` : "[ GROUP CREATION FAILED ]");
+          setSaveState("error");
           setIsSaving(false);
+          window.setTimeout(() => setSaveState("idle"), 1400);
           return;
         }
       }
@@ -203,31 +233,41 @@ export function HabitDetail({
       });
       onUpdate(updated);
       playMechanicalClick();
+      setSaveState("success");
       showToast("[ HABIT UPDATED ]");
+      window.setTimeout(() => setSaveState("idle"), 1100);
     } catch (err) {
       console.error("Failed to update habit:", err);
+      setSaveState("error");
       showToast("[ FAILED TO SAVE ]");
+      window.setTimeout(() => setSaveState("idle"), 1500);
     } finally {
       setIsSaving(false);
     }
   }
 
   async function handleUndo() {
+    if (isSaving) return;
     try {
       setIsSaving(true);
+      setUndoState("busy");
       const { uncompleteHabit } = await import("../../services/logService");
       const updates = await uncompleteHabit(habit.id, userResetTime);
       if (updates) {
         onUpdate({ ...habit, ...updates });
         playSubtleThud();
+        setUndoState("success");
         showToast("[ LOG COMPILATION UNDONE ]");
       } else {
+        setUndoState("idle");
         showToast("[ NOTHING TO UNDO ]");
       }
       onClose();
     } catch (err) {
       console.error("Failed to undo habit completion in detail modal:", err);
+      setUndoState("error");
       showToast("[ FAILED TO UNDO ]");
+      window.setTimeout(() => setUndoState("idle"), 1400);
     } finally {
       setIsSaving(false);
     }
@@ -250,9 +290,18 @@ export function HabitDetail({
     }
   }
 
+  const panelMotionProps = isMobile
+    ? { variants: SHEET_MOBILE_VARIANTS, initial: "hidden", animate: "visible", exit: "exit" }
+    : {
+        initial: { x: "100%", opacity: 0.6 },
+        animate: { x: 0, opacity: 1 },
+        exit: { x: "100%", opacity: 0 },
+        transition: SPRING_MODAL,
+      };
+
   return (
-    <motion.div 
-      className="habit-detail-overlay" 
+    <motion.div
+      className="habit-detail-overlay"
       onClick={() => {
         playSubtleThud();
         onClose();
@@ -262,18 +311,17 @@ export function HabitDetail({
       exit={{ opacity: 0 }}
       transition={{ duration: 0.18, ease: "easeOut" }}
     >
-      <motion.div 
-        className="habit-detail-panel" 
+      <motion.div
+        className="habit-detail-panel"
         onClick={(e) => e.stopPropagation()}
-        initial={{ x: "100%", opacity: 0.6 }}
-        animate={{ x: 0, opacity: 1 }}
-        exit={{ x: "100%", opacity: 0 }}
-        transition={SPRING_MODAL}
+        {...panelMotionProps}
       >
         <div className="habit-detail__header">
           <h2 className="t-display">[ {habit.title.toUpperCase()} ]</h2>
-          <button 
-            className="habit-detail__close" 
+          <button
+            type="button"
+            className="habit-detail__close"
+            aria-label="Close habit details"
             onClick={() => {
               playSubtleThud();
               onClose();
@@ -286,41 +334,52 @@ export function HabitDetail({
         <div className="habit-detail__content">
           {/* Analytics Section */}
           <section className="habit-detail__section">
-            <h3 className="t-label" style={{ color: "var(--text-secondary)", marginBottom: "16px" }}>[ ANALYTICS ]</h3>
-            
+            <h3 className="t-label habit-detail__section-heading">[ ANALYTICS ]</h3>
+
             <div className="habit-detail__stats-grid">
               <div className="habit-detail__stat-box">
                 <span className="t-meta">LEVEL</span>
-                <span className="t-display">{habit.level}</span>
+                <span className="t-display">
+                  <OdometerNumber value={habit.level} />
+                </span>
               </div>
               <div className="habit-detail__stat-box">
                 <span className="t-meta">STREAK</span>
-                <span className="t-display">{habit.currentStreak}</span>
+                <span className="t-display">
+                  <OdometerNumber value={habit.currentStreak} />
+                </span>
               </div>
               <div className="habit-detail__stat-box">
                 <span className="t-meta">TOTAL</span>
-                <span className="t-display">{habit.totalCompletions}</span>
+                <span className="t-display">
+                  <OdometerNumber value={habit.totalCompletions} />
+                </span>
               </div>
             </div>
 
             <div className="habit-detail__heatmap-container">
-              <span className="t-meta">LAST 28 DAYS</span>
-              <div className="habit-detail__heatmap">
+              <div className="habit-detail__heatmap-header">
+                <span className="t-meta">LAST 28 DAYS</span>
+                <span className="t-meta habit-detail__heatmap-hint">TAP A DAY</span>
+              </div>
+              <div className="habit-detail__heatmap" role="grid" aria-label="Last 28 days activity">
                 {heatmapCells.map((c) => {
-                  let tooltip = `${c.date}: Completed`;
+                  const isSelected = selectedHeatmapDate === c.date;
+                  const tooltip = `${c.date}: ${c.status}`;
                   let cellClass = "heatmap-cell";
                   if (c.isCompleted) {
                     cellClass += " completed";
                   } else if (c.isScheduled) {
                     cellClass += " missed";
-                    tooltip = `${c.date}: Missed`;
                   } else {
                     cellClass += " rest-day";
-                    tooltip = `${c.date}: Rest Day (Not Scheduled)`;
                   }
+                  if (isSelected) cellClass += " is-selected";
+
                   return (
-                    <div
+                    <button
                       key={c.date}
+                      type="button"
                       className={cellClass}
                       style={{
                         backgroundColor: c.isCompleted ? habit.color : "transparent",
@@ -328,46 +387,78 @@ export function HabitDetail({
                         opacity: !c.isScheduled && !c.isCompleted ? 0.35 : 1,
                       }}
                       title={tooltip}
+                      aria-label={tooltip}
+                      aria-pressed={isSelected}
+                      onClick={() =>
+                        setSelectedHeatmapDate((prev) => (prev === c.date ? null : c.date))
+                      }
                     />
                   );
                 })}
               </div>
+              {selectedCell && (
+                <div className="habit-detail__heatmap-popover t-meta" role="status">
+                  <span>
+                    {selectedCell.date} · {selectedCell.status.toUpperCase()}
+                    {habit.type !== "standard" && selectedCell.value > 0
+                      ? ` (${selectedCell.value} ${habit.metric?.unit || ""})`
+                      : ""}
+                  </span>
+                  <button
+                    type="button"
+                    className="habit-detail__popover-close t-meta"
+                    aria-label="Dismiss day summary"
+                    onClick={() => setSelectedHeatmapDate(null)}
+                  >
+                    [ X ]
+                  </button>
+                </div>
+              )}
             </div>
 
             {sparklineData && (
               <div className="habit-detail__chart-container">
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
+                <div className="habit-detail__chart-header">
                   <span className="t-meta">LAST 14 DAYS TREND</span>
-                  <span className="t-meta" style={{ color: habit.type === 'limiter' ? 'var(--strike-red)' : habit.color }}>MAX: {sparklineData.max}</span>
+                  <span
+                    className="t-meta"
+                    style={{ color: habit.type === "limiter" ? "var(--strike-red)" : habit.color }}
+                  >
+                    MAX: {sparklineData.max}
+                  </span>
                 </div>
-                <svg viewBox="0 0 200 50" className="habit-detail__sparkline">
-                  {habit.type === 'limiter' && habit.metric?.targetValue && (
-                    <line 
-                      x1="0" 
-                      y1={50 - ((habit.metric.targetValue) / Math.max(sparklineData.max, 1)) * 50} 
-                      x2="200" 
-                      y2={50 - ((habit.metric.targetValue) / Math.max(sparklineData.max, 1)) * 50} 
-                      stroke="var(--strike-red)" 
+                <svg viewBox="0 0 200 50" className="habit-detail__sparkline" aria-label="14 day trend chart">
+                  {habit.type === "limiter" && habit.metric?.targetValue && (
+                    <line
+                      x1="0"
+                      y1={50 - (habit.metric.targetValue / Math.max(sparklineData.max, 1)) * 50}
+                      x2="200"
+                      y2={50 - (habit.metric.targetValue / Math.max(sparklineData.max, 1)) * 50}
+                      stroke="var(--strike-red)"
                       strokeDasharray="4 4"
-                      strokeWidth="1" 
+                      strokeWidth="1"
                     />
                   )}
-                  <polyline
+                  <motion.polyline
                     points={sparklineData.polyline}
                     fill="none"
-                    stroke={habit.type === 'limiter' ? 'var(--text-secondary)' : habit.color}
+                    stroke={habit.type === "limiter" ? "var(--text-secondary)" : habit.color}
                     strokeWidth="2"
                     strokeLinecap="round"
                     strokeLinejoin="round"
+                    initial={{ pathLength: 0, opacity: 0.25 }}
+                    animate={{ pathLength: 1, opacity: 1 }}
+                    transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
                   />
-                  {/* Target line for metrics */}
-                  {habit.type === 'metric' && habit.metric?.targetValue && (
-                    <line 
-                      x1="0" y1={50 - ((habit.metric.targetValue) / sparklineData.max) * 50} 
-                      x2="200" y2={50 - ((habit.metric.targetValue) / sparklineData.max) * 50} 
-                      stroke="var(--border-hover)" 
+                  {habit.type === "metric" && habit.metric?.targetValue && (
+                    <line
+                      x1="0"
+                      y1={50 - (habit.metric.targetValue / sparklineData.max) * 50}
+                      x2="200"
+                      y2={50 - (habit.metric.targetValue / sparklineData.max) * 50}
+                      stroke="rgba(255, 255, 255, 0.25)"
                       strokeDasharray="2 2"
-                      strokeWidth="1" 
+                      strokeWidth="1"
                     />
                   )}
                 </svg>
@@ -377,35 +468,38 @@ export function HabitDetail({
 
           {/* Configuration Section */}
           <section className="habit-detail__section">
-            <h3 className="t-label" style={{ color: "var(--text-secondary)", marginBottom: "16px" }}>[ CONFIGURATION ]</h3>
-            
+            <h3 className="t-label habit-detail__section-heading">[ CONFIGURATION ]</h3>
+
             <div className="habit-detail__form">
               <div className="form-group">
-                <label className="t-meta">NAME</label>
-                <input 
-                  type="text" 
-                  className="t-body" 
-                  value={title} 
+                <label htmlFor="habit-detail-name" className="t-meta">NAME</label>
+                <input
+                  id="habit-detail-name"
+                  type="text"
+                  className="t-body"
+                  value={title}
                   onChange={(e) => setTitle(e.target.value)}
                 />
               </div>
-              
+
               <div className="form-group">
-                <label className="t-meta">DESCRIPTION</label>
-                <textarea 
-                  className="t-body" 
-                  value={desc} 
+                <label htmlFor="habit-detail-desc" className="t-meta">DESCRIPTION</label>
+                <textarea
+                  id="habit-detail-desc"
+                  className="t-body"
+                  value={desc}
                   onChange={(e) => setDesc(e.target.value)}
                   rows={2}
                 />
               </div>
 
               <div className="form-group">
-                <label className="t-meta">GROUP</label>
+                <label htmlFor="habit-detail-group" className="t-meta">GROUP</label>
                 <div className="habit-detail__group-selector">
                   <select
+                    id="habit-detail-group"
                     className="habit-detail__group-select t-body"
-                    value={isCreatingNewGroup ? "__NEW__" : (selectedGroup || "")}
+                    value={isCreatingNewGroup ? "__NEW__" : selectedGroup || ""}
                     onChange={(e) => {
                       if (e.target.value === "__NEW__") {
                         setIsCreatingNewGroup(true);
@@ -426,7 +520,11 @@ export function HabitDetail({
 
                   {isCreatingNewGroup && (
                     <div className="habit-detail__new-group-input-wrap">
+                      <label htmlFor="habit-detail-new-group" className="sr-only">
+                        New group name
+                      </label>
                       <input
+                        id="habit-detail-new-group"
                         type="text"
                         className="habit-detail__new-group-input t-body"
                         placeholder="ENTER NEW GROUP NAME"
@@ -440,10 +538,11 @@ export function HabitDetail({
               </div>
 
               <div className="form-group">
-                <label className="t-meta">DURATION / END DATE</label>
+                <span className="t-meta">DURATION / END DATE</span>
                 <div className="habit-detail__duration-toggle">
                   <button
                     type="button"
+                    aria-pressed={durationType === "continuing"}
                     className={`habit-detail__duration-btn ${durationType === "continuing" ? "habit-detail__duration-btn--active" : ""}`}
                     onClick={() => {
                       playMechanicalClick();
@@ -454,6 +553,7 @@ export function HabitDetail({
                   </button>
                   <button
                     type="button"
+                    aria-pressed={durationType === "endpoint"}
                     className={`habit-detail__duration-btn ${durationType === "endpoint" ? "habit-detail__duration-btn--active" : ""}`}
                     onClick={() => {
                       playMechanicalClick();
@@ -514,37 +614,71 @@ export function HabitDetail({
                 )}
               </div>
 
-              <div className="habit-detail__actions" style={{ display: 'flex', gap: '12px' }}>
-                <button 
-                  className="btn-save t-label" 
-                  onClick={handleSave} 
+              <div className="habit-detail__actions">
+                <ProgressActionButton
+                  state={saveState}
+                  busyLabel="[ SAVING... ]"
+                  successLabel="[ SAVED ]"
+                  errorLabel="[ RETRY ]"
+                  className="btn-save t-label"
+                  onClick={handleSave}
                   disabled={isSaving || !hasChanges}
-                  style={{ color: hasChanges ? habit.color : 'inherit' }}
+                  ariaDescribedBy={!hasChanges ? "habit-save-hint" : undefined}
                 >
-                  {isSaving ? "[ SAVING... ]" : "[ SAVE EDITS ]"}
-                </button>
-                <button 
-                  type="button"
-                  className="btn-undo t-label" 
-                  onClick={handleUndo} 
+                  [ SAVE EDITS ]
+                </ProgressActionButton>
+                <ProgressActionButton
+                  state={undoState}
+                  busyLabel="[ UNDOING... ]"
+                  successLabel="[ UNDONE ]"
+                  errorLabel="[ RETRY ]"
+                  className="btn-undo t-label"
+                  onClick={handleUndo}
                   disabled={isSaving}
                 >
                   [ UNDO LOG ]
-                </button>
+                </ProgressActionButton>
               </div>
+              {!hasChanges && (
+                <p id="habit-save-hint" className="habit-detail__save-hint t-meta">
+                  No changes to save.
+                </p>
+              )}
             </div>
           </section>
 
-          {/* Danger Zone */}
+          {/* Separated Archive vs Hold-to-Confirm Delete */}
           <section className="habit-detail__section danger-zone">
-             <div className="habit-detail__actions-row">
-               <button className="t-label btn-archive" onClick={handleArchive}>
-                 [ ARCHIVE HABIT ]
-               </button>
-               <button className="t-label btn-delete" onClick={() => onDeleteRequest(habit)}>
-                 [ DELETE ]
-               </button>
-             </div>
+            <div className="habit-detail__archive-block">
+              <div className="habit-detail__zone-copy">
+                <span className="t-label">ARCHIVE</span>
+                <span className="t-meta">Hide from active lists while keeping historical logs.</span>
+              </div>
+              <button
+                type="button"
+                className="t-label btn-archive"
+                onClick={handleArchive}
+                disabled={isSaving}
+              >
+                [ ARCHIVE HABIT ]
+              </button>
+            </div>
+
+            <div className="habit-detail__delete-block">
+              <div className="habit-detail__zone-copy">
+                <span className="t-label habit-detail__delete-label">PERMANENT DELETE</span>
+                <span className="t-meta">Hold to permanently purge this habit.</span>
+              </div>
+              <HoldToConfirmButton
+                variant="danger"
+                className="btn-delete"
+                holdingLabel="[ KEEP HOLDING... ]"
+                onConfirm={() => onDeleteRequest(habit)}
+                disabled={isSaving}
+              >
+                [ HOLD TO DELETE ]
+              </HoldToConfirmButton>
+            </div>
           </section>
         </div>
       </motion.div>

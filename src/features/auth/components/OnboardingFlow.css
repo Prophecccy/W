@@ -41,40 +41,67 @@
   color: #ef4444;
 }
 
-/* Stepper Pills */
+/* Elastic 3-Stage Progress Bar */
 .onboarding-flow__stepper {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  margin-bottom: 20px;
+  flex-shrink: 0;
+}
+
+.onboarding-flow__stepper-track {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.onboarding-flow__stepper-fill {
+  position: absolute;
+  inset: 0;
+  background: var(--accent);
+  transform-origin: left center;
+  box-shadow: 0 0 10px rgba(var(--accent-rgb), 0.55);
+  will-change: transform;
+}
+
+.onboarding-flow__stepper-ticks {
   display: flex;
   gap: 8px;
   width: 100%;
-  margin-bottom: 20px;
 }
 
 .onboarding-flow__stepper-pill {
   flex: 1;
-  height: 3px;
-  background: rgba(255, 255, 255, 0.08);
+  height: 2px;
+  background: rgba(255, 255, 255, 0.06);
   border-radius: 2px;
-  transition: background 0.3s ease;
+  transition: background 0.25s ease;
 }
 
 .onboarding-flow__stepper-pill.stepper-pill--active {
-  background: var(--accent);
-  box-shadow: 0 0 8px rgba(var(--accent-rgb), 0.5);
+  background: rgba(var(--accent-rgb), 0.45);
 }
 
 /* Container */
 .onboarding-flow__container {
   width: 100%;
   max-width: 540px;
+  min-height: 540px;
   max-height: 94vh;
   max-height: 94dvh;
   box-sizing: border-box;
-  padding: 32px;
+  padding: 32px 32px 0 32px;
   z-index: 10;
   display: flex;
   flex-direction: column;
-  min-height: 0;
-  background: rgba(18, 19, 23, 0.7);
+  overflow: hidden;
+  background: rgba(18, 19, 23, 0.78);
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 14px;
   box-shadow: 0 12px 48px rgba(0, 0, 0, 0.75);
@@ -117,7 +144,7 @@
   display: flex;
   flex-direction: column;
   justify-content: center;
-  margin-bottom: 24px;
+  padding: 8px 0 24px;
   overflow-y: auto;
   scrollbar-width: none;
 }
@@ -164,24 +191,53 @@
 }
 
 .onboarding-fuel-track {
+  position: relative;
   width: 100%;
-  height: 14px;
-  background: rgba(255, 255, 255, 0.06);
-  border-radius: 7px;
+  height: 18px;
+  background: rgba(255, 255, 255, 0.05);
+  border-radius: 9px;
   overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.12);
 }
 
 .onboarding-fuel-fill {
+  position: relative;
+  width: 100%;
   height: 100%;
-  background: var(--accent);
-  border-radius: 7px;
-  box-shadow: 0 0 12px rgba(var(--accent-rgb), 0.6);
+  transform-origin: left center;
+  background: linear-gradient(
+    90deg,
+    rgba(var(--accent-rgb), 0.75) 0%,
+    var(--accent) 85%,
+    rgba(255, 255, 255, 0.75) 100%
+  );
+  border-radius: 9px;
+  box-shadow: 0 0 14px rgba(var(--accent-rgb), 0.5);
+  overflow: hidden;
+  will-change: transform;
+}
+
+.onboarding-fuel-wave {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  bottom: -4px;
+  width: 14px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.75), rgba(255, 255, 255, 0.25), rgba(255, 255, 255, 0.75));
+  border-radius: 50%;
+  opacity: 0.75;
+  animation: onboardingLiquidSlosh 2.4s ease-in-out infinite;
+  will-change: transform;
+}
+
+@keyframes onboardingLiquidSlosh {
+  0%, 100% { transform: translateY(-2px) scaleY(1); }
+  50% { transform: translateY(2px) scaleY(1.08); }
 }
 
 .onboarding-fuel-fill.fill--critical {
-  background: #ef4444;
-  box-shadow: 0 0 12px rgba(239, 68, 68, 0.7);
+  background: linear-gradient(90deg, rgba(232, 115, 108, 0.75), var(--strike-red));
+  box-shadow: 0 0 14px rgba(232, 115, 108, 0.65);
 }
 
 .onboarding-fuel-controls {
@@ -197,6 +253,7 @@
 
 .onboarding-pill-btn {
   flex: 1;
+  min-height: 44px;
   padding: 10px 12px;
   background: rgba(255, 255, 255, 0.02);
   border: 1px solid rgba(255, 255, 255, 0.08);
@@ -206,8 +263,16 @@
   letter-spacing: 0.8px;
   color: var(--text-secondary);
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease, transform 0.12s ease;
   text-align: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.onboarding-pill-check {
+  flex-shrink: 0;
 }
 
 .onboarding-pill-btn:active {
@@ -352,15 +417,55 @@
   cursor: pointer;
 }
 
-/* ─── Navigation Footer ─── */
+.onboarding-strike-breach-text {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--strike-red);
+}
+
+.onboarding-launch-hint {
+  color: var(--text-secondary);
+  text-align: center;
+  line-height: 1.4;
+  margin: 0;
+}
+
+/* ─── Sticky Unified Navigation Footer ─── */
 .onboarding-flow__footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 20;
+  flex-shrink: 0;
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
-  margin-top: auto;
-  padding-top: 16px;
+  margin: 0 -32px;
+  padding: 16px 32px max(24px, var(--safe-area-bottom));
   border-top: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(18, 19, 23, 0.94);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+body.low-graphics .onboarding-fuel-wave {
+  animation: none !important;
+  display: none;
+}
+
+body.low-graphics .onboarding-flow__stepper-fill,
+body.low-graphics .onboarding-fuel-fill,
+body.low-graphics .onboarding-nav-btn--primary,
+body.low-graphics .onboarding-nav-btn--launch {
+  box-shadow: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .onboarding-fuel-wave {
+    animation: none !important;
+  }
 }
 
 .onboarding-nav-btn {
@@ -441,9 +546,10 @@
 
   .onboarding-flow__container {
     max-width: 100%;
-    padding: 20px 16px;
+    min-height: 0;
+    padding: 20px 16px 0 16px;
     border-radius: 16px;
-    height: auto;
+    height: min(94dvh, 760px);
     max-height: 94dvh;
     box-sizing: border-box;
   }
@@ -471,11 +577,12 @@
   }
 
   .onboarding-flow__footer {
-    width: 100%;
+    width: auto;
+    margin: 0 -16px;
+    padding: 14px 16px max(18px, var(--safe-area-bottom));
     box-sizing: border-box;
     gap: 8px;
     overflow: hidden;
-    padding-top: 14px;
   }
 
   .onboarding-nav-btn {

@@ -1,10 +1,18 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
-import type { ApiRequest, ApiResponse } from "../_lib/http.js";
+import {
+  getRequestOrigin,
+  readJsonBody,
+  sanitizeReturnTo,
+  type ApiRequest,
+  type ApiResponse,
+} from "../_lib/http.js";
 import { enforceCorsAndCsrf } from "../_lib/cors.js";
 import {
+  OAUTH_MODE_COOKIE_NAME,
   OAUTH_TX_COOKIE_NAME,
+  parseCookies,
   sealPayload,
   SESSION_COOKIE_NAME,
   unsealPayload,
@@ -18,13 +26,18 @@ import {
   resolveServerRole,
 } from "../_lib/rbac.js";
 import {
+  flushSecurityAlerts,
   logSecurityEvent,
   redactLogString,
   resetSecurityAuditStateForTests,
   setSecurityAlertObserver,
   type SecurityAuditRecord,
 } from "../_lib/audit.js";
+import loginHandler from "../auth/login.js";
 import callbackHandler from "../auth/callback.js";
+import sessionHandler from "../auth/session.js";
+import refreshHandler from "../auth/refresh.js";
+import logoutHandler from "../auth/logout.js";
 import tokenHandler from "../token.js";
 
 function createMockReq(options: {
@@ -158,6 +171,131 @@ describe("Vercel BFF Auth, RBAC, BFLA & BOLA Security Suite", () => {
       expect(csrfMock.res.statusCode).toBe(403);
       expect(JSON.parse(csrfMock.body)).toEqual({ error: "cross_site_forbidden" });
     });
+
+    it("fails closed when Origin and Sec-Fetch-Site are both missing on state-changing requests and sets no-store on OPTIONS 204", () => {
+      const missingBothReq = createMockReq({ method: "POST" });
+      const missingBothRes = createMockRes();
+      expect(
+        enforceCorsAndCsrf(missingBothReq, missingBothRes.res, {
+          methods: ["POST", "OPTIONS"],
+          requireSameOriginFetch: true,
+        })
+      ).toBe(false);
+      expect(missingBothRes.res.statusCode).toBe(403);
+      expect(JSON.parse(missingBothRes.body)).toEqual({ error: "cross_site_forbidden" });
+
+      const noneNoOriginReq = createMockReq({
+        method: "POST",
+        headers: { "sec-fetch-site": "none" },
+      });
+      const noneNoOriginRes = createMockRes();
+      expect(
+        enforceCorsAndCsrf(noneNoOriginReq, noneNoOriginRes.res, {
+          methods: ["POST", "OPTIONS"],
+          requireSameOriginFetch: true,
+        })
+      ).toBe(false);
+      expect(noneNoOriginRes.res.statusCode).toBe(403);
+
+      const sameOriginOnlyReq = createMockReq({
+        method: "POST",
+        headers: { "sec-fetch-site": "same-origin" },
+      });
+      const sameOriginOnlyRes = createMockRes();
+      expect(
+        enforceCorsAndCsrf(sameOriginOnlyReq, sameOriginOnlyRes.res, {
+          methods: ["POST", "OPTIONS"],
+          requireSameOriginFetch: true,
+        })
+      ).toBe(true);
+
+      const getMissingBothReq = createMockReq({ method: "GET" });
+      const getMissingBothRes = createMockRes();
+      expect(
+        enforceCorsAndCsrf(getMissingBothReq, getMissingBothRes.res, {
+          methods: ["GET", "OPTIONS"],
+          requireSameOriginFetch: true,
+        })
+      ).toBe(true);
+
+      const preflightReq = createMockReq({
+        method: "OPTIONS",
+        headers: { origin: "https://w.example.com" },
+      });
+      const preflightRes = createMockRes();
+      expect(
+        enforceCorsAndCsrf(preflightReq, preflightRes.res, {
+          methods: ["POST", "OPTIONS"],
+          requireSameOriginFetch: true,
+        })
+      ).toBe(false);
+      expect(preflightRes.res.statusCode).toBe(204);
+      expect(preflightRes.headers["cache-control"]).toContain("no-store");
+      expect(preflightRes.headers["pragma"]).toBe("no-cache");
+      expect(preflightRes.headers["x-content-type-options"]).toBe("nosniff");
+    });
+  });
+
+  describe("HTTP Request & Redirect Hardening (api/_lib/http.ts)", () => {
+    it("rejects tab/control-character open redirects and normalizes safe relative returnTo paths", () => {
+      expect(sanitizeReturnTo("/\t/evil.com")).toBe("/");
+      expect(sanitizeReturnTo("/\r/evil.com")).toBe("/");
+      expect(sanitizeReturnTo("/\n/evil.com")).toBe("/");
+      expect(sanitizeReturnTo("/\u001f/evil.com")).toBe("/");
+      expect(sanitizeReturnTo("/\u007f/evil.com")).toBe("/");
+      expect(sanitizeReturnTo("//evil.com")).toBe("/");
+      expect(sanitizeReturnTo("/\\evil.com")).toBe("/");
+      expect(sanitizeReturnTo("https://evil.com")).toBe("/");
+      expect(sanitizeReturnTo("/dashboard?tab=1#top")).toBe("/dashboard?tab=1#top");
+      expect(sanitizeReturnTo("/notes/../settings?ok=1")).toBe("/settings?ok=1");
+    });
+
+    it("prevents localhost/127.0.0.1 prefix spoofing in getRequestOrigin while allowing exact loopback hosts", () => {
+      delete process.env.VERCEL;
+      expect(
+        getRequestOrigin(
+          createMockReq({
+            headers: { host: "localhost.evil.com", "x-forwarded-proto": "http" },
+          })
+        )
+      ).toBe("https://localhost.evil.com");
+      expect(
+        getRequestOrigin(
+          createMockReq({
+            headers: { host: "127.0.0.1.evil.com:8080", "x-forwarded-proto": "http" },
+          })
+        )
+      ).toBe("https://127.0.0.1.evil.com:8080");
+      expect(
+        getRequestOrigin(
+          createMockReq({
+            headers: { host: "localhost:5173", "x-forwarded-proto": "http" },
+          })
+        )
+      ).toBe("http://localhost:5173");
+      expect(
+        getRequestOrigin(
+          createMockReq({
+            headers: { host: "127.0.0.1:3000", "x-forwarded-proto": "http" },
+          })
+        )
+      ).toBe("http://127.0.0.1:3000");
+      expect(
+        getRequestOrigin(
+          createMockReq({
+            headers: { host: "[::1]:3000", "x-forwarded-proto": "http" },
+          })
+        )
+      ).toBe("http://[::1]:3000");
+    });
+
+    it("enforces maxBytes when req.body is already parsed as an object", async () => {
+      const oversized = { payload: "x".repeat(200) };
+      await expect(readJsonBody(createMockReq({ body: oversized }), 64)).rejects.toThrow("payload_too_large");
+
+      const ok = await readJsonBody(createMockReq({ body: { ok: true } }), 64);
+      expect(ok).toEqual({ ok: true });
+    });
   });
 
   describe("Authenticated Session Encryption (api/_lib/session.ts)", () => {
@@ -180,9 +318,53 @@ describe("Vercel BFF Auth, RBAC, BFLA & BOLA Security Suite", () => {
       expect(unsealPayload(expired)).toBeNull();
     });
 
-    it("fails closed when BFF_SESSION_SECRET is missing or shorter than 32 chars", () => {
+    it("fails closed when BFF_SESSION_SECRET is missing or shorter than 32 chars", async () => {
       process.env.BFF_SESSION_SECRET = "too-short";
       expect(() => sealPayload({ uid: "user-1" }, 1000)).toThrow();
+      expect(() => unsealPayload("v2.a.b.c", "session")).toThrow();
+
+      // Propagates as 500 server_configuration_error rather than masquerading as 200/401
+      const sessionReq = createMockReq({
+        method: "GET",
+        headers: { origin: "https://w.example.com" },
+      });
+      const sessionRes = createMockRes();
+      await sessionHandler(sessionReq, sessionRes.res);
+      expect(sessionRes.res.statusCode).toBe(500);
+      expect(JSON.parse(sessionRes.body)).toEqual({ error: "server_configuration_error" });
+
+      const tokenReq = createMockReq({
+        method: "POST",
+        headers: {
+          origin: "https://w.example.com",
+          "sec-fetch-site": "same-origin",
+        },
+        body: { grant_type: "refresh_token" },
+      });
+      const tokenRes = createMockRes();
+      await tokenHandler(tokenReq, tokenRes.res);
+      expect(tokenRes.res.statusCode).toBe(500);
+      expect(JSON.parse(tokenRes.body)).toEqual({ error: "server_configuration_error" });
+
+      const cbReq = createMockReq({
+        method: "GET",
+        url: "/api/auth/callback?code=c&state=s",
+        headers: { origin: "https://w.example.com" },
+      });
+      const cbRes = createMockRes();
+      await callbackHandler(cbReq, cbRes.res);
+      expect(cbRes.res.statusCode).toBe(500);
+      expect(JSON.parse(cbRes.body)).toEqual({ error: "server_configuration_error" });
+    });
+
+    it("uses first-wins semantics and ignores prototype-polluting keys in parseCookies", () => {
+      const cookies = parseCookies(
+        `${SESSION_COOKIE_NAME}=first-val; ${SESSION_COOKIE_NAME}=second-val; __proto__=bad; constructor=bad; other=ok`
+      );
+      expect(cookies[SESSION_COOKIE_NAME]).toBe("first-val");
+      expect(cookies.other).toBe("ok");
+      expect(Object.prototype.hasOwnProperty.call(cookies, "__proto__")).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(cookies, "constructor")).toBe(false);
     });
   });
 
@@ -345,6 +527,248 @@ describe("Vercel BFF Auth, RBAC, BFLA & BOLA Security Suite", () => {
       expect(mock.headers["location"]).toBe("/oauth-complete?status=csrf_error");
     });
 
+    it("sets w_oauth_mode in login and redirects expired popup callbacks to /oauth-complete", async () => {
+      const loginReq = createMockReq({
+        method: "GET",
+        url: "/api/auth/login?mode=popup&returnTo=/%09/evil.com",
+        headers: { host: "w.example.com", "x-forwarded-host": "w.example.com" },
+      });
+      const loginRes = createMockRes();
+      await loginHandler(loginReq, loginRes.res);
+      expect(loginRes.res.statusCode).toBe(302);
+      const setCookies = loginRes.headers["set-cookie"];
+      const cookieList = Array.isArray(setCookies) ? setCookies : [String(setCookies)];
+      expect(cookieList.some((c) => c.startsWith(`${OAUTH_MODE_COOKIE_NAME}=popup;`))).toBe(true);
+
+      // Missing/expired w_oauth_tx with w_oauth_mode=popup still redirects to /oauth-complete
+      const expiredPopupReq = createMockReq({
+        method: "GET",
+        url: "/api/auth/callback?code=abc&state=xyz",
+        headers: {
+          origin: "https://w.example.com",
+          cookie: `${OAUTH_MODE_COOKIE_NAME}=popup`,
+        },
+      });
+      const expiredPopupRes = createMockRes();
+      await callbackHandler(expiredPopupReq, expiredPopupRes.res);
+      expect(expiredPopupRes.res.statusCode).toBe(302);
+      expect(expiredPopupRes.headers["location"]).toBe("/oauth-complete?status=csrf_error");
+      const clearedCookies = expiredPopupRes.headers["set-cookie"];
+      const clearedList = Array.isArray(clearedCookies) ? clearedCookies : [String(clearedCookies)];
+      expect(clearedList.some((c) => c.startsWith(`${OAUTH_MODE_COOKIE_NAME}=;`) && c.includes("Max-Age=0"))).toBe(
+        true
+      );
+
+      // Query fallback auth_mode=popup also works when both cookies are absent
+      const queryFallbackReq = createMockReq({
+        method: "GET",
+        url: "/api/auth/callback?code=abc&state=xyz&auth_mode=popup",
+        headers: { origin: "https://w.example.com" },
+      });
+      const queryFallbackRes = createMockRes();
+      await callbackHandler(queryFallbackReq, queryFallbackRes.res);
+      expect(queryFallbackRes.res.statusCode).toBe(302);
+      expect(queryFallbackRes.headers["location"]).toBe("/oauth-complete?status=csrf_error");
+    });
+
+    it("handles invalid upstream JSON in callback with abort timeout signal", async () => {
+      const tx = sealPayload(
+        {
+          state: "state-ok",
+          nonce: "nonce-ok",
+          codeVerifier: "verifier-ok",
+          redirectUri: "https://w.example.com/api/auth/callback",
+          mode: "popup",
+          returnTo: "/",
+        },
+        60_000,
+        "oauth_tx"
+      );
+
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => {
+          throw new SyntaxError("Unexpected token <");
+        },
+      } as unknown as Response);
+
+      try {
+        const req = createMockReq({
+          method: "GET",
+          url: "/api/auth/callback?code=auth-code&state=state-ok",
+          headers: {
+            origin: "https://w.example.com",
+            cookie: `${OAUTH_TX_COOKIE_NAME}=${encodeURIComponent(tx)}`,
+          },
+        });
+        const mock = createMockRes();
+        await callbackHandler(req, mock.res);
+        expect(mock.res.statusCode).toBe(302);
+        expect(mock.headers["location"]).toBe("/oauth-complete?status=token_error");
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        expect(fetchSpy.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it("binds /api/token refresh_token strictly to session, strips sensitive tokens, and maps error codes", async () => {
+      const sessionCookie = sealPayload(
+        {
+          uid: "user-token-bind",
+          email: "user@example.com",
+          name: "User",
+          picture: null,
+          role: "user",
+          refreshToken: "session-bound-rt",
+          issuedAt: Date.now(),
+        },
+        60_000,
+        "session"
+      );
+
+      const baseHeaders = {
+        origin: "https://w.example.com",
+        "sec-fetch-site": "same-origin",
+        cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(sessionCookie)}`,
+      };
+
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          access_token: "ya29.fresh-access",
+          refresh_token: "1//must-strip",
+          id_token: "eyJ.must.strip",
+          expires_in: 3600,
+          token_type: "Bearer",
+        }),
+      } as unknown as Response);
+
+      try {
+        const req = createMockReq({
+          method: "POST",
+          headers: baseHeaders,
+          body: {
+            grant_type: "refresh_token",
+            refresh_token: "attacker-supplied-rt",
+          },
+        });
+        const res = createMockRes();
+        await tokenHandler(req, res.res);
+        expect(res.res.statusCode).toBe(200);
+
+        const bodyParams = fetchSpy.mock.calls[0]?.[1]?.body as URLSearchParams;
+        expect(bodyParams.get("refresh_token")).toBe("session-bound-rt");
+        expect(fetchSpy.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
+
+        const json = JSON.parse(res.body);
+        expect(json).toEqual({
+          access_token: "ya29.fresh-access",
+          expires_in: 3600,
+          token_type: "Bearer",
+        });
+        expect(json.refresh_token).toBeUndefined();
+        expect(json.id_token).toBeUndefined();
+
+        // Malformed JSON request body -> 400
+        const badJsonReq = createMockReq({
+          method: "POST",
+          headers: baseHeaders,
+          body: "{not-json",
+        });
+        const badJsonRes = createMockRes();
+        await tokenHandler(badJsonReq, badJsonRes.res);
+        expect(badJsonRes.res.statusCode).toBe(400);
+        expect(JSON.parse(badJsonRes.body)).toEqual({ error: "invalid_json" });
+
+        // Oversized parsed object body -> 413
+        const bigBodyReq = createMockReq({
+          method: "POST",
+          headers: baseHeaders,
+          body: { grant_type: "refresh_token", padding: "a".repeat(70_000) },
+        });
+        const bigBodyRes = createMockRes();
+        await tokenHandler(bigBodyReq, bigBodyRes.res);
+        expect(bigBodyRes.res.statusCode).toBe(413);
+        expect(JSON.parse(bigBodyRes.body)).toEqual({ error: "payload_too_large" });
+
+        // Invalid upstream JSON on HTTP 200 -> 502
+        fetchSpy.mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => {
+            throw new SyntaxError("Bad upstream JSON");
+          },
+        } as unknown as Response);
+        const badUpstreamReq = createMockReq({
+          method: "POST",
+          headers: baseHeaders,
+          body: { grant_type: "refresh_token" },
+        });
+        const badUpstreamRes = createMockRes();
+        await tokenHandler(badUpstreamReq, badUpstreamRes.res);
+        expect(badUpstreamRes.res.statusCode).toBe(502);
+        expect(JSON.parse(badUpstreamRes.body)).toEqual({ error: "upstream_invalid_json" });
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it("sanitizes expires_in and adds timeouts in refresh and logout handlers", async () => {
+      const sessionCookie = sealPayload(
+        {
+          uid: "user-rl",
+          email: "user@example.com",
+          name: "User",
+          picture: null,
+          role: "user",
+          refreshToken: "rt-rl",
+          issuedAt: Date.now(),
+        },
+        60_000,
+        "session"
+      );
+      const headers = {
+        origin: "https://w.example.com",
+        "sec-fetch-site": "same-origin",
+        cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(sessionCookie)}`,
+      };
+
+      const fetchSpy = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            access_token: "ya29.ok",
+            expires_in: -10,
+          }),
+        } as unknown as Response)
+        .mockRejectedValueOnce(new Error("revoke timeout"));
+
+      try {
+        const refreshRes = createMockRes();
+        await refreshHandler(createMockReq({ method: "POST", headers }), refreshRes.res);
+        expect(refreshRes.res.statusCode).toBe(200);
+        expect(JSON.parse(refreshRes.body).expiresIn).toBe(3600);
+        expect(fetchSpy.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
+
+        const logoutRes = createMockRes();
+        await logoutHandler(createMockReq({ method: "POST", headers }), logoutRes.res);
+        expect(logoutRes.res.statusCode).toBe(200);
+        expect(fetchSpy.mock.calls[1]?.[1]?.signal).toBeInstanceOf(AbortSignal);
+        const setCookies = logoutRes.headers["set-cookie"];
+        const cookieList = Array.isArray(setCookies) ? setCookies : [String(setCookies)];
+        expect(cookieList.some((c) => c.startsWith(`${SESSION_COOKIE_NAME}=;`) && c.includes("Max-Age=0"))).toBe(
+          true
+        );
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
     it("rejects unauthenticated requests and disallowed grant_type/redirect_uri on /api/token", async () => {
       const unauthReq = createMockReq({
         method: "POST",
@@ -505,15 +929,50 @@ describe("Vercel BFF Auth, RBAC, BFLA & BOLA Security Suite", () => {
   describe("Security Logging, Redaction & Anomaly Alerting (OWASP A09 / api/_lib/audit.ts)", () => {
     it("redacts secrets, tokens, query params, and strips newline log injection characters", () => {
       const sanitized = redactLogString(
-        "auth failed\r\nFAKE_LOG Bearer secretTok_123 GOCSPX-mySecret gsk_abc eyJhbGciOiJIUzI1NiJ9.a.b /api/auth/callback?code=authcode&state=s1"
+        "auth failed\r\nFAKE_LOG Bearer secretTok_123 GOCSPX-mySecret gsk_abc ya29.a0AfH6SMC_tok 1//0gRefreshTok eyJhbGciOiJIUzI1NiJ9.a.b /api/auth/callback?code=authcode&code_verifier=pkceVal&client_secret=csVal&state=s1"
       );
       expect(sanitized).not.toContain("\n");
       expect(sanitized).not.toContain("\r");
       expect(sanitized).not.toContain("secretTok_123");
       expect(sanitized).not.toContain("GOCSPX-mySecret");
       expect(sanitized).not.toContain("gsk_abc");
+      expect(sanitized).not.toContain("ya29.a0AfH6SMC_tok");
+      expect(sanitized).not.toContain("1//0gRefreshTok");
       expect(sanitized).not.toContain("eyJhbGciOiJIUzI1NiJ9");
       expect(sanitized).not.toContain("authcode");
+      expect(sanitized).not.toContain("pkceVal");
+      expect(sanitized).not.toContain("csVal");
+    });
+
+    it("derives IP hash salt from AUDIT_HASH_SALT before BFF_SESSION_SECRET and awaits webhook alerts", async () => {
+      const req = createMockReq({
+        method: "POST",
+        url: "/api/token",
+        headers: { origin: "https://w.example.com", "x-forwarded-for": "198.51.100.4" },
+      });
+
+      const derivedRec = logSecurityEvent({ owasp: "A07", event: "HASH_CHECK", severity: "INFO", req });
+      process.env.AUDIT_HASH_SALT = "custom-audit-salt-value";
+      const explicitRec = logSecurityEvent({ owasp: "A07", event: "HASH_CHECK", severity: "INFO", req });
+      expect(explicitRec.ipHash).not.toBe(derivedRec.ipHash);
+
+      process.env.SECURITY_ALERT_WEBHOOK_URL = "https://alerts.example.com/hook";
+      let webhookFinished = false;
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        webhookFinished = true;
+        return { ok: true, status: 200 } as unknown as Response;
+      });
+
+      try {
+        logSecurityEvent({ owasp: "A01", event: "HIGH_TEST", severity: "HIGH", req });
+        expect(webhookFinished).toBe(false);
+        await flushSecurityAlerts();
+        expect(webhookFinished).toBe(true);
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        fetchSpy.mockRestore();
+      }
     });
 
     it("triggers alerts on HIGH findings and escalates repeated WARN anomalies to CRITICAL", () => {

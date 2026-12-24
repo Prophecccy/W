@@ -7,7 +7,8 @@
 
 .desktop-card {
   padding: 24px;
-  background: linear-gradient(135deg, rgba(212, 175, 55, 0.05) 0%, transparent 100%);
+  background: linear-gradient(135deg, rgba(var(--accent-rgb), 0.08) 0%, transparent 100%);
+  border-radius: 6px;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -119,13 +120,13 @@
 
 /* Accent variant for download/restart buttons */
 .desktop-btn--accent {
-  background: rgba(212, 175, 55, 0.15);
+  background: rgba(var(--accent-rgb), 0.14);
   border-color: var(--accent);
   color: var(--accent);
 }
 
 .desktop-btn--accent:hover {
-  background: rgba(212, 175, 55, 0.25);
+  background: rgba(var(--accent-rgb), 0.24);
 }
 
 /* Update card — visually distinct from widget controls */

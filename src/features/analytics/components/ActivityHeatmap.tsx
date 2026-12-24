@@ -1,4 +1,5 @@
-import React, { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useMemo, useRef, useCallback } from "react";
+import type { CSSProperties, MouseEvent, TouchEvent } from "react";
 import { Habit, HabitLog } from "../../habits/types";
 import { getLogRange } from "../../habits/services/logService";
 import { getHabits } from "../../habits/services/habitService";
@@ -14,8 +15,8 @@ import { playMechanicalClick } from "../../../shared/services/tactileAudioServic
 import "./ActivityHeatmap.css";
 
 interface Props {
-  habitId?: string; // If passed, show heatmap for specific habit
-  habit?: Habit;    // If passed, use habit object directly
+  habitId?: string;
+  habit?: Habit;
 }
 
 interface Cell {
@@ -34,10 +35,193 @@ interface MonthData {
   efficiency: number;
 }
 
-export const ActivityHeatmap: React.FC<Props> = ({ habitId: propHabitId, habit }) => {
+interface CachedScope {
+  months: Map<string, MonthData>;
+  oldestDate: string;
+}
+
+const FULL_MONTH_NAMES = [
+  "JANUARY",
+  "FEBRUARY",
+  "MARCH",
+  "APRIL",
+  "MAY",
+  "JUNE",
+  "JULY",
+  "AUGUST",
+  "SEPTEMBER",
+  "OCTOBER",
+  "NOVEMBER",
+  "DECEMBER",
+];
+
+function monthKey(year: number, month: number): string {
+  return `${year}-${String(month + 1).padStart(2, "0")}`;
+}
+
+function getAccentContrastColor(): string {
+  if (typeof window === "undefined") return "#ffffff";
+  const raw = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
+  let r = 91;
+  let g = 141;
+  let b = 239;
+
+  if (raw.startsWith("#")) {
+    const hex = raw.slice(1);
+    if (hex.length === 3) {
+      r = parseInt(hex[0] + hex[0], 16);
+      g = parseInt(hex[1] + hex[1], 16);
+      b = parseInt(hex[2] + hex[2], 16);
+    } else if (hex.length >= 6) {
+      r = parseInt(hex.slice(0, 2), 16);
+      g = parseInt(hex.slice(2, 4), 16);
+      b = parseInt(hex.slice(4, 6), 16);
+    }
+  } else {
+    const match = raw.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/i);
+    if (match) {
+      r = Number(match[1]);
+      g = Number(match[2]);
+      b = Number(match[3]);
+    }
+  }
+
+  const yiq = (r * 299 + g * 587 + b * 114) / 1000;
+  return yiq >= 150 ? "#0b0c0e" : "#ffffff";
+}
+
+function buildMonthData(
+  m: Date,
+  logMap: Record<string, HabitLog>,
+  logs: HabitLog[],
+  habits: Habit[],
+  habitId: string | undefined,
+  targetHabit: Habit | null | undefined,
+  todayStr: string,
+  oldestHabitDateStr: string,
+  weeklyResetDay: number
+): MonthData {
+  const mYear = m.getFullYear();
+  const mMonth = m.getMonth();
+  const daysInMonth = new Date(mYear, mMonth + 1, 0).getDate();
+  const cells: Cell[] = [];
+
+  const firstDayOfMonth = new Date(mYear, mMonth, 1).getDay();
+  const startOffsetDays = (firstDayOfMonth + 6) % 7;
+
+  for (let i = 0; i < startOffsetDays; i++) {
+    cells.push({
+      date: `empty-start-${mYear}-${mMonth}-${i}`,
+      rate: -1,
+      completedCount: 0,
+      scheduledCount: 0,
+      isGhost: true,
+      isEmpty: true,
+    });
+  }
+
+  let totalCompleted = 0;
+  let totalScheduled = 0;
+
+  for (let i = 1; i <= daysInMonth; i++) {
+    const d = new Date(mYear, mMonth, i);
+    const dateStr = formatDate(d);
+
+    const scheduledHabits = habitId
+      ? habits.filter((h) => h.id === habitId && isHabitScheduledToday(h, dateStr, weeklyResetDay))
+      : habits.filter((h) => isHabitScheduledToday(h, dateStr, weeklyResetDay));
+
+    let scheduled = scheduledHabits.length;
+    let completed = 0;
+
+    const log = logMap[dateStr];
+    if (log) {
+      if (habitId) {
+        const entry = log.habits?.[habitId];
+        const hasActivity = Boolean(
+          entry && (entry.completed || (entry.completions?.length ?? 0) > 0 || (entry.value ?? 0) > 0)
+        );
+        if (hasActivity) {
+          completed = 1;
+        }
+      } else {
+        completed = habits.filter((h) => {
+          const entry = log.habits?.[h.id];
+          if (!entry) return false;
+          if (entry.completed) return true;
+          if (h.period === "weekly" || h.period === "monthly" || h.period === "interval") {
+            return (entry.value ?? 0) > 0 || (entry.completions?.length ?? 0) > 0;
+          }
+          return false;
+        }).length;
+      }
+    }
+
+    if (completed > scheduled) {
+      scheduled = completed;
+    }
+
+    totalScheduled += scheduled;
+    totalCompleted += completed;
+
+    let rate = 0;
+    if (dateStr > todayStr || (dateStr < oldestHabitDateStr && completed === 0)) {
+      rate = 0;
+      totalScheduled -= scheduled;
+      totalCompleted -= completed;
+    } else {
+      rate = scheduled === 0 ? 0 : Math.round((completed / scheduled) * 100);
+    }
+
+    cells.push({
+      date: dateStr,
+      rate,
+      completedCount: completed,
+      scheduledCount: scheduled,
+      isGhost: (dateStr < oldestHabitDateStr && completed === 0) || dateStr > todayStr,
+      isEmpty: false,
+    });
+  }
+
+  const remainder = cells.length % 7;
+  if (remainder !== 0) {
+    const trailingEmpty = 7 - remainder;
+    for (let i = 0; i < trailingEmpty; i++) {
+      cells.push({
+        date: `empty-end-${mYear}-${mMonth}-${i}`,
+        rate: -1,
+        completedCount: 0,
+        scheduledCount: 0,
+        isGhost: true,
+        isEmpty: true,
+      });
+    }
+  }
+
+  const monthStartStr = formatDate(new Date(mYear, mMonth, 1));
+  const monthEndStr = formatDate(new Date(mYear, mMonth, daysInMonth));
+
+  const efficiency =
+    targetHabit?.period === "weekly" || targetHabit?.period === "interval"
+      ? getCompletionRate(logs, [targetHabit], monthStartStr, monthEndStr, targetHabit.id, weeklyResetDay)
+      : totalScheduled === 0
+      ? 0
+      : Math.round((totalCompleted / totalScheduled) * 100);
+
+  return {
+    year: mYear,
+    month: mMonth,
+    cells,
+    efficiency,
+  };
+}
+
+export function ActivityHeatmap({ habitId: propHabitId, habit }: Props) {
   const habitId = habit?.id || propHabitId;
   const { user } = useAuth();
   const { userDoc } = useUserStore();
+  const weeklyResetDay = userDoc?.settings?.weeklyResetDay ?? 1;
+
   const [monthsData, setMonthsData] = useState<MonthData[]>([]);
   const [currentViewDate, setCurrentViewDate] = useState(() => {
     const now = new Date();
@@ -45,16 +229,44 @@ export const ActivityHeatmap: React.FC<Props> = ({ habitId: propHabitId, habit }
   });
   const [isLoading, setIsLoading] = useState(false);
   const [oldestDate, setOldestDate] = useState<string>(getToday());
+  const [selectedCell, setSelectedCell] = useState<Cell | null>(null);
+  const [lowGraphics, setLowGraphics] = useState(
+    () => typeof document !== "undefined" && document.body.classList.contains("low-graphics")
+  );
+  const [accentContrast, setAccentContrast] = useState<string>(() => getAccentContrastColor());
+
+  const cacheRef = useRef<Map<string, CachedScope>>(new Map());
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  const scopeKey = `${habitId || "__global__"}:${weeklyResetDay}:${user?.metadata?.creationTime ?? "local"}:${
+    habit?.startDate ?? ""
+  }:${habit?.createdAt ?? ""}`;
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const syncLowGraphics = () => setLowGraphics(document.body.classList.contains("low-graphics"));
+    syncLowGraphics();
+    const classObserver = new MutationObserver(syncLowGraphics);
+    classObserver.observe(document.body, { attributes: true, attributeFilter: ["class"] });
+
+    const updateContrast = () => setAccentContrast(getAccentContrastColor());
+    updateContrast();
+    const styleObserver = new MutationObserver(updateContrast);
+    styleObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
+
+    return () => {
+      classObserver.disconnect();
+      styleObserver.disconnect();
+    };
+  }, []);
 
   const maxCompletions = useMemo(() => {
     if (habitId) return 1;
     let maxVal = 1;
     for (const mData of monthsData) {
       for (const cell of mData.cells) {
-        if (!cell.isGhost && !cell.isEmpty) {
-          if (cell.completedCount > maxVal) {
-            maxVal = cell.completedCount;
-          }
+        if (!cell.isGhost && !cell.isEmpty && cell.completedCount > maxVal) {
+          maxVal = cell.completedCount;
         }
       }
     }
@@ -62,262 +274,212 @@ export const ActivityHeatmap: React.FC<Props> = ({ habitId: propHabitId, habit }
   }, [monthsData, habitId]);
 
   useEffect(() => {
+    let cancelled = false;
+
     async function load() {
-      setIsLoading(true);
       const year = currentViewDate.getFullYear();
       const month = currentViewDate.getMonth();
+      const months = [-1, 0, 1].map((offset) => new Date(year, month + offset, 1));
+      const keys = months.map((m) => monthKey(m.getFullYear(), m.getMonth()));
 
-      const months = [];
-      for (let i = -1; i <= 1; i++) {
-        months.push(new Date(year, month + i, 1));
+      let scope = cacheRef.current.get(scopeKey);
+      if (!scope) {
+        scope = { months: new Map(), oldestDate: getToday() };
+        cacheRef.current.set(scopeKey, scope);
       }
 
-      const startD = months[0];
-      const lastMonth = months[months.length - 1];
-      const daysInLastMonth = new Date(
-        lastMonth.getFullYear(),
-        lastMonth.getMonth() + 1,
-        0,
-      ).getDate();
-      const endD = new Date(
-        lastMonth.getFullYear(),
-        lastMonth.getMonth(),
-        daysInLastMonth,
-      );
-
-      const startOffset = formatDate(startD);
-      const endOffset = formatDate(endD);
-
-      const [logs, habits] = await Promise.all([
-        getLogRange(startOffset, endOffset),
-        getHabits(),
-      ]);
-
-      const logMap: Record<string, HabitLog> = {};
-      for (const log of logs) logMap[log.date] = log;
-
-      const todayStr = getToday();
-
-      const targetHabit = habit || (habitId ? habits.find((h) => h.id === habitId) : null);
-
-      let oldestHabitDateStr = todayStr;
-      if (targetHabit) {
-        let habitStart = targetHabit.startDate || formatDate(new Date(targetHabit.createdAt));
-        for (const log of logs) {
-          const entry = log.habits?.[targetHabit.id];
-          if (entry && (entry.completed || (entry.completions?.length ?? 0) > 0 || (entry.value ?? 0) > 0)) {
-            if (log.date < habitStart) habitStart = log.date;
-          }
-        }
-        oldestHabitDateStr = habitStart;
-      } else if (habits.length > 0) {
-        oldestHabitDateStr = habits.reduce((min, h) => {
-          const d = h.startDate || formatDate(new Date(h.createdAt));
-          return d < min ? d : min;
-        }, todayStr);
+      // Instant hit when all 3 visible months are already cached
+      if (keys.every((k) => scope!.months.has(k))) {
+        setMonthsData(keys.map((k) => scope!.months.get(k)!));
+        setOldestDate(scope.oldestDate);
+        setIsLoading(false);
+        return;
       }
-      setOldestDate(oldestHabitDateStr);
 
-      const generatedMonths: MonthData[] = months.map((m) => {
-        const mYear = m.getFullYear();
-        const mMonth = m.getMonth();
-        const daysInMonth = new Date(mYear, mMonth + 1, 0).getDate();
-        const cells: Cell[] = [];
+      setIsLoading(true);
+      try {
+        const startD = months[0];
+        const lastMonth = months[months.length - 1];
+        const daysInLastMonth = new Date(lastMonth.getFullYear(), lastMonth.getMonth() + 1, 0).getDate();
+        const endD = new Date(lastMonth.getFullYear(), lastMonth.getMonth(), daysInLastMonth);
 
-        // Monday = 0, Sunday = 6
-        const firstDayOfMonth = new Date(mYear, mMonth, 1).getDay();
-        const startOffsetDays = (firstDayOfMonth + 6) % 7;
+        const [logs, habits] = await Promise.all([
+          getLogRange(formatDate(startD), formatDate(endD)),
+          getHabits(),
+        ]);
+        if (cancelled) return;
 
-        for (let i = 0; i < startOffsetDays; i++) {
-          cells.push({
-            date: `empty-start-${mMonth}-${i}`,
-            rate: -1,
-            completedCount: 0,
-            scheduledCount: 0,
-            isGhost: true,
-            isEmpty: true,
-          });
-        }
+        const logMap: Record<string, HabitLog> = {};
+        for (const log of logs) logMap[log.date] = log;
 
-        let totalCompleted = 0;
-        let totalScheduled = 0;
-        const weeklyResetDay = userDoc?.settings?.weeklyResetDay ?? 1;
+        const todayStr = getToday();
+        const targetHabit = habit || (habitId ? habits.find((h) => h.id === habitId) : null);
 
-        for (let i = 1; i <= daysInMonth; i++) {
-          const d = new Date(mYear, mMonth, i);
-          const dateStr = formatDate(d);
-
-          // Determine scheduled vs completed
-          const scheduledHabits = habitId
-            ? habits.filter(
-                (h) => h.id === habitId && isHabitScheduledToday(h, dateStr, weeklyResetDay),
-              )
-            : habits.filter((h) => isHabitScheduledToday(h, dateStr, weeklyResetDay));
-
-          let scheduled = scheduledHabits.length;
-          let completed = 0;
-
-          const log = logMap[dateStr];
-          if (log) {
-            if (habitId) {
-              const entry = log.habits?.[habitId];
-              const hasActivity = Boolean(
-                entry && (entry.completed || (entry.completions?.length ?? 0) > 0 || (entry.value ?? 0) > 0)
-              );
-              if (hasActivity) {
-                completed = 1;
-              }
-            } else {
-              completed = habits.filter((h) => {
-                const entry = log.habits?.[h.id];
-                if (!entry) return false;
-                if (entry.completed) return true;
-                if (h.period === "weekly" || h.period === "monthly" || h.period === "interval") {
-                  return (entry.value ?? 0) > 0 || ((entry.completions?.length ?? 0) > 0);
-                }
-                return false;
-              }).length;
+        let oldestHabitDateStr = scope.oldestDate;
+        let computedOldest = todayStr;
+        if (targetHabit) {
+          let habitStart = targetHabit.startDate || formatDate(new Date(targetHabit.createdAt));
+          for (const log of logs) {
+            const entry = log.habits?.[targetHabit.id];
+            if (entry && (entry.completed || (entry.completions?.length ?? 0) > 0 || (entry.value ?? 0) > 0)) {
+              if (log.date < habitStart) habitStart = log.date;
             }
           }
-
-          // If completed on an otherwise unscheduled day (e.g. flexible weekly workout),
-          // adjust scheduled to at least match completed so rate evaluates to 100%
-          if (completed > scheduled) {
-            scheduled = completed;
-          }
-
-          totalScheduled += scheduled;
-          totalCompleted += completed;
-
-          let rate = 0;
-          if (dateStr > todayStr || (dateStr < oldestHabitDateStr && completed === 0)) {
-            // Ghost day: ignore in efficiency calculation
-            rate = 0;
-            totalScheduled -= scheduled;
-            totalCompleted -= completed;
-          } else {
-            rate =
-              scheduled === 0 ? 0 : Math.round((completed / scheduled) * 100);
-          }
-
-          cells.push({
-            date: dateStr,
-            rate,
-            completedCount: completed,
-            scheduledCount: scheduled,
-            isGhost: (dateStr < oldestHabitDateStr && completed === 0) || dateStr > todayStr,
-            isEmpty: false,
-          });
+          computedOldest = habitStart;
+        } else if (habits.length > 0) {
+          computedOldest = habits.reduce((min, h) => {
+            const d = h.startDate || formatDate(new Date(h.createdAt));
+            return d < min ? d : min;
+          }, todayStr);
         }
 
-        const totalCells = cells.length;
-        const remainder = totalCells % 7;
-        if (remainder !== 0) {
-          const trailingEmpty = 7 - remainder;
-          for (let i = 0; i < trailingEmpty; i++) {
-            cells.push({
-              date: `empty-end-${mMonth}-${i}`,
-              rate: -1,
-              completedCount: 0,
-              scheduledCount: 0,
-              isGhost: true,
-              isEmpty: true,
-            });
-          }
+        if (computedOldest < oldestHabitDateStr || scope.months.size === 0) {
+          oldestHabitDateStr = computedOldest;
+          scope.oldestDate = oldestHabitDateStr;
         }
 
-        const monthStartStr = formatDate(new Date(mYear, mMonth, 1));
-        const monthEndStr = formatDate(new Date(mYear, mMonth, daysInMonth));
+        const generatedMonths = months.map((m) => {
+          const data = buildMonthData(
+            m,
+            logMap,
+            logs,
+            habits,
+            habitId,
+            targetHabit,
+            todayStr,
+            oldestHabitDateStr,
+            weeklyResetDay
+          );
+          scope!.months.set(monthKey(data.year, data.month), data);
+          return data;
+        });
 
-        const efficiency = (targetHabit?.period === "weekly" || targetHabit?.period === "interval")
-          ? getCompletionRate(logs, [targetHabit], monthStartStr, monthEndStr, targetHabit.id, weeklyResetDay)
-          : totalScheduled === 0
-            ? 0
-            : Math.round((totalCompleted / totalScheduled) * 100);
-
-        return {
-          year: mYear,
-          month: mMonth,
-          cells,
-          efficiency,
-        };
-      });
-
-      setMonthsData(generatedMonths);
-      setIsLoading(false);
+        setOldestDate(oldestHabitDateStr);
+        setMonthsData(generatedMonths);
+      } catch (err) {
+        if (!cancelled) console.error("Failed to load heatmap data:", err);
+      } finally {
+        if (!cancelled) setIsLoading(false);
+      }
     }
-    load();
-  }, [currentViewDate, habitId, user?.metadata?.creationTime]);
 
-  // Find the earliest year and month
-  const [oldestYear, oldestMonth] = oldestDate.split('-').map(Number);
-  
+    load();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentViewDate, habitId, habit, weeklyResetDay, scopeKey, user?.metadata?.creationTime]);
+
+  const [oldestYear, oldestMonth] = oldestDate.split("-").map(Number);
+
   const isLeftDisabled =
     currentViewDate.getFullYear() < oldestYear ||
-    (currentViewDate.getFullYear() === oldestYear &&
-     currentViewDate.getMonth() <= oldestMonth - 1); // -1 because JS months are 0-11
+    (currentViewDate.getFullYear() === oldestYear && currentViewDate.getMonth() <= oldestMonth - 1);
 
   const today = new Date();
   const isRightDisabled =
     currentViewDate.getFullYear() > today.getFullYear() ||
-    (currentViewDate.getFullYear() === today.getFullYear() &&
-     currentViewDate.getMonth() >= today.getMonth());
+    (currentViewDate.getFullYear() === today.getFullYear() && currentViewDate.getMonth() >= today.getMonth());
 
-  const handlePrevMonth = () => {
+  const stepPrev = useCallback(() => {
     if (isLeftDisabled || isLoading) return;
     playMechanicalClick();
-    setCurrentViewDate(
-      (prev) => new Date(prev.getFullYear(), prev.getMonth() - 1, 1),
-    );
-  };
+    setCurrentViewDate((prev) => new Date(prev.getFullYear(), prev.getMonth() - 1, 1));
+  }, [isLeftDisabled, isLoading]);
 
-  const handleNextMonth = () => {
+  const stepNext = useCallback(() => {
     if (isRightDisabled || isLoading) return;
     playMechanicalClick();
-    setCurrentViewDate(
-      (prev) => new Date(prev.getFullYear(), prev.getMonth() + 1, 1),
-    );
+    setCurrentViewDate((prev) => new Date(prev.getFullYear(), prev.getMonth() + 1, 1));
+  }, [isRightDisabled, isLoading]);
+
+  const handlePrevMonth = (e: MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    stepPrev();
   };
 
-  const fullMonthNames = [
-    "JANUARY",
-    "FEBRUARY",
-    "MARCH",
-    "APRIL",
-    "MAY",
-    "JUNE",
-    "JULY",
-    "AUGUST",
-    "SEPTEMBER",
-    "OCTOBER",
-    "NOVEMBER",
-    "DECEMBER",
-  ];
+  const handleNextMonth = (e: MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    stepNext();
+  };
+
+  const handleTouchStart = (e: TouchEvent<HTMLDivElement>) => {
+    const t = e.touches[0];
+    if (!t) return;
+    touchStartRef.current = { x: t.clientX, y: t.clientY };
+  };
+
+  const handleTouchEnd = (e: TouchEvent<HTMLDivElement>) => {
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    const t = e.changedTouches[0];
+    if (!start || !t) return;
+
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    // Clean horizontal deadzone so vertical page scrolling stays smooth
+    if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      if (dx < 0) stepNext();
+      else stepPrev();
+    }
+  };
+
   const centerMonth = monthsData[1];
+  const prevTitle = isLeftDisabled
+    ? "Already at earliest habit history month"
+    : "View previous month";
+  const nextTitle = isRightDisabled
+    ? "Cannot view future months beyond today"
+    : "View next month";
+
+  const describeCell = (c: Cell): string =>
+    habitId
+      ? c.completedCount > 0
+        ? `${c.date}: Completed`
+        : c.scheduledCount > 0
+        ? `${c.date}: Missed`
+        : `${c.date}: Rest Day (Not scheduled)`
+      : `${c.date}: ${c.completedCount} habit${c.completedCount === 1 ? "" : "s"} completed`;
 
   return (
-    <div className="activity-heatmap-container">
+    <div
+      className="activity-heatmap-container"
+      style={{ "--heatmap-accent-contrast": accentContrast } as CSSProperties}
+    >
       <div className="heatmap-global-header">
         {centerMonth && (
           <div className="heatmap-dynamic-title">
             <span className="bracket-text">[</span>
-            <span className="accent-text month-name">
-              {fullMonthNames[centerMonth.month]}
-            </span>
+            <span className="accent-text month-name">{FULL_MONTH_NAMES[centerMonth.month]}</span>
             <span className="year-text">{centerMonth.year}</span>
             <span className="bracket-text">]</span>
           </div>
         )}
         <h2 className="t-label">[ ACTIVITY HEATMAP ]</h2>
+        {(isLeftDisabled || isRightDisabled) && (
+          <span className="heatmap-boundary-note t-meta">
+            {isLeftDisabled && isRightDisabled
+              ? "Showing current month (earliest record)"
+              : isRightDisabled
+              ? "Latest available month"
+              : "Earliest recorded month"}
+          </span>
+        )}
       </div>
 
-      <div className="heatmap-carousel-wrapper">
+      <div
+        className="heatmap-carousel-wrapper"
+        onTouchStart={handleTouchStart}
+        onTouchEnd={handleTouchEnd}
+      >
         <button
+          type="button"
           onClick={handlePrevMonth}
           disabled={isLeftDisabled}
+          aria-label={prevTitle}
+          title={prevTitle}
           className="carousel-nav-btn prev"
         >
-          <ChevronLeft size={28} />
+          <ChevronLeft size={22} />
         </button>
 
         <div className="heatmap-carousel">
@@ -325,28 +487,32 @@ export const ActivityHeatmap: React.FC<Props> = ({ habitId: propHabitId, habit }
             {monthsData.map((mData, index) => {
               const offset = index - 1;
               const absOffset = Math.abs(offset);
+              const flankClass = offset < 0 ? "is-prev" : offset > 0 ? "is-next" : "";
+              const targetFilter =
+                absOffset === 0 || lowGraphics
+                  ? "none"
+                  : "blur(1.5px) grayscale(100%)";
+
               return (
                 <motion.div
                   key={`${mData.year}-${mData.month}`}
-                  className={`month-block offset-${absOffset}`}
+                  className={`month-block offset-${absOffset} ${flankClass}`}
                   layout
-                  initial={{ opacity: 0, scale: 0.8, x: offset > 0 ? 60 : -60 }}
+                  aria-hidden={absOffset > 0 || undefined}
+                  initial={{ opacity: 0, scale: 0.84, x: offset > 0 ? 48 : -48 }}
                   animate={{
-                    opacity: absOffset === 0 ? 1 : 0.4,
-                    scale: absOffset === 0 ? 1 : 0.85,
+                    opacity: absOffset === 0 ? 1 : 0.36,
+                    scale: absOffset === 0 ? 1 : 0.84,
                     x: 0,
                     zIndex: 3 - absOffset,
-                    filter:
-                      absOffset === 0
-                        ? "blur(0px) grayscale(0%)"
-                        : "blur(1.5px) grayscale(100%)",
+                    filter: targetFilter,
                   }}
-                  exit={{ opacity: 0, scale: 0.6, x: offset > 0 ? -60 : 60 }}
+                  exit={{ opacity: 0, scale: 0.72, x: offset > 0 ? -48 : 48 }}
                   transition={{
                     layout: SPRING_LAYOUT,
-                    opacity: { duration: 0.22, ease: [0.16, 1, 0.3, 1] },
+                    opacity: { duration: 0.2, ease: [0.16, 1, 0.3, 1] },
                     scale: SPRING_LAYOUT,
-                    filter: { duration: 0.22, ease: [0.16, 1, 0.3, 1] },
+                    filter: { duration: 0.2, ease: [0.16, 1, 0.3, 1] },
                     x: SPRING_LAYOUT,
                   }}
                 >
@@ -354,9 +520,7 @@ export const ActivityHeatmap: React.FC<Props> = ({ habitId: propHabitId, habit }
                     <div className="month-card-header">
                       <div className="month-card-efficiency">
                         <div className="efficiency-label">EFFICIENCY:</div>
-                        <div className="efficiency-value">
-                          {mData.efficiency}%
-                        </div>
+                        <div className="efficiency-value">{mData.efficiency}%</div>
                       </div>
                     </div>
 
@@ -373,51 +537,62 @@ export const ActivityHeatmap: React.FC<Props> = ({ habitId: propHabitId, habit }
                     <div className="activity-heatmap">
                       {mData.cells.map((c) => {
                         if (c.isEmpty) {
-                          return (
-                            <div key={c.date} className="heatmap-cell empty" />
-                          );
+                          return <div key={c.date} className="heatmap-cell empty" aria-hidden="true" />;
                         }
 
                         let level = 0;
                         if (habitId) {
-                          // Single habit heatmap: based on completion percentage or active unit
                           if (c.completedCount > 0 || c.rate > 0) {
                             if (c.rate >= 100 || c.completedCount > 0) level = 4;
                             else if (c.rate >= 66) level = 3;
                             else if (c.rate >= 33) level = 2;
                             else level = 1;
                           }
-                        } else {
-                          // Global heatmap: based on absolute completed count relative to maxCompletions
-                          if (c.completedCount > 0) {
-                            level = Math.max(
-                              1,
-                              Math.min(
-                                4,
-                                Math.ceil((c.completedCount / maxCompletions) * 4)
-                              )
-                            );
-                          }
+                        } else if (c.completedCount > 0) {
+                          level = Math.max(
+                            1,
+                            Math.min(4, Math.ceil((c.completedCount / maxCompletions) * 4))
+                          );
                         }
 
                         const dayNum = parseInt(c.date.split("-")[2], 10);
-                        const isRestDay = !!habitId && !c.isGhost && c.scheduledCount === 0 && c.completedCount === 0;
-                        const tooltipText = habitId
-                          ? c.completedCount > 0
-                            ? `${c.date}: Completed`
-                            : c.scheduledCount > 0
-                              ? `${c.date}: Missed`
-                              : `${c.date}: Rest Day (Not scheduled)`
-                          : `${c.date}: ${c.completedCount} habit(s) completed`;
+                        const isRestDay =
+                          !!habitId && !c.isGhost && c.scheduledCount === 0 && c.completedCount === 0;
+                        const tooltipText = describeCell(c);
+                        const isSelected = selectedCell?.date === c.date && absOffset === 0;
+
+                        if (c.isGhost || absOffset > 0) {
+                          return (
+                            <div
+                              key={c.date}
+                              className={`heatmap-cell level-${level} ${c.isGhost ? "ghost" : ""} ${
+                                isRestDay ? "rest-day" : ""
+                              }`}
+                              title={tooltipText}
+                            >
+                              <span className="cell-date">{dayNum}</span>
+                            </div>
+                          );
+                        }
 
                         return (
-                          <div
+                          <button
                             key={c.date}
-                            className={`heatmap-cell level-${level} ${c.isGhost ? "ghost" : ""} ${isRestDay ? "rest-day" : ""}`}
+                            type="button"
+                            className={`heatmap-cell level-${level} ${isRestDay ? "rest-day" : ""} ${
+                              isSelected ? "is-selected" : ""
+                            }`}
                             title={tooltipText}
+                            aria-label={tooltipText}
+                            aria-pressed={isSelected}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              playMechanicalClick();
+                              setSelectedCell((prev) => (prev?.date === c.date ? null : c));
+                            }}
                           >
                             <span className="cell-date">{dayNum}</span>
-                          </div>
+                          </button>
                         );
                       })}
                     </div>
@@ -429,25 +604,47 @@ export const ActivityHeatmap: React.FC<Props> = ({ habitId: propHabitId, habit }
         </div>
 
         <button
+          type="button"
           onClick={handleNextMonth}
           disabled={isRightDisabled}
+          aria-label={nextTitle}
+          title={nextTitle}
           className="carousel-nav-btn next"
         >
-          <ChevronRight size={28} />
+          <ChevronRight size={22} />
         </button>
       </div>
 
+      {selectedCell && (
+        <div
+          className="heatmap-selected-summary t-meta"
+          role="status"
+          aria-live="polite"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <span>{describeCell(selectedCell)}</span>
+          <button
+            type="button"
+            className="heatmap-selected-clear t-label"
+            onClick={() => setSelectedCell(null)}
+            aria-label="Clear selected day"
+          >
+            [ CLEAR ]
+          </button>
+        </div>
+      )}
+
       <div className="heatmap-legend">
         <span className="legend-label">LESS</span>
-        <div className="legend-items-container">
-          <div className="heatmap-cell level-0"></div>
-          <div className="heatmap-cell level-1"></div>
-          <div className="heatmap-cell level-2"></div>
-          <div className="heatmap-cell level-3"></div>
-          <div className="heatmap-cell level-4"></div>
+        <div className="legend-items-container" aria-hidden="true">
+          <div className="heatmap-cell level-0" />
+          <div className="heatmap-cell level-1" />
+          <div className="heatmap-cell level-2" />
+          <div className="heatmap-cell level-3" />
+          <div className="heatmap-cell level-4" />
         </div>
         <span className="legend-label">MORE</span>
       </div>
     </div>
   );
-};
+}

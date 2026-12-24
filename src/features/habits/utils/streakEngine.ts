@@ -1,5 +1,5 @@
 import { Habit, HabitLog } from "../types";
-import { formatDate, getToday } from "../../../shared/utils/dateUtils";
+import { addDays, formatDate, getToday, getWeekStart } from "../../../shared/utils/dateUtils";
 import { isHabitScheduledToday, getHabitEndDate, getHabitStartDate } from "./scheduleEngine";
 
 /**
@@ -21,7 +21,7 @@ export function calculateStreak(habit: Habit, logs: HabitLog[], userResetTime?: 
   const rawToday = getToday(undefined, userResetTime);
   const habitEndDate = getHabitEndDate(habit);
   const today = habitEndDate && rawToday > habitEndDate ? habitEndDate : rawToday;
-  const scopedLogs = habitEndDate ? logs.filter((l) => l.date <= today) : logs;
+  const scopedLogs = logs.filter((l) => l.date <= today);
   const startLimitDate = getHabitStartDate(habit);
   const sorted = [...scopedLogs].sort((a, b) => (a.date > b.date ? -1 : 1));
 
@@ -69,11 +69,10 @@ export function calculateStreak(habit: Habit, logs: HabitLog[], userResetTime?: 
       for (const week of weeks) {
         if (week < startWeek) break;
         const weekLogs = byWeek.get(week) ?? [];
-        const hasViolation = weekLogs.some((l) => {
-          const entry = l.habits?.[habit.id];
-          return entry && entry.value > entry.target;
-        });
-        if (hasViolation) break;
+        const cumulativeValue = weekLogs.reduce((sum, l) => sum + (l.habits?.[habit.id]?.value ?? 0), 0);
+        const fallbackTarget = weekLogs.find((l) => l.habits?.[habit.id]?.target !== undefined)?.habits?.[habit.id]?.target;
+        const target = habit.metric?.targetValue ?? fallbackTarget;
+        if (target !== undefined && cumulativeValue > target) break;
         streak++;
       }
       return streak;
@@ -86,22 +85,34 @@ export function calculateStreak(habit: Habit, logs: HabitLog[], userResetTime?: 
       for (const month of months) {
         if (month < startMonth) break;
         const monthLogs = byMonth.get(month) ?? [];
-        const hasViolation = monthLogs.some((l) => {
-          const entry = l.habits?.[habit.id];
-          return entry && entry.value > entry.target;
-        });
-        if (hasViolation) break;
+        const cumulativeValue = monthLogs.reduce((sum, l) => sum + (l.habits?.[habit.id]?.value ?? 0), 0);
+        const fallbackTarget = monthLogs.find((l) => l.habits?.[habit.id]?.target !== undefined)?.habits?.[habit.id]?.target;
+        const target = habit.metric?.targetValue ?? fallbackTarget;
+        if (target !== undefined && cumulativeValue > target) break;
         streak++;
       }
       return streak;
     }
 
     if (habit.period === "interval") {
+      if (habit.intervalDays <= 0) return 0;
       const dueDates = buildDueDates(habit, startLimitDate, today);
-      for (const dueDate of dueDates) {
-        const matchLog = sorted.find((l) => l.date === dueDate);
-        const entry = matchLog?.habits?.[habit.id];
-        if (entry && entry.value > entry.target) break;
+      const nextDayAfterToday = addDays(today, 1);
+      for (let i = 0; i < dueDates.length; i++) {
+        const segmentStart = dueDates[i];
+        const segmentEndExclusive = i === 0 ? nextDayAfterToday : dueDates[i - 1];
+        const segmentLogs = sorted.filter(
+          (l) => l.date >= segmentStart && l.date < segmentEndExclusive
+        );
+        const cumulativeValue = segmentLogs.reduce(
+          (sum, l) => sum + (l.habits?.[habit.id]?.value ?? 0),
+          0
+        );
+        const fallbackTarget = segmentLogs.find(
+          (l) => l.habits?.[habit.id]?.target !== undefined
+        )?.habits?.[habit.id]?.target;
+        const target = habit.metric?.targetValue ?? fallbackTarget;
+        if (target !== undefined && cumulativeValue > target) break;
         streak++;
       }
       return streak;
@@ -279,81 +290,102 @@ export function calculateGlobalStreak(
   if (habits.length === 0 || logs.length === 0) return 0;
 
   const today = getToday(undefined, userResetTime);
-  const sorted = [...logs].sort((a, b) => (a.date > b.date ? -1 : 1));
+  const scopedLogs = logs.filter((l) => l.date <= today);
+  if (scopedLogs.length === 0) return 0;
 
-  const byWeek = groupLogsByISOWeek(logs);
-  const byMonth = groupLogsByMonth(logs);
+  const sorted = [...scopedLogs].sort((a, b) => (a.date > b.date ? -1 : 1));
+  const earliestDate = sorted[sorted.length - 1].date;
+  const logByDate = new Map<string, HabitLog>();
+  for (const l of scopedLogs) {
+    logByDate.set(l.date, l);
+  }
 
-  const todayWeek = getISOWeek(today);
+  const byWeek = groupLogsByWeek(scopedLogs, weeklyResetDay);
+  const byMonth = groupLogsByMonth(scopedLogs);
+
+  const todayWeek = getWeekStart(today, weeklyResetDay);
   const todayMonth = today.slice(0, 7);
 
   let streak = 0;
   let expectedDate = today;
   let isFirst = true;
 
-  for (const log of sorted) {
-    if (log.date !== expectedDate) {
-      if (isFirst && expectedDate === today) {
-        const d = parseLocalDate(today);
-        d.setDate(d.getDate() - 1);
-        expectedDate = formatDate(d);
-        isFirst = false;
-        if (log.date !== expectedDate) break;
-      } else {
-        break;
-      }
-    }
-
-    // Check all scheduled habits are completed for this day
+  while (expectedDate >= earliestDate) {
+    const log = logByDate.get(expectedDate);
     const scheduledHabits = habits.filter((h) =>
-      isHabitScheduledToday(h, log.date, weeklyResetDay)
+      isHabitScheduledToday(h, expectedDate, weeklyResetDay)
     );
+
+    if (scheduledHabits.length === 0) {
+      // Skip unscheduled gap days without breaking the streak
+      isFirst = false;
+      const d = parseLocalDate(expectedDate);
+      d.setDate(d.getDate() - 1);
+      expectedDate = formatDate(d);
+      continue;
+    }
 
     const allCompleted = scheduledHabits.every((h) => {
       if (h.type === "limiter") {
-        const entry = log.habits[h.id];
+        if (h.period === "weekly") {
+          const weekKey = getWeekStart(expectedDate, weeklyResetDay);
+          const weekLogs = byWeek.get(weekKey) ?? [];
+          const total = weekLogs.reduce((sum, l) => sum + (l.habits?.[h.id]?.value ?? 0), 0);
+          const fallbackTarget = weekLogs.find((l) => l.habits?.[h.id]?.target !== undefined)?.habits?.[h.id]?.target;
+          const target = h.metric?.targetValue ?? fallbackTarget;
+          return target === undefined || total <= target;
+        }
+        if (h.period === "monthly") {
+          const monthKey = expectedDate.slice(0, 7);
+          const monthLogs = byMonth.get(monthKey) ?? [];
+          const total = monthLogs.reduce((sum, l) => sum + (l.habits?.[h.id]?.value ?? 0), 0);
+          const fallbackTarget = monthLogs.find((l) => l.habits?.[h.id]?.target !== undefined)?.habits?.[h.id]?.target;
+          const target = h.metric?.targetValue ?? fallbackTarget;
+          return target === undefined || total <= target;
+        }
+        const entry = log?.habits?.[h.id];
         return !entry || entry.value <= entry.target;
       }
 
       if (h.period === "weekly") {
-        const weekKey = getISOWeek(log.date);
+        const weekKey = getWeekStart(expectedDate, weeklyResetDay);
         if (weekKey === todayWeek) {
           return true; // Exempt current week in progress
         }
         const weekLogs = byWeek.get(weekKey) ?? [];
         if (h.type === "metric") {
           const target = h.metric?.targetValue ?? 1;
-          const total = weekLogs.reduce((sum, l) => sum + (l.habits[h.id]?.value ?? 0), 0);
+          const total = weekLogs.reduce((sum, l) => sum + (l.habits?.[h.id]?.value ?? 0), 0);
           return total >= target;
         } else {
-          const completions = weekLogs.filter((l) => l.habits[h.id]?.completed).length;
+          const completions = weekLogs.filter((l) => l.habits?.[h.id]?.completed).length;
           return completions >= (h.frequency || 1);
         }
       }
 
       if (h.period === "monthly") {
-        const monthKey = log.date.slice(0, 7);
+        const monthKey = expectedDate.slice(0, 7);
         if (monthKey === todayMonth) {
           return true; // Exempt current month in progress
         }
         const monthLogs = byMonth.get(monthKey) ?? [];
         if (h.type === "metric") {
           const target = h.metric?.targetValue ?? 1;
-          const total = monthLogs.reduce((sum, l) => sum + (l.habits[h.id]?.value ?? 0), 0);
+          const total = monthLogs.reduce((sum, l) => sum + (l.habits?.[h.id]?.value ?? 0), 0);
           return total >= target;
         } else {
-          const completions = monthLogs.filter((l) => l.habits[h.id]?.completed).length;
+          const completions = monthLogs.filter((l) => l.habits?.[h.id]?.completed).length;
           return completions >= (h.frequency || 1);
         }
       }
 
-      // daily or interval
-      return !!log.habits[h.id]?.completed;
+      // daily, specific_days, or interval
+      return !!log?.habits?.[h.id]?.completed;
     });
 
     if (!allCompleted) {
       if (isFirst && expectedDate === today) {
-        const d = parseLocalDate(today);
+        const d = parseLocalDate(expectedDate);
         d.setDate(d.getDate() - 1);
         expectedDate = formatDate(d);
         isFirst = false;
@@ -405,6 +437,16 @@ function groupLogsByISOWeek(logs: HabitLog[]): Map<string, HabitLog[]> {
   return map;
 }
 
+function groupLogsByWeek(logs: HabitLog[], weeklyResetDay: number): Map<string, HabitLog[]> {
+  const map = new Map<string, HabitLog[]>();
+  for (const log of logs) {
+    const week = getWeekStart(log.date, weeklyResetDay);
+    if (!map.has(week)) map.set(week, []);
+    map.get(week)!.push(log);
+  }
+  return map;
+}
+
 function groupLogsByMonth(logs: HabitLog[]): Map<string, HabitLog[]> {
   const map = new Map<string, HabitLog[]>();
   for (const log of logs) {
@@ -428,6 +470,7 @@ function getRecentWeeks(today: string, count: number): string[] {
 function getRecentMonths(today: string, count: number): string[] {
   const months: string[] = [];
   const d = parseLocalDate(today);
+  d.setDate(1);
   for (let i = 0; i < count; i++) {
     months.push(formatDate(d).slice(0, 7));
     d.setMonth(d.getMonth() - 1);

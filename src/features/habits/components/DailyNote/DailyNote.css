@@ -44,9 +44,32 @@
 
 .daily-note-meta {
   display: flex;
-  gap: 16px;
+  gap: 14px;
   align-items: center;
-  white-space: nowrap;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.daily-note-btn-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.daily-note-count__visual {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.daily-note-saving--pulse {
+  animation: noteSavePulse 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes noteSavePulse {
+  0% { transform: scale(1); }
+  50% { transform: scale(1.08); }
+  100% { transform: scale(1); }
 }
 
 .daily-note-count {
@@ -234,29 +257,33 @@
 
   .daily-note-meta {
     display: flex;
-    justify-content: space-between;
+    flex-wrap: wrap;
+    justify-content: flex-start;
     align-items: center;
-    gap: 8px;
+    gap: 8px 10px;
     width: 100%;
     font-size: 10px;
   }
 
-  .daily-note-saving {
-    font-size: 10px;
-    letter-spacing: 0.5px;
+  .daily-note-dictation {
+    width: 100%;
+    flex-wrap: wrap;
+    gap: 8px;
   }
 
-  .daily-note-sync {
-    gap: 4px !important;
-    font-size: 10px;
-  }
-
-  .daily-note-sync span {
-    font-size: 10px !important;
-    letter-spacing: 0.5px;
+  .daily-note-dictate-btn,
+  .daily-note-mode-btn,
+  .daily-note-cancel-btn,
+  .daily-note-archive-btn--mobile {
+    min-height: 44px;
+    padding: 8px 12px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
 
   .daily-note-count {
+    margin-left: auto;
     font-size: 10px;
     letter-spacing: 0.5px;
   }
@@ -273,7 +300,12 @@
 
 /* Touch device: suppress hover spotlight beam */
 @media (hover: none) {
-  .daily-note-container::before {
+  body.low-graphics .daily-note-saving--pulse,
+body.low-graphics .daily-note-dictate-btn--recording {
+  animation: none !important;
+}
+
+.daily-note-container::before {
     display: none !important;
   }
 
@@ -283,6 +315,11 @@
     border-color: rgba(255, 255, 255, 0.08) !important;
     box-shadow: none !important;
   }
+}
+
+body.low-graphics .daily-note-saving--pulse,
+body.low-graphics .daily-note-dictate-btn--recording {
+  animation: none !important;
 }
 
 .daily-note-container::before {

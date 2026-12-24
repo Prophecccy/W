@@ -135,6 +135,17 @@
   animation: lockdownBlink 1.5s ease-in-out infinite;
 }
 
+@keyframes lockdownPulse {
+  0%, 100% {
+    opacity: 1;
+    border-color: rgba(232, 115, 108, 0.28);
+  }
+  50% {
+    opacity: 0.72;
+    border-color: rgba(232, 115, 108, 0.65);
+  }
+}
+
 @keyframes lockdownBlink {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.4; }
@@ -170,8 +181,7 @@
 
 .sidebar__link--disabled {
   opacity: 0.35;
-  cursor: not-allowed !important;
-  pointer-events: none;
+  cursor: not-allowed;
 }
 
 .sidebar__header-row {
@@ -330,6 +340,9 @@
 
   .sidebar__drawer-close-btn {
     display: inline-flex;
+    width: 44px;
+    height: 44px;
+    margin-right: 8px;
   }
 
   .sidebar__logo span {

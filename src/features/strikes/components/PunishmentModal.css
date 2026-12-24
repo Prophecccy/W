@@ -43,6 +43,43 @@
   text-align: center;
 }
 
+.punishment-modal__step-cue {
+  display: inline-block;
+  margin-bottom: 10px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(232, 115, 108, 0.35);
+  background: rgba(232, 115, 108, 0.08);
+  color: var(--strike-red);
+  font-size: 9px;
+  letter-spacing: 1.5px;
+}
+
+.punishment-modal__step-banner {
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--strike-red);
+  letter-spacing: 1.5px;
+  font-size: 10px;
+}
+
+.punishment-modal__error {
+  padding: 10px 14px;
+  margin: 0 18px;
+  border-radius: 6px;
+  border: 1px solid rgba(232, 115, 108, 0.45);
+  background: rgba(232, 115, 108, 0.09);
+  color: var(--strike-red);
+  text-align: center;
+}
+
+.punishment-modal__hint {
+  text-align: center;
+  font-size: 10px;
+  color: var(--text-muted);
+  margin-top: -12px;
+}
+
 .punishment-modal__options {
   display: flex;
   flex-direction: column;
@@ -118,7 +155,8 @@
   border: none;
   color: var(--text-muted);
   cursor: pointer;
-  padding: 8px;
+  padding: 10px 12px;
+  min-height: 40px;
   transition: color var(--transition-fast);
 }
 
@@ -131,6 +169,7 @@
   border: 1px solid var(--strike-red);
   color: var(--strike-red);
   padding: 10px 24px;
+  min-height: 40px;
   border-radius: 4px;
   cursor: pointer;
   letter-spacing: 1px;

@@ -1,4 +1,4 @@
-import React from "react";
+import type { CSSProperties } from "react";
 import "./ProgressRing.css";
 
 interface ProgressRingProps {
@@ -9,17 +9,30 @@ interface ProgressRingProps {
   className?: string;
 }
 
-export function ProgressRing({ radius, stroke, progress, color, className = "" }: ProgressRingProps) {
-  const normalizedRadius = radius - stroke * 2;
+export function ProgressRing({
+  radius,
+  stroke,
+  progress,
+  color,
+  className = "",
+}: ProgressRingProps) {
+  const clamped = Number.isFinite(progress) ? Math.max(0, Math.min(100, progress)) : 0;
+  const pct = Math.round(clamped);
+  const normalizedRadius = Math.max(0, radius - stroke * 2);
   const circumference = normalizedRadius * 2 * Math.PI;
-  const strokeDashoffset = circumference - (progress / 100) * circumference;
+  const strokeDashoffset = circumference - (clamped / 100) * circumference;
 
   return (
     <svg
+      role="progressbar"
+      aria-valuenow={pct}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-label={`${pct}% progress`}
       height={radius * 2}
       width={radius * 2}
-      className={`progress-ring ${className}`}
-      style={{ '--stroke-color': color } as React.CSSProperties}
+      className={`progress-ring${pct >= 100 ? " progress-ring--complete" : ""} ${className}`}
+      style={{ "--stroke-color": color } as CSSProperties}
     >
       <circle
         className="progress-ring__circle-bg"
@@ -34,7 +47,7 @@ export function ProgressRing({ radius, stroke, progress, color, className = "" }
         className="progress-ring__circle-fg"
         stroke="var(--stroke-color, var(--accent))"
         strokeWidth={stroke}
-        strokeDasharray={circumference + " " + circumference}
+        strokeDasharray={`${circumference} ${circumference}`}
         style={{ strokeDashoffset }}
         fill="transparent"
         r={normalizedRadius}

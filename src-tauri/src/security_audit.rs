@@ -2,6 +2,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager};
 
@@ -12,6 +13,7 @@ const MAX_AUDIT_BYTES: u64 = 256 * 1024;
 const ALERT_SPIKE_THRESHOLD: u64 = 5;
 
 static CONSECUTIVE_SECURITY_DENIALS: AtomicU64 = AtomicU64::new(0);
+static AUDIT_FILE_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, serde::Serialize)]
 pub struct SecurityAlertPayload {
@@ -104,10 +106,12 @@ pub fn record(
     }
 
     if let Some(handle) = app {
-        if let Some((log_path, prev_path)) = resolve_audit_path(handle) {
-            rotate_if_oversized(&log_path, &prev_path);
-            if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&log_path) {
-                let _ = file.write_all(line.as_bytes());
+        if let Ok(_guard) = AUDIT_FILE_LOCK.lock() {
+            if let Some((log_path, prev_path)) = resolve_audit_path(handle) {
+                rotate_if_oversized(&log_path, &prev_path);
+                if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&log_path) {
+                    let _ = file.write_all(line.as_bytes());
+                }
             }
         }
 

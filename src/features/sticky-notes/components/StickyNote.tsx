@@ -1,21 +1,40 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, type CSSProperties } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Todo } from "../../todos/types";
+import { SubTodo, Todo } from "../../todos/types";
 import { getToday } from "../../../shared/utils/dateUtils";
 import { forceInteractive, sendStickyRegions } from "./StickyCanvas";
 import { LucideIcon } from "../../../shared/components/IconPicker/LucideIcon";
+import { CheckmarkDraw } from "../../../shared/components/CheckmarkDraw/CheckmarkDraw";
 import { useSpotlightBorder } from "../../../shared/hooks/useSpotlightBorder";
-import { playMechanicalClick, playSubtleThud } from "../../../shared/services/tactileAudioService";
+import { HOLD_POWER_EASE } from "../../../shared/constants/motion";
+import {
+  playHoldHum,
+  playMechanicalClick,
+  playSubtleThud,
+  stopHoldHum,
+} from "../../../shared/services/tactileAudioService";
+import {
+  canCompleteParentTodo,
+  canCompleteSubTodo,
+  canUncheckSubTodo,
+  getSubTodoProgress,
+  hasSubTodos,
+  resolveSubTodoConfig,
+  sortSubTodos,
+} from "../../todos/utils/subtodoUtils";
 
 import "./StickyNote.css";
 
 interface StickyNoteProps {
   todo: Todo;
   position: { x: number; y: number };
+  dailyResetTime?: string;
   onDragEnd: (todoId: string, pos: { x: number; y: number }) => void;
   onComplete: (todoId: string) => void;
   onIncrement: (todoId: string) => void;
   onFullComplete: (todoId: string) => void;
+  onToggleSubTodo?: (todoId: string, subtodoId: string) => void;
+  onRegionsChange?: () => void;
 }
 
 type CompletionState = 'idle' | 'completing' | 'undoable';
@@ -54,16 +73,27 @@ function hexToRgb(hex?: string): string {
 export function StickyNote({
   todo,
   position,
+  dailyResetTime,
   onDragEnd,
   onComplete,
   onIncrement,
   onFullComplete,
+  onToggleSubTodo,
+  onRegionsChange,
 }: StickyNoteProps) {
+  const isGoal = hasSubTodos(todo);
+  const orderedSubTodos = sortSubTodos(todo.subtodos || []);
+  const subConfig = resolveSubTodoConfig(todo.subtodoConfig);
+  const subProgress = getSubTodoProgress(orderedSubTodos);
+  const parentCompletable = canCompleteParentTodo(todo);
+
   const [pos, setPos] = useState(position);
   const [isHolding, setIsHolding] = useState(false);
   const [completionState, setCompletionState] = useState<CompletionState>('idle');
   const [isExiting, setIsExiting] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(isGoal);
+  const [lockNotice, setLockNotice] = useState<string | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
   const spotlight = useSpotlightBorder<HTMLDivElement>();
 
   const noteRef = useRef<HTMLDivElement>(null);
@@ -96,6 +126,24 @@ export function StickyNote({
   onIncrementRef.current = onIncrement;
   const onFullCompleteRef = useRef(onFullComplete);
   onFullCompleteRef.current = onFullComplete;
+  const onRegionsChangeRef = useRef(onRegionsChange);
+  onRegionsChangeRef.current = onRegionsChange;
+
+  const showNotice = (msg: string) => {
+    setLockNotice(msg);
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => {
+      setLockNotice(null);
+    }, 1800);
+  };
+
+  useEffect(() => {
+    if (!onRegionsChangeRef.current) return;
+    const t = window.setTimeout(() => {
+      onRegionsChangeRef.current?.();
+    }, 180);
+    return () => clearTimeout(t);
+  }, [expanded, orderedSubTodos.length]);
 
   const HOLD_DURATION = 500;
 
@@ -127,7 +175,7 @@ export function StickyNote({
     let hasMoved = false;
     let latestDx = 0;
     let latestDy = 0;
-    let rafId: number | null = null;
+    let dragModeEngaged = false;
 
     // Detach window listeners (safe to call even if not attached)
     const detachWindowListeners = () => {
@@ -149,6 +197,7 @@ export function StickyNote({
         // Direct DOM class manipulation — zero React re-render mid-drag
         el.classList.add("sticky-note--dragging");
         el.classList.remove("sticky-note--holding");
+        stopHoldHum();
         // Clear hold timer directly without React setState to preserve inline transform
         if (holdTimeoutRef.current) {
           clearTimeout(holdTimeoutRef.current);
@@ -167,8 +216,8 @@ export function StickyNote({
         latestDx = Math.max(minDx, Math.min(maxDx, dx));
         latestDy = Math.max(minDy, Math.min(maxDy, dy));
 
-        // Apply immediately to trace the hardware cursor synchronously (zero VSync delay)
-        el.style.transform = `translate(${latestDx}px, ${latestDy}px)`;
+        // Apply immediately to trace the hardware cursor synchronously with subtle GPU drag-lift
+        el.style.transform = `translate3d(${latestDx}px, ${latestDy}px, 0) scale(1.02)`;
 
         // Update ref for final position
         livePosRef.current = {
@@ -181,12 +230,6 @@ export function StickyNote({
     const onUp = (_e: PointerEvent) => {
       // Remove window listeners immediately
       detachWindowListeners();
-
-      // Cancel any pending RAF
-      if (rafId !== null) {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      }
 
       const t = todoRef.current;
       const clicked = !hasMoved && !hasHeldRef.current;
@@ -252,6 +295,7 @@ export function StickyNote({
       isDraggingRef.current = false;
 
       // ALWAYS release drag mode on pointer up
+      dragModeEngaged = false;
       safeInvoke("set_sticky_drag_mode", { dragging: false }).catch(() => {});
 
       cancelHold();
@@ -268,9 +312,17 @@ export function StickyNote({
       // Only handle primary (left) button
       if (e.button !== 0) return;
 
+      // Sub-todo buttons handle their own clicks without dragging or holding the note
+      const targetEl = e.target as HTMLElement | null;
+      if (targetEl?.closest?.(".sticky-note__subtodos, .sticky-note__subtodo-btn")) {
+        forceInteractive();
+        return;
+      }
+
       // IMMEDIATELY tell Rust to keep the overlay interactive for the
       // entire duration of this pointer interaction.
       forceInteractive();
+      dragModeEngaged = true;
       safeInvoke("set_sticky_drag_mode", { dragging: true }).catch(() => {});
 
       dragStart = {
@@ -289,10 +341,23 @@ export function StickyNote({
       // Start hold-to-complete detection for standard and numbered todos
       const t = todoRef.current;
       hasHeldRef.current = false;
+
+      if (!canCompleteParentTodo(t)) {
+        holdTimeoutRef.current = window.setTimeout(() => {
+          if (hasMoved) return;
+          hasHeldRef.current = true;
+          playSubtleThud();
+          showNotice("COMPLETE SUB-TODOS FIRST");
+        }, 220);
+        return;
+      }
+
       setIsHolding(true);
+      playHoldHum();
 
       holdTimeoutRef.current = window.setTimeout(() => {
         if (hasMoved) return; // drag/move cancels hold
+        stopHoldHum();
         hasHeldRef.current = true;
         setIsHolding(false);
 
@@ -310,7 +375,13 @@ export function StickyNote({
     return () => {
       el.removeEventListener("pointerdown", onDown);
       detachWindowListeners();
-      if (rafId !== null) cancelAnimationFrame(rafId);
+      stopHoldHum();
+      // Safety release: if note unmounts mid-drag (e.g. remote completion/delete), never leave OS hook locked
+      if (isDraggingRef.current || dragModeEngaged) {
+        isDraggingRef.current = false;
+        dragModeEngaged = false;
+        safeInvoke("set_sticky_drag_mode", { dragging: false }).catch(() => {});
+      }
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [todo.id]); // ONLY re-attach listeners when the note identity changes
@@ -320,6 +391,7 @@ export function StickyNote({
       clearTimeout(holdTimeoutRef.current);
       holdTimeoutRef.current = null;
     }
+    stopHoldHum();
     setIsHolding(false);
   };
 
@@ -385,11 +457,31 @@ export function StickyNote({
       if (fillTimerRef.current) clearTimeout(fillTimerRef.current);
       if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
       if (exitTimerRef.current) clearTimeout(exitTimerRef.current);
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
     };
   }, []);
 
+  const handleSubTodoClick = (step: SubTodo) => {
+    if (!onToggleSubTodo || completionStateRef.current !== "idle") return;
+    if (!step.completed) {
+      if (!canCompleteSubTodo(orderedSubTodos, step.id, subConfig)) {
+        playSubtleThud();
+        showNotice("COMPLETE PREVIOUS STEP FIRST");
+        return;
+      }
+    } else {
+      if (!canUncheckSubTodo(orderedSubTodos, step.id, subConfig)) {
+        playSubtleThud();
+        showNotice("UNCHECK LATER STEPS FIRST");
+        return;
+      }
+    }
+    playMechanicalClick();
+    onToggleSubTodo(todo.id, step.id);
+  };
+
   // ─── Render Data ────────────────────────────────────────────────
-  const today = getToday();
+  const today = getToday(undefined, dailyResetTime);
   let deadlineText: string | null = null;
   let isOverdue = false;
 
@@ -410,6 +502,8 @@ export function StickyNote({
   let progressPercent = 0;
   if (todo.type === "numbered" && todo.numbered) {
     progressPercent = Math.min(100, (todo.numbered.current / todo.numbered.target) * 100);
+  } else if (isGoal && subProgress.totalCount > 0) {
+    progressPercent = subProgress.percent;
   }
 
   const cardStyle = {
@@ -417,7 +511,7 @@ export function StickyNote({
     "--card-accent-rgb": hexToRgb(todo.color),
     left: `${pos.x}px`,
     top: `${pos.y}px`,
-  } as React.CSSProperties;
+  } as CSSProperties;
 
   const baseClassName = [
     "sticky-note",
@@ -437,41 +531,52 @@ export function StickyNote({
       ref={noteRef}
       className={finalClassName}
       style={cardStyle}
-      onPointerEnter={spotlight.onPointerEnter}
-      onPointerMove={spotlight.onPointerMove}
+      onPointerEnter={(e) => {
+        if (!isDraggingRef.current && !noteRef.current?.classList.contains("sticky-note--dragging")) {
+          spotlight.onPointerEnter(e);
+        }
+      }}
+      onPointerMove={(e) => {
+        if (isDraggingRef.current || noteRef.current?.classList.contains("sticky-note--dragging")) {
+          return;
+        }
+        spotlight.onPointerMove(e);
+      }}
       onPointerLeave={spotlight.onPointerLeave}
       onContextMenu={(e) => e.preventDefault()}
       draggable={false}
     >
-      {/* Dynamic accelerated hold fill */}
+      {/* Dynamic accelerated hold fill (GPU scaleX) */}
       {isHolding && completionState === 'idle' && (
         <motion.div
           className="sticky-note__hold-fill"
-          initial={{ width: "0%" }}
-          animate={{ width: "100%" }}
-          transition={{ duration: HOLD_DURATION / 1000, ease: [0.32, 0, 0.67, 1] }}
+          initial={{ scaleX: 0 }}
+          animate={{ scaleX: 1 }}
+          transition={{ duration: HOLD_DURATION / 1000, ease: HOLD_POWER_EASE }}
+          style={{ transformOrigin: "left center", width: "100%" }}
         />
       )}
 
-      {/* Completion & Undo fill overlay */}
+      {/* Completion & Undo fill overlay (GPU scaleX) */}
       {(completionState === 'completing' || completionState === 'undoable') && (
         <motion.div
           className={`sticky-note__fill ${
             completionState === 'completing' ? 'sticky-note__fill--completing' :
             completionState === 'undoable' ? 'sticky-note__fill--undoable' : ''
           }`}
-          initial={{ width: "0%" }}
+          initial={{ scaleX: 0 }}
           animate={{
-            width: completionState === 'completing' ? "100%" : "0%"
+            scaleX: completionState === 'completing' ? 1 : 0
           }}
-          transition={{ 
-            duration: completionState === 'completing' ? 0.3 
-                    : completionState === 'undoable' ? 3.5 
+          transition={{
+            duration: completionState === 'completing' ? 0.3
+                    : completionState === 'undoable' ? 3.5
                     : 0,
-            ease: completionState === 'completing' ? "easeOut" 
-                : completionState === 'undoable' ? "linear" 
+            ease: completionState === 'completing' ? "easeOut"
+                : completionState === 'undoable' ? "linear"
                 : "linear"
           }}
+          style={{ transformOrigin: "left center", width: "100%" }}
         />
       )}
 
@@ -480,27 +585,12 @@ export function StickyNote({
           <div className="sticky-note__checkbox-pod">
             <div className={`sticky-note__checkbox ${completionState === 'completing' || completionState === 'undoable' ? 'sticky-note__checkbox--checked' : ''}`}>
               {(completionState === 'completing' || completionState === 'undoable') && (
-                <motion.svg
-                  viewBox="0 0 14 14"
-                  className="sticky-note__check-svg"
-                  initial={{ scale: 0, opacity: 0 }}
-                  animate={{ scale: 1, opacity: 1 }}
-                  transition={{ type: "spring", stiffness: 500, damping: 30 }}
-                >
-                  <polyline
-                    points="2.5 7 5.5 10 11.5 3.5"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </motion.svg>
+                <CheckmarkDraw size={11} strokeWidth={2.8} color="#0c0d0f" pulse />
               )}
             </div>
           </div>
           <div className="sticky-note__title" style={{ flex: 1 }}>{todo.title}</div>
-          {todo.description && (
+          {(todo.description || orderedSubTodos.length > 0) && (
             <div style={{ color: "var(--text-muted)", display: "flex", alignItems: "center", marginLeft: "6px" }}>
               <LucideIcon name={expanded ? "ChevronUp" : "ChevronDown"} size={12} />
             </div>
@@ -508,24 +598,101 @@ export function StickyNote({
         </div>
 
         <AnimatePresence initial={false}>
-          {expanded && todo.description && (
+          {expanded && (todo.description || orderedSubTodos.length > 0) && (
             <motion.div
-              className="sticky-note__description"
-              initial={{ height: 0, opacity: 0, marginTop: 0 }}
-              animate={{ height: "auto", opacity: 1, marginTop: 8 }}
-              exit={{ height: 0, opacity: 0, marginTop: 0 }}
+              className="sticky-note__expanded"
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: "auto", opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
               transition={{ duration: 0.15, ease: "easeInOut" }}
               style={{ overflow: "hidden" }}
             >
-              {todo.description}
+              {todo.description && (
+                <div className="sticky-note__description">{todo.description}</div>
+              )}
+              {orderedSubTodos.length > 0 && (
+                <div
+                  className={`sticky-note__subtodos ${orderedSubTodos.length > 4 ? "scroll-fade-y" : ""}`}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    forceInteractive();
+                  }}
+                >
+                  {orderedSubTodos.map((step, idx) => {
+                    const isSeqLocked =
+                      !step.completed &&
+                      !canCompleteSubTodo(orderedSubTodos, step.id, subConfig);
+                    const isUncheckLocked =
+                      step.completed &&
+                      !canUncheckSubTodo(orderedSubTodos, step.id, subConfig);
+                    const isNextStep =
+                      !step.completed &&
+                      subConfig.mode === "sequential" &&
+                      subProgress.nextPendingId === step.id;
+                    const stepTooltip = isUncheckLocked
+                      ? "Strict sequential mode: uncheck later steps first"
+                      : isSeqLocked
+                        ? "Strict sequential mode: complete previous steps first"
+                        : step.completed
+                          ? "Click to mark incomplete"
+                          : "Click to complete step";
+
+                    return (
+                      <button
+                        key={step.id}
+                        type="button"
+                        title={stepTooltip}
+                        className={[
+                          "sticky-note__subtodo-btn",
+                          step.completed ? "is-done" : "",
+                          isSeqLocked ? "is-locked" : "",
+                          isNextStep ? "is-next" : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" ")}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSubTodoClick(step);
+                        }}
+                      >
+                        <span
+                          className={`sticky-note__subtodo-box ${
+                            step.completed ? "is-checked" : isSeqLocked ? "is-locked" : ""
+                          }`}
+                        >
+                          {step.completed ? (
+                            <LucideIcon name="Check" size={9} />
+                          ) : isSeqLocked ? (
+                            <LucideIcon name="Lock" size={8} />
+                          ) : null}
+                        </span>
+                        {subConfig.mode === "sequential" && (
+                          <span className="sticky-note__subtodo-index">
+                            {String(idx + 1).padStart(2, "0")}
+                          </span>
+                        )}
+                        <span className="sticky-note__subtodo-label">{step.title}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </motion.div>
           )}
         </AnimatePresence>
 
-        {todo.type === "numbered" && todo.numbered && (
+        {lockNotice && (
+          <div className="sticky-note__lock-notice">[ {lockNotice} ]</div>
+        )}
+
+        {((todo.type === "numbered" && todo.numbered) || (isGoal && subProgress.totalCount > 0)) && (
            <div className="sticky-note__progress-footer">
               <div className="sticky-note__badge sticky-note__badge--numbered">
-                {todo.numbered.current}/{todo.numbered.target}
+                {todo.type === "numbered" && todo.numbered
+                  ? `${todo.numbered.current}/${todo.numbered.target}`
+                  : `${subProgress.completedCount}/${subProgress.totalCount} · ${
+                      subConfig.mode === "sequential" ? "SEQ" : "RANDOM"
+                    }${!parentCompletable ? " · LOCKED" : ""}`}
               </div>
               <div className="sticky-note__progress">
                 <div

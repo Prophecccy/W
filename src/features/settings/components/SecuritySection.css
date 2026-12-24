@@ -1,0 +1,329 @@
+.security-card {
+  gap: 14px;
+}
+
+.security-status-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.security-status-row__info {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.security-icon--accent {
+  color: var(--accent);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.security-icon--muted {
+  color: var(--text-muted);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.security-badge-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.security-badge {
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-secondary);
+  font-size: 9px;
+  letter-spacing: 1px;
+  white-space: nowrap;
+}
+
+.security-badge--on {
+  border-color: rgba(var(--accent-rgb), 0.5);
+  background: rgba(var(--accent-rgb), 0.12);
+  color: var(--accent);
+}
+
+.security-actions-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.security-wizard {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(var(--accent-rgb), 0.3);
+  background: rgba(var(--accent-rgb), 0.04);
+}
+
+.security-step-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.security-step-label {
+  color: var(--accent);
+  font-size: 10px;
+  letter-spacing: 1.2px;
+}
+
+.security-step-rail,
+.security-progress-track {
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.security-step-rail__fill,
+.security-progress-fill {
+  height: 100%;
+  width: 100%;
+  transform-origin: left center;
+  background: var(--accent);
+}
+
+.security-hint-accent {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.security-cred-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.security-cred-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.security-mini-btn {
+  padding: 4px 8px;
+  font-size: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.security-word-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 8px;
+}
+
+.security-word-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(0, 0, 0, 0.35);
+}
+
+.security-word-index {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.security-word-text {
+  color: var(--text-primary);
+  user-select: all;
+}
+
+.security-recovery-box {
+  display: block;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(0, 0, 0, 0.35);
+  color: var(--text-primary);
+  font-family: "Departure Mono", monospace;
+  font-size: 11px;
+  line-height: 1.65;
+  word-break: break-word;
+  user-select: all;
+}
+
+.security-warning-note {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+.security-wizard-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.security-checkbox-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.02);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.security-checkbox-row--checked {
+  border-color: rgba(var(--accent-rgb), 0.55);
+  background: rgba(var(--accent-rgb), 0.08);
+}
+
+.security-checkbox-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(0, 0, 0, 0.3);
+  color: var(--accent);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.security-checkbox-row--checked .security-checkbox-box {
+  border-color: var(--accent);
+}
+
+.security-checkbox-text {
+  color: var(--text-primary);
+}
+
+.security-verify-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.security-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(0, 0, 0, 0.35);
+  color: var(--text-primary);
+  font-family: "Departure Mono", monospace;
+  font-size: 12px;
+  outline: none;
+}
+
+.security-input:focus {
+  border-color: var(--accent);
+}
+
+.security-active-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.security-danger-divider {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.08);
+  margin: 4px 0;
+}
+
+.security-danger-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.security-disabled-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.02);
+  color: var(--text-secondary);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 12px;
+}
+
+.security-migration-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(var(--accent-rgb), 0.35);
+  background: rgba(var(--accent-rgb), 0.09);
+  color: var(--accent);
+}
+
+.security-spin {
+  animation: security-spin 1s linear infinite;
+}
+
+@keyframes security-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+body.low-graphics .security-spin {
+  animation: none;
+}
+
+.security-inline-error {
+  padding: 9px 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(232, 115, 108, 0.45);
+  background: rgba(232, 115, 108, 0.08);
+  color: var(--strike-red);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.security-drive-hint {
+  color: var(--text-muted);
+  margin: 0;
+}
+
+@media (max-width: 768px) {
+  .security-wizard-footer button,
+  .security-actions-row button,
+  .security-mini-btn,
+  .security-input {
+    min-height: 44px;
+  }
+
+  .security-word-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}

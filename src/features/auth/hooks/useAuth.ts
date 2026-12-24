@@ -16,17 +16,20 @@ export function useAuth() {
 
   useEffect(() => {
     if (!isSyncCapableContext()) return;
+    if (typeof navigator !== "undefined" && !navigator.onLine) return;
     let active = true;
     async function checkInitialToken() {
       if (localStorage.getItem("driveLinked") === "true") {
         try {
           const { getValidAccessToken } = await import("../../../shared/services/googleDriveService");
           const token = await getValidAccessToken();
-          if (active && !token) {
+          if (active && !token && (typeof navigator === "undefined" || navigator.onLine)) {
             setIsDriveSessionExpired(true);
           }
         } catch {
-          if (active) setIsDriveSessionExpired(true);
+          if (active && (typeof navigator === "undefined" || navigator.onLine)) {
+            setIsDriveSessionExpired(true);
+          }
         }
       }
     }
@@ -111,16 +114,21 @@ export function useAuth() {
     let active = true;
     setSigningIn(true);
     restoreWebBffSession()
-      .then((restoredUser) => {
+      .then((result) => {
         if (!active) return;
-        if (restoredUser) {
-          setUser(restoredUser);
+        if (result.status === "authenticated") {
+          setUser(result.user);
           setIsDriveLinked(true);
           setIsDriveSessionExpired(false);
-        } else if (auth.currentUser?.email || localStorage.getItem("w_auth_user")) {
-          localStorage.setItem("driveLinked", "false");
-          setIsDriveLinked(false);
-          setIsDriveSessionExpired(true);
+        } else if (result.status === "unauthenticated") {
+          if (auth.currentUser?.email || localStorage.getItem("w_auth_user")) {
+            localStorage.setItem("driveLinked", "false");
+            setIsDriveLinked(false);
+            setIsDriveSessionExpired(true);
+          }
+        } else {
+          // Transient error (offline/5xx/429): keep driveLinked intact
+          console.warn("[W Auth Hook] Web BFF session restore hit transient error; preserving driveLinked:", result.error);
         }
       })
       .finally(() => {

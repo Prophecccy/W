@@ -73,16 +73,46 @@
   opacity: 0.65 !important;
 }
 
-/* Framer motion element for hold animation */
+/* GPU scaleX hold-to-verify fill with smooth drain-back */
 .habit-card__fill {
+  position: absolute;
+  inset: 0;
+  transform-origin: left center;
+  background: rgba(var(--accent-rgb), 0.14);
+  pointer-events: none;
+  z-index: 0;
+  border-radius: inherit;
+  will-change: transform;
+}
+
+.habit-card__shimmer {
   position: absolute;
   top: 0;
   left: 0;
+  width: 50%;
   height: 100%;
-  background: rgba(255, 255, 255, 0.05);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.12), transparent);
+  transform: translate3d(-100%, 0, 0);
+  opacity: 0;
   pointer-events: none;
   z-index: 0;
-  border-radius: 4px;
+}
+
+.habit-card__streak-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.habit-card__cooldown {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+
+.badge--frozen {
+  color: var(--accent);
 }
 
 .habit-card__content {
@@ -206,8 +236,17 @@
   z-index: 10;
 }
 
+/* Read-only visual dim when frozen (tap still opens detail view) */
 .habit-card--disabled {
-  opacity: 0.4 !important;
-  cursor: not-allowed !important;
-  pointer-events: none !important;
+  opacity: 0.58 !important;
+  cursor: pointer;
+}
+
+.habit-card--disabled .habit-card__title {
+  color: var(--text-secondary);
+}
+
+body.low-graphics .habit-card__fill,
+body.low-graphics .habit-card__shimmer {
+  animation: none !important;
 }

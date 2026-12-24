@@ -1,14 +1,43 @@
-import { useState, useRef, useEffect } from "react";
-import { Search, Minus, Square, X, Download, Snowflake, HelpCircle, ChevronDown, LayoutDashboard, Target, ListChecks, BookOpen, Settings, Menu } from "lucide-react";
+import {
+  useState,
+  useRef,
+  useEffect,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+import { AnimatePresence, motion } from "framer-motion";
+import {
+  Search,
+  Minus,
+  Square,
+  X,
+  Download,
+  Snowflake,
+  HelpCircle,
+  ChevronDown,
+  LayoutDashboard,
+  Target,
+  ListChecks,
+  BookOpen,
+  Settings,
+  Menu,
+} from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useUpdateManager } from "../../../features/updater/hooks/useUpdateManager";
 import { GoogleDriveIcon } from "../GoogleDriveIcon/GoogleDriveIcon";
+import {
+  ELASTIC_PILL_TRANSITION,
+  ICON_BLUR_SWAP_VARIANTS,
+  ORIGIN_MENU_VARIANTS,
+} from "../../constants/motion";
 import "./Topbar.css";
 
 // Pre-import so startDragging fires instantly on pointer-down (no async delay)
 let _getCurrentWindow: (() => any) | null = null;
 import("@tauri-apps/api/window")
-  .then(m => { _getCurrentWindow = m.getCurrentWindow; })
+  .then((m) => {
+    _getCurrentWindow = m.getCurrentWindow;
+  })
   .catch(() => {});
 
 interface TopbarProps {
@@ -22,13 +51,21 @@ const TITLE_MAP: Record<string, string> = {
   "/": "[ DASHBOARD ]",
   "/habits": "[ HABITS ]",
   "/todos": "[ TODOS ]",
+  "/timetable": "[ TIMETABLE ]",
   "/logbook": "[ LOGBOOK ]",
-
   "/analytics": "[ ANALYTICS ]",
   "/settings": "[ SETTINGS ]",
   "/lockdown": "[ LOCKDOWN ]",
-  "/manual": "[ MANUAL ]"
+  "/manual": "[ MANUAL ]",
 };
+
+const QUICK_ROUTES = [
+  { to: "/", label: "[ DASHBOARD ]", icon: LayoutDashboard },
+  { to: "/habits", label: "[ HABITS ]", icon: Target },
+  { to: "/todos", label: "[ TODOS ]", icon: ListChecks },
+  { to: "/logbook", label: "[ LOGBOOK ]", icon: BookOpen },
+  { to: "/settings", label: "[ SETTINGS ]", icon: Settings },
+];
 
 export function Topbar({
   onCommandPaletteOpen,
@@ -43,6 +80,7 @@ export function Topbar({
   const [isDriveExpired, setIsDriveExpired] = useState(false);
   const [isReauthing, setIsReauthing] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const titleBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     let active = true;
@@ -85,7 +123,7 @@ export function Topbar({
     };
   }, []);
 
-  const handleReauth = async (e: React.MouseEvent) => {
+  const handleReauth = async (e: ReactMouseEvent) => {
     e.stopPropagation();
     setIsReauthing(true);
     try {
@@ -116,7 +154,7 @@ export function Topbar({
     }
   };
 
-  const handleUnfreeze = async (e: React.MouseEvent) => {
+  const handleUnfreeze = async (e: ReactMouseEvent) => {
     e.stopPropagation();
     try {
       const { deactivateFreeze } = await import("../../../features/freeze/services/freezeService");
@@ -138,15 +176,25 @@ export function Topbar({
   }, [location.pathname]);
 
   useEffect(() => {
+    if (!menuOpen) return;
     const handleClickOutside = (e: MouseEvent) => {
       if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
         setMenuOpen(false);
       }
     };
-    if (menuOpen) {
-      document.addEventListener("mousedown", handleClickOutside);
-    }
-    return () => document.removeEventListener("mousedown", handleClickOutside);
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setMenuOpen(false);
+        titleBtnRef.current?.focus();
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
   }, [menuOpen]);
 
   const handleMinimize = async () => {
@@ -181,16 +229,17 @@ export function Topbar({
   const isTauri = "__TAURI_INTERNALS__" in window;
   const currentTitle = TITLE_MAP[location.pathname] || "[ DASHBOARD ]";
 
-  const handleDrag = (e: React.PointerEvent<HTMLElement>) => {
+  const handleDrag = (e: ReactPointerEvent<HTMLElement>) => {
     if (e.target === e.currentTarget) {
       if (_getCurrentWindow) {
         _getCurrentWindow().startDragging();
       } else {
-        // Fallback: import hasn't resolved yet (unlikely after initial load)
-        import("@tauri-apps/api/window").then(({ getCurrentWindow }) => {
-          _getCurrentWindow = getCurrentWindow;
-          getCurrentWindow().startDragging();
-        }).catch(() => {});
+        import("@tauri-apps/api/window")
+          .then(({ getCurrentWindow }) => {
+            _getCurrentWindow = getCurrentWindow;
+            getCurrentWindow().startDragging();
+          })
+          .catch(() => {});
       }
     }
   };
@@ -200,42 +249,78 @@ export function Topbar({
       <div className="topbar__left">
         {onToggleNavDrawer && (
           <button
-            className={`topbar__drawer-toggle-btn ${isNavDrawerOpen ? 'topbar__drawer-toggle-btn--active' : ''}`}
+            className={`topbar__drawer-toggle-btn ${isNavDrawerOpen ? "topbar__drawer-toggle-btn--active" : ""}`}
             onClick={onToggleNavDrawer}
             title={isNavDrawerOpen ? "Close navigation" : "Open navigation menu"}
             type="button"
-            aria-label="Toggle navigation drawer"
+            aria-label={isNavDrawerOpen ? "Close navigation drawer" : "Open navigation drawer"}
+            aria-expanded={isNavDrawerOpen}
           >
-            <Menu size={16} strokeWidth={1.5} />
+            <AnimatePresence mode="wait" initial={false}>
+              {isNavDrawerOpen ? (
+                <motion.span
+                  key="close"
+                  className="topbar__icon-swap"
+                  variants={ICON_BLUR_SWAP_VARIANTS}
+                  initial="initial"
+                  animate="animate"
+                  exit="exit"
+                >
+                  <X size={16} strokeWidth={1.5} aria-hidden="true" />
+                </motion.span>
+              ) : (
+                <motion.span
+                  key="menu"
+                  className="topbar__icon-swap"
+                  variants={ICON_BLUR_SWAP_VARIANTS}
+                  initial="initial"
+                  animate="animate"
+                  exit="exit"
+                >
+                  <Menu size={16} strokeWidth={1.5} aria-hidden="true" />
+                </motion.span>
+              )}
+            </AnimatePresence>
           </button>
         )}
         <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
           <button
+            type="button"
             className="topbar__search-btn"
             onClick={onCommandPaletteOpen}
             title="Search (Ctrl+K)"
+            aria-label="Open command palette"
           >
-            <Search size={14} strokeWidth={1.5} />
+            <Search size={14} strokeWidth={1.5} aria-hidden="true" />
             <span className="t-meta topbar__search-meta">CTRL+K</span>
           </button>
           <button
+            type="button"
             className="topbar__search-btn topbar__help-btn"
             onClick={() => navigate("/manual")}
             title="Field Manual (Ctrl+/)"
+            aria-label="Open field manual"
           >
-            <HelpCircle size={14} strokeWidth={1.5} />
+            <HelpCircle size={14} strokeWidth={1.5} aria-hidden="true" />
             <span className="t-meta">MANUAL</span>
           </button>
         </div>
         <div className="topbar__title-wrapper" ref={dropdownRef}>
-          <button 
-            className="topbar__title-btn" 
-            onClick={() => setMenuOpen(prev => !prev)}
+          <button
+            ref={titleBtnRef}
+            className="topbar__title-btn"
+            onClick={() => setMenuOpen((prev) => !prev)}
             type="button"
             title="Switch section"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
           >
             <span className="topbar__title">{currentTitle}</span>
-            <ChevronDown size={11} className={`topbar__title-chevron ${menuOpen ? 'topbar__title-chevron--open' : ''}`} />
+            <ChevronDown
+              size={11}
+              aria-hidden="true"
+              className={`topbar__title-chevron ${menuOpen ? "topbar__title-chevron--open" : ""}`}
+            />
           </button>
           {isFrozen && (
             <button
@@ -244,7 +329,7 @@ export function Topbar({
               onClick={handleUnfreeze}
               title="Habits are currently frozen. Click to resume all habits."
             >
-              <Snowflake size={11} strokeWidth={2} />
+              <Snowflake size={11} strokeWidth={2} aria-hidden="true" />
               <span>[ FROZEN — CLICK TO RESUME ]</span>
             </button>
           )}
@@ -266,71 +351,88 @@ export function Topbar({
             </button>
           )}
 
-          {menuOpen && (
-            <div className="topbar__nav-dropdown animate-pulse">
-              <button
-                className={`topbar__nav-dropdown-item ${location.pathname === '/' ? 'topbar__nav-dropdown-item--active' : ''}`}
-                onClick={() => { navigate('/'); setMenuOpen(false); }}
+          <AnimatePresence>
+            {menuOpen && (
+              <motion.div
+                role="menu"
+                aria-label="Quick section navigation"
+                className="topbar__nav-dropdown"
+                style={{ transformOrigin: "top left" }}
+                variants={ORIGIN_MENU_VARIANTS}
+                initial="hidden"
+                animate="visible"
+                exit="exit"
               >
-                <LayoutDashboard size={14} />
-                <span>[ DASHBOARD ]</span>
-              </button>
-              <button
-                className={`topbar__nav-dropdown-item ${location.pathname === '/habits' ? 'topbar__nav-dropdown-item--active' : ''}`}
-                onClick={() => { navigate('/habits'); setMenuOpen(false); }}
-              >
-                <Target size={14} />
-                <span>[ HABITS ]</span>
-              </button>
-              <button
-                className={`topbar__nav-dropdown-item ${location.pathname === '/todos' ? 'topbar__nav-dropdown-item--active' : ''}`}
-                onClick={() => { navigate('/todos'); setMenuOpen(false); }}
-              >
-                <ListChecks size={14} />
-                <span>[ TODOS ]</span>
-              </button>
-              <button
-                className={`topbar__nav-dropdown-item ${location.pathname === '/logbook' ? 'topbar__nav-dropdown-item--active' : ''}`}
-                onClick={() => { navigate('/logbook'); setMenuOpen(false); }}
-              >
-                <BookOpen size={14} />
-                <span>[ LOGBOOK ]</span>
-              </button>
-              <button
-                className={`topbar__nav-dropdown-item ${location.pathname === '/settings' ? 'topbar__nav-dropdown-item--active' : ''}`}
-                onClick={() => { navigate('/settings'); setMenuOpen(false); }}
-              >
-                <Settings size={14} />
-                <span>[ SETTINGS ]</span>
-              </button>
-            </div>
-          )}
+                {QUICK_ROUTES.map((route) => {
+                  const isActive = location.pathname === route.to;
+                  const Icon = route.icon;
+                  return (
+                    <button
+                      key={route.to}
+                      type="button"
+                      role="menuitem"
+                      className={`topbar__nav-dropdown-item ${
+                        isActive ? "topbar__nav-dropdown-item--active" : ""
+                      }`}
+                      onClick={() => {
+                        navigate(route.to);
+                        setMenuOpen(false);
+                      }}
+                    >
+                      {isActive && (
+                        <motion.span
+                          layoutId="topbar-dropdown-active-pill"
+                          className="topbar__nav-dropdown-active-bg"
+                          transition={ELASTIC_PILL_TRANSITION}
+                        />
+                      )}
+                      <Icon size={14} aria-hidden="true" style={{ position: "relative", zIndex: 1 }} />
+                      <span style={{ position: "relative", zIndex: 1 }}>{route.label}</span>
+                    </button>
+                  );
+                })}
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
       </div>
 
       {isTauri && (
         <div className="topbar__window-controls">
-          {phase === 'available' && (
-            <button 
-              className="topbar__update-btn" 
+          {phase === "available" && (
+            <button
+              type="button"
+              className="topbar__update-btn"
               onClick={startUpdate}
               title="Update Available"
             >
-              <Download size={14} strokeWidth={1.5} />
+              <Download size={14} strokeWidth={1.5} aria-hidden="true" />
               <span className="t-meta">UPDATE</span>
             </button>
           )}
-          <button className="topbar__win-btn" onClick={handleMinimize}>
-            <Minus size={14} strokeWidth={1.5} />
-          </button>
-          <button className="topbar__win-btn" onClick={handleMaximize}>
-            <Square size={12} strokeWidth={1.5} />
+          <button
+            type="button"
+            className="topbar__win-btn"
+            onClick={handleMinimize}
+            aria-label="Minimize window"
+          >
+            <Minus size={14} strokeWidth={1.5} aria-hidden="true" />
           </button>
           <button
+            type="button"
+            className="topbar__win-btn"
+            onClick={handleMaximize}
+            aria-label="Maximize or restore window"
+          >
+            <Square size={12} strokeWidth={1.5} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
             className="topbar__win-btn topbar__win-btn--close"
             onClick={handleClose}
+            aria-label="Close window"
           >
-            <X size={14} strokeWidth={1.5} />
+            <X size={14} strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
       )}

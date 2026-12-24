@@ -119,10 +119,6 @@ function getWeekStart(dateStr: string, weekStartDay: number): string {
   return formatDate(d);
 }
 
-function getMonthStart(dateStr: string): string {
-  return `${dateStr.slice(0, 7)}-01`;
-}
-
 // ─── isHabitScheduledToday ────────────────────────────────────────
 
 /**
@@ -156,7 +152,8 @@ export function isHabitScheduledToday(
     case "weekly": {
       if (habit.type === "standard" && habit.lastCompletedDate) {
         const currentWeekStart = getWeekStart(today, weeklyResetDay);
-        if (habit.lastCompletedDate >= currentWeekStart) {
+        const lastCompletedWeekStart = getWeekStart(habit.lastCompletedDate, weeklyResetDay);
+        if (lastCompletedWeekStart === currentWeekStart) {
           return false; // Already completed standard weekly habit this week
         }
       }
@@ -170,8 +167,7 @@ export function isHabitScheduledToday(
 
     case "monthly": {
       if (habit.type === "standard" && habit.lastCompletedDate) {
-        const currentMonthStart = getMonthStart(today);
-        if (habit.lastCompletedDate >= currentMonthStart) {
+        if (habit.lastCompletedDate.slice(0, 7) === today.slice(0, 7)) {
           return false; // Already completed standard monthly habit this month
         }
       }

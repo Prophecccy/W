@@ -53,6 +53,62 @@ export async function verifyPayloadSha256(
   return diff === 0;
 }
 
+async function importHmacKey(hmacKey: CryptoKey | Uint8Array, usage: KeyUsage): Promise<CryptoKey> {
+  if (!(hmacKey instanceof Uint8Array)) {
+    return hmacKey;
+  }
+  if (hmacKey.byteLength < 16) {
+    throw new Error("[integrity] HMAC key must be at least 16 bytes.");
+  }
+  const owned = new Uint8Array(hmacKey.byteLength);
+  owned.set(hmacKey);
+  try {
+    return await crypto.subtle.importKey(
+      "raw",
+      owned,
+      { name: "HMAC", hash: "SHA-256", length: 256 },
+      false,
+      [usage]
+    );
+  } finally {
+    owned.fill(0);
+  }
+}
+
+/**
+ * Computes a keyed lowercase hex HMAC-SHA256 tag over a canonicalized JSON payload.
+ */
+export async function computePayloadHmacSha256(
+  payload: unknown,
+  hmacKey: CryptoKey | Uint8Array
+): Promise<string> {
+  const key = await importHmacKey(hmacKey, "sign");
+  const bytes = new TextEncoder().encode(stableStringify(payload));
+  const sig = await crypto.subtle.sign("HMAC", key, bytes);
+  return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Constant-time verification of a keyed canonical HMAC-SHA256 hex tag.
+ * Uses native `crypto.subtle.verify` so least-privilege `["verify"]` CryptoKeys work strictly.
+ */
+export async function verifyPayloadHmacSha256(
+  payload: unknown,
+  expectedHex: string,
+  hmacKey: CryptoKey | Uint8Array
+): Promise<boolean> {
+  if (typeof expectedHex !== "string" || !/^[a-f0-9]{64}$/i.test(expectedHex)) {
+    return false;
+  }
+  const key = await importHmacKey(hmacKey, "verify");
+  const expectedBytes = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) {
+    expectedBytes[i] = parseInt(expectedHex.slice(i * 2, i * 2 + 2), 16);
+  }
+  const bytes = new TextEncoder().encode(stableStringify(payload));
+  return crypto.subtle.verify("HMAC", key, expectedBytes, bytes);
+}
+
 /**
  * Normalizes and bounds `strikes` state imported from untrusted JSON backups or cloud envelopes.
  */

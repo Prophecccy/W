@@ -12,6 +12,7 @@ import {
   resumeLockdownIfActive,
   updateSchedules,
   syncActiveLockdownState,
+  handleLockdownExpired,
   getActiveSchedules,
 } from "../services/lockdownService";
 import { LockdownState, DEFAULT_LOCKDOWN_STATE, LockdownSchedule } from "../types";
@@ -128,8 +129,8 @@ function startCoordinator(uid: string): () => void {
 
         const unsubExpired = await listen("lockdown-expired", () => {
           if (!active) return;
-          console.log("[lockdown] Received expired event from Rust. Deactivating.");
-          deactivateLockdown(uid).catch(console.error);
+          console.log("[lockdown] Received expired event from Rust. Re-syncing expiration / >24h re-arm.");
+          handleLockdownExpired(uid).catch(console.error);
         });
 
         if (active) {
@@ -272,13 +273,20 @@ export function useLockdown(options?: UseLockdownOptions): UseLockdownReturn {
       timerRef.current = null;
     }
 
-    if (!trackTimer || !state.active || !state.duration) {
+    if (
+      !trackTimer ||
+      !state.active ||
+      state.duration === null ||
+      state.duration === undefined ||
+      !Number.isFinite(state.duration) ||
+      state.duration < 0
+    ) {
       setTimeRemaining(null);
       return;
     }
 
     const computeInitial = (): number => {
-      if (state.startedAt && state.duration) {
+      if (state.startedAt != null && state.duration !== null && state.duration !== undefined) {
         const elapsedSecs = Math.floor((Date.now() - state.startedAt) / 1000);
         return Math.max(0, state.duration * 60 - elapsedSecs);
       }
@@ -292,7 +300,10 @@ export function useLockdown(options?: UseLockdownOptions): UseLockdownReturn {
     lastTickRef.current = Date.now();
     lastSaveRef.current = Date.now();
 
+    let cancelled = false;
+
     const tick = async () => {
+      if (cancelled) return;
       const now = Date.now();
       const diff = now - lastTickRef.current;
       lastTickRef.current = now;
@@ -300,14 +311,13 @@ export function useLockdown(options?: UseLockdownOptions): UseLockdownReturn {
       if (currentRemainingRef.current === null) return;
 
       const isNegativeJump = diff < -30000;
-      const isPositiveJump = diff > 30000;
-      const isSleepOrSuspension = diff > 32000;
-      const isTampering =
-        isNegativeJump || (isPositiveJump && !isSleepOrSuspension && !document.hidden);
+      const isPositiveJump = diff > 30000 && !document.hidden;
+      const isTampering = isNegativeJump || isPositiveJump;
 
       if (isTampering) {
         console.warn("[lockdown] System clock tampering detected!", diff);
         const penaltySecs = 15 * 60;
+        const penaltyMins = penaltySecs / 60;
         const newSecs = currentRemainingRef.current + penaltySecs;
         currentRemainingRef.current = newSecs;
         setTimeRemaining(newSecs);
@@ -318,27 +328,38 @@ export function useLockdown(options?: UseLockdownOptions): UseLockdownReturn {
           })
         );
 
+        const nextDuration =
+          state.startedAt != null
+            ? state.duration! + penaltyMins
+            : Math.ceil(newSecs / 60);
+
         if (userId) {
           const { updateDoc } = await import("../../../shared/config/firebase");
-          await updateDoc(doc(db, "users", userId), {
+          if (cancelled) return;
+          const patch: Record<string, unknown> = {
             "lockdown.remainingSeconds": newSecs,
-            "lockdown.startedAt": now,
-          }).catch(console.error);
+            "lockdown.duration": nextDuration,
+          };
+          if (state.startedAt == null) {
+            patch["lockdown.startedAt"] = now;
+          }
+          await updateDoc(doc(db, "users", userId), patch).catch(console.error);
+          if (cancelled) return;
         }
 
         if (isTauri()) {
           try {
             const { invoke } = await import("@tauri-apps/api/core");
+            if (cancelled) return;
             invoke("update_lockdown_remaining", { remainingSecs: newSecs }).catch(console.error);
           } catch {}
         }
         return;
       }
 
-      let elapsedSecs = 1;
-      if (isSleepOrSuspension || document.hidden) {
-        elapsedSecs = Math.max(1, Math.round(diff / 1000));
-      }
+      const elapsedSecs = document.hidden && diff > 0
+        ? Math.max(1, Math.round(diff / 1000))
+        : 1;
 
       const newSecs = Math.max(0, currentRemainingRef.current - elapsedSecs);
       currentRemainingRef.current = newSecs;
@@ -361,6 +382,7 @@ export function useLockdown(options?: UseLockdownOptions): UseLockdownReturn {
       if (now - lastSaveRef.current >= 10000 && userId) {
         lastSaveRef.current = now;
         const { updateDoc } = await import("../../../shared/config/firebase");
+        if (cancelled) return;
         updateDoc(doc(db, "users", userId), {
           "lockdown.remainingSeconds": newSecs,
         }).catch(console.error);
@@ -370,12 +392,27 @@ export function useLockdown(options?: UseLockdownOptions): UseLockdownReturn {
     timerRef.current = setInterval(tick, 1000);
 
     return () => {
+      cancelled = true;
       if (timerRef.current) {
         clearInterval(timerRef.current);
         timerRef.current = null;
       }
     };
   }, [trackTimer, state.active, state.duration, state.startedAt, userId, deactivateLockdownHandler]);
+
+  const [isScheduleActive, setIsScheduleActive] = useState(() =>
+    getActiveSchedules(state.schedules ?? []).length > 0
+  );
+
+  useEffect(() => {
+    const evaluate = () => {
+      if (!isMountedRef.current) return;
+      setIsScheduleActive(getActiveSchedules(state.schedules ?? []).length > 0);
+    };
+    evaluate();
+    const interval = setInterval(evaluate, 15_000);
+    return () => clearInterval(interval);
+  }, [state.schedules]);
 
   const saveSchedules = useCallback(
     async (nextSchedules: LockdownSchedule[]) => {
@@ -386,8 +423,6 @@ export function useLockdown(options?: UseLockdownOptions): UseLockdownReturn {
     },
     [reload]
   );
-
-  const isScheduleActive = getActiveSchedules(state.schedules ?? []).length > 0;
 
   return {
     state,

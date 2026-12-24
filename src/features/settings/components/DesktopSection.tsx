@@ -1,4 +1,5 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import { Monitor, RefreshCw, Download, Move, ArrowDownCircle, Power } from "lucide-react";
 import { isTauri, openExternalLink } from "../../../shared/utils/tauri";
 import { formatAppVersion } from "../../../shared/utils/version";
@@ -6,16 +7,33 @@ import { resetWidgetPosition } from "../../widget/services/widgetPositionStore";
 import { useToast } from "../../../shared/components/Toast/Toast";
 import { useUpdateManager } from "../../updater/hooks/useUpdateManager";
 import { useDeviceContext } from "../../../shared/hooks/useDeviceContext";
+import { TactileToggle } from "../../../shared/components/TactileToggle/TactileToggle";
+import { MagneticButton } from "../../../shared/components/MagneticButton/MagneticButton";
+import { ProgressActionButton, type ProgressActionState } from "../../../shared/components/ProgressActionButton/ProgressActionButton";
+import { ICON_BLUR_SWAP_VARIANTS } from "../../../shared/constants/motion";
 import "./DesktopSection.css";
 
 export function DesktopSection() {
   const { isMobile } = useDeviceContext();
   const { showToast } = useToast();
   const { phase, startUpdate, reboot } = useUpdateManager();
-  const [isChecking, setIsChecking] = useState(false);
   const [appVersion, setAppVersion] = useState("...");
   const [autostartEnabled, setAutostartEnabled] = useState(true);
+  const [relaunchState, setRelaunchState] = useState<ProgressActionState>("idle");
+  const [resetState, setResetState] = useState<ProgressActionState>("idle");
+  const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const inTauri = isTauri();
+
+  const scheduleReset = (fn: () => void, ms = 1400) => {
+    const id = setTimeout(fn, ms);
+    timersRef.current.push(id);
+  };
+
+  useEffect(() => {
+    return () => {
+      timersRef.current.forEach(clearTimeout);
+    };
+  }, []);
 
   useEffect(() => {
     if (inTauri) {
@@ -50,21 +68,32 @@ export function DesktopSection() {
   };
 
   const handleResetPosition = async () => {
-    await resetWidgetPosition();
-    showToast("[ WIDGET POSITION RESET ]");
-    window.dispatchEvent(new CustomEvent("w:launch-widget"));
+    setResetState("busy");
+    try {
+      await resetWidgetPosition();
+      showToast("[ WIDGET POSITION RESET ]");
+      window.dispatchEvent(new CustomEvent("w:launch-widget"));
+      setResetState("success");
+      scheduleReset(() => setResetState("idle"));
+    } catch {
+      setResetState("error");
+      showToast("[ FAILED TO RESET WIDGET POSITION ]");
+      scheduleReset(() => setResetState("idle"), 2000);
+    }
   };
 
   const handleRelaunch = () => {
+    setRelaunchState("busy");
     window.dispatchEvent(new CustomEvent("w:launch-widget"));
     showToast("[ RE-LAUNCHING WIDGET... ]");
+    scheduleReset(() => {
+      setRelaunchState("success");
+      scheduleReset(() => setRelaunchState("idle"), 1200);
+    }, 320);
   };
 
   const handleCheckUpdate = () => {
-    setIsChecking(true);
     window.dispatchEvent(new CustomEvent("w:check-update"));
-    // Reset the spinner after a few seconds regardless
-    setTimeout(() => setIsChecking(false), 5000);
   };
 
   if (isMobile) {
@@ -74,7 +103,7 @@ export function DesktopSection() {
   if (!inTauri) {
     return (
       <div className="settings-section" id="settings-desktop">
-        <h2 className="settings-section__header t-label">[ DESKTOP & WIDGET ]</h2>
+        <h2 className="settings-section__header t-label">[ DESKTOP &amp; WIDGET ]</h2>
         <div className="settings-section__content">
           <div className="desktop-card">
             <div className="desktop-card__header">
@@ -84,9 +113,9 @@ export function DesktopSection() {
               <span className="desktop-card__title">Get the [ W ] Desktop Experience</span>
             </div>
             
-            <p className="desktop-card__desc t-body">
-              For the full experience, download the desktop application. It includes our unique 
-              <strong> Always-on-Desktop Widget</strong> that stays pinned behind your windows.
+            <p className="desktop-card__desc t-body prose-measure">
+              For the full experience, download the desktop application. It includes our unique{" "}
+              <strong>Always-on-Desktop Widget</strong> that stays pinned behind your windows.
             </p>
 
             <div className="desktop-card__features">
@@ -96,22 +125,31 @@ export function DesktopSection() {
               <span className="desktop-feature-tag">Low System Impact</span>
             </div>
 
-            <button 
+            <MagneticButton
               className="desktop-btn--hero"
               onClick={() => openExternalLink("https://github.com/Prophecccy/W/releases/latest")}
             >
               <Download size={18} strokeWidth={2.5} />
               <span>DOWNLOAD FOR WINDOWS</span>
-            </button>
+            </MagneticButton>
           </div>
         </div>
       </div>
     );
   }
 
+  const updateButtonState: ProgressActionState =
+    phase === "checking" || phase === "downloading"
+      ? "busy"
+      : phase === "ready"
+        ? "success"
+        : phase === "error"
+          ? "error"
+          : "idle";
+
   return (
     <div className="settings-section" id="settings-desktop">
-      <h2 className="settings-section__header t-label">[ DESKTOP & WIDGET ]</h2>
+      <h2 className="settings-section__header t-label">[ DESKTOP &amp; WIDGET ]</h2>
       <div className="settings-section__content">
 
         {/* Widget Controls Card */}
@@ -123,35 +161,51 @@ export function DesktopSection() {
             <span className="desktop-card__title">Desktop Environment Active</span>
           </div>
 
-          <p className="desktop-card__desc t-meta">
-            You are currently running the native desktop application. 
+          <p className="desktop-card__desc t-meta prose-measure">
+            You are currently running the native desktop application.
             Use the controls below to manage your widget windows.
           </p>
 
           <div className="desktop-controls">
-            <button className="desktop-btn" onClick={handleRelaunch}>
+            <ProgressActionButton
+              className="desktop-btn"
+              state={relaunchState}
+              busyLabel="LAUNCHING..."
+              successLabel="LAUNCHED"
+              onClick={handleRelaunch}
+            >
               <RefreshCw size={14} />
               <span className="t-label">RE-LAUNCH WIDGET</span>
-            </button>
-            <button className="desktop-btn" onClick={handleResetPosition}>
+            </ProgressActionButton>
+            <ProgressActionButton
+              className="desktop-btn"
+              state={resetState}
+              busyLabel="RESETTING..."
+              successLabel="RESET"
+              errorLabel="RETRY"
+              onClick={handleResetPosition}
+            >
               <Move size={14} />
               <span className="t-label">RESET WIDGET POSITION</span>
-            </button>
+            </ProgressActionButton>
           </div>
 
           {/* Launch on Startup Toggle */}
           <div className="desktop-startup-row">
             <div className="desktop-startup-row__label">
-              <Power size={14} />
-              <span className="t-body">Launch on Startup</span>
+              <Power size={14} style={{ color: autostartEnabled ? "var(--accent)" : undefined }} />
+              <div>
+                <span className="t-body">Launch on Startup</span>
+                <p className="t-meta" style={{ fontSize: "10px", color: "var(--text-muted)" }}>
+                  Starts W automatically in the system tray when Windows boots.
+                </p>
+              </div>
             </div>
-            <button
-              className={`settings-toggle ${autostartEnabled ? "settings-toggle--on" : ""}`}
-              onClick={handleAutostartToggle}
-              aria-label="Toggle launch on startup"
-            >
-              <span className="settings-toggle__knob" />
-            </button>
+            <TactileToggle
+              checked={autostartEnabled}
+              onChange={handleAutostartToggle}
+              ariaLabel="Toggle launch on startup"
+            />
           </div>
         </div>
 
@@ -159,7 +213,18 @@ export function DesktopSection() {
         <div className="desktop-card desktop-card--update">
           <div className="desktop-card__header">
             <div className="desktop-card__icon desktop-card__icon--update">
-              <ArrowDownCircle size={20} />
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.span
+                  key={phase}
+                  variants={ICON_BLUR_SWAP_VARIANTS}
+                  initial="initial"
+                  animate="animate"
+                  exit="exit"
+                  style={{ display: "inline-flex" }}
+                >
+                  {phase === "available" ? <Download size={20} /> : phase === "ready" ? <RefreshCw size={20} /> : <ArrowDownCircle size={20} />}
+                </motion.span>
+              </AnimatePresence>
             </div>
             <div>
               <span className="desktop-card__title">Software Updates</span>
@@ -167,40 +232,54 @@ export function DesktopSection() {
             </div>
           </div>
 
-          {phase === 'available' && (
+          {phase === "available" && (
             <p className="desktop-card__desc t-body" style={{ color: "var(--accent)" }}>
               A new version is available! Click below to download and install.
             </p>
           )}
 
-          {phase === 'ready' && (
+          {phase === "ready" && (
             <p className="desktop-card__desc t-body" style={{ color: "var(--accent)" }}>
               Update downloaded. Restart to apply.
             </p>
           )}
 
+          {phase === "error" && (
+            <p className="desktop-card__desc t-meta" role="alert" style={{ color: "var(--strike-red)" }}>
+              Update check failed. Verify network access to GitHub Releases and retry.
+            </p>
+          )}
+
           <div className="desktop-controls">
-            {phase === 'available' ? (
-              <button className="desktop-btn desktop-btn--accent" onClick={startUpdate}>
+            {phase === "available" ? (
+              <ProgressActionButton
+                className="desktop-btn desktop-btn--accent"
+                state="idle"
+                onClick={startUpdate}
+              >
                 <Download size={14} />
-                <span className="t-label">DOWNLOAD & INSTALL</span>
-              </button>
-            ) : phase === 'ready' ? (
-              <button className="desktop-btn desktop-btn--accent" onClick={reboot}>
+                <span className="t-label">DOWNLOAD &amp; INSTALL</span>
+              </ProgressActionButton>
+            ) : phase === "ready" ? (
+              <ProgressActionButton
+                className="desktop-btn desktop-btn--accent"
+                state="idle"
+                onClick={reboot}
+              >
                 <RefreshCw size={14} />
                 <span className="t-label">RESTART NOW</span>
-              </button>
+              </ProgressActionButton>
             ) : (
-              <button 
-                className="desktop-btn" 
+              <ProgressActionButton
+                className="desktop-btn"
+                state={updateButtonState}
+                busyLabel={phase === "downloading" ? "DOWNLOADING..." : "CHECKING..."}
+                errorLabel="RETRY CHECK"
                 onClick={handleCheckUpdate}
-                disabled={isChecking || phase === 'checking'}
               >
-                <RefreshCw size={14} className={(isChecking || phase === 'checking') ? 'spin-animation' : ''} />
-                <span className="t-label">
-                  {(isChecking || phase === 'checking') ? 'CHECKING...' : 'CHECK FOR UPDATES'}
-                </span>
-              </button>
+                <RefreshCw size={14} />
+                <span className="t-label">CHECK FOR UPDATES</span>
+              </ProgressActionButton>
             )}
           </div>
         </div>

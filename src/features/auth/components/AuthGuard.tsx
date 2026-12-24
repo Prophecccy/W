@@ -1,6 +1,7 @@
 import { ReactNode } from "react";
 import { Navigate, useLocation } from "react-router-dom";
 import { useAuthContext } from "../context";
+import { SkeletonCard } from "../../../shared/components/Skeleton/Skeleton";
 
 const TRANSPARENT_ROUTES = ["/sticky-canvas", "/widget", "/alarm-popup"];
 
@@ -17,8 +18,25 @@ export function AuthGuard({ children }: { children: ReactNode }) {
       return <div style={{ background: "transparent" }} />;
     }
     return (
-      <div style={{ height: "100vh", display: "flex", alignItems: "center", justifyContent: "center" }}>
-        <span className="t-meta">{isPendingOAuth ? "AUTHENTICATING CREDENTIALS..." : "LOADING APP..."}</span>
+      <div
+        role="status"
+        aria-live="polite"
+        style={{
+          height: "100dvh",
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          justifyContent: "center",
+          gap: "14px",
+          padding: "24px",
+        }}
+      >
+        <div style={{ width: "100%", maxWidth: "360px" }}>
+          <SkeletonCard rows={2} height={96} />
+        </div>
+        <span className="t-meta">
+          {isPendingOAuth ? "AUTHENTICATING CREDENTIALS..." : "LOADING APP..."}
+        </span>
       </div>
     );
   }

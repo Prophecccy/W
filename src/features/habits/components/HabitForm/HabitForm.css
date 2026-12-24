@@ -14,8 +14,34 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 32px;
+  gap: 16px;
+  margin-bottom: 24px;
   color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.habit-form__step-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 140px;
+}
+
+.habit-form__progress-track {
+  position: relative;
+  height: 4px;
+  width: 100%;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.habit-form__progress-fill {
+  position: absolute;
+  inset: 0;
+  background: var(--accent);
+  transform-origin: left center;
+  will-change: transform;
 }
 
 .habit-form__close {
@@ -110,12 +136,21 @@
   background: transparent;
   border: 1px solid var(--border-default);
   color: var(--text-secondary);
-  padding: 16px;
+  padding: 14px 16px;
   border-radius: 4px;
   text-align: left;
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: border-color 0.2s ease, background-color 0.2s ease, color 0.2s ease;
   font-family: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.habit-form__check {
+  flex-shrink: 0;
+  color: var(--accent);
 }
 
 .habit-form__radio-btn:hover {
@@ -162,12 +197,29 @@
 }
 
 .habit-form__footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 10;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-top: 48px;
-  padding-top: 24px;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 24px -24px -24px;
+  padding: 16px 24px max(20px, var(--safe-area-bottom));
   border-top: 1px solid var(--border-default);
+  background: rgba(12, 13, 18, 0.94);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.habit-form__footer-left {
+  display: flex;
+  align-items: center;
+}
+
+.habit-form__error--strong {
+  font-weight: 700;
 }
 
 .habit-form__btn {
@@ -311,9 +363,13 @@
   border-radius: 4px;
   text-align: left;
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: border-color 0.2s ease, background-color 0.2s ease, color 0.2s ease;
   font-family: inherit;
   font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .habit-form__radio-btn-compact:hover {
@@ -351,7 +407,11 @@
   font-family: inherit;
   font-size: 11px;
   text-align: center;
-  transition: all var(--transition-fast);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  transition: border-color var(--transition-fast), color var(--transition-fast), background-color var(--transition-fast);
 }
 
 .habit-form__duration-preset-btn:hover {
@@ -401,6 +461,7 @@
 }
 
 .habit-form__day-btn {
+  position: relative;
   flex: 1;
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
@@ -411,7 +472,57 @@
   font-family: inherit;
   font-size: 13px;
   text-align: center;
-  transition: all var(--transition-fast);
+  transition: border-color var(--transition-fast), color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.habit-form__day-dot {
+  position: absolute;
+  bottom: 3px;
+  left: 50%;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+  transform: translateX(-50%);
+}
+
+@media (max-width: 768px) {
+  .habit-form {
+    padding: 16px;
+  }
+
+  .habit-form--wide .habit-form__step--appearance,
+  .habit-form__step--appearance {
+    height: auto;
+    min-height: 260px;
+  }
+
+  .habit-form__metric-fields {
+    grid-template-columns: 1fr;
+  }
+
+  .habit-form__duration-presets {
+    grid-template-columns: repeat(3, 1fr);
+  }
+
+  .habit-form__radio-btn,
+  .habit-form__radio-btn-compact,
+  .habit-form__day-btn,
+  .habit-form__btn,
+  .habit-form__duration-preset-btn,
+  .habit-form__close {
+    min-height: 44px;
+  }
+
+  .habit-form__footer {
+    margin: 20px -16px -16px;
+    padding: 14px 16px max(18px, var(--safe-area-bottom));
+  }
+
+  .habit-form__error {
+    order: -1;
+    width: 100%;
+  }
 }
 
 .habit-form__day-btn:hover {

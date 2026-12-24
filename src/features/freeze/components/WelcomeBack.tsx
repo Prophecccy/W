@@ -1,7 +1,17 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, MouseEvent } from "react";
+import { motion } from "framer-motion";
 import { Snowflake, Play, Calendar, ArrowRight, X, Minus } from "lucide-react";
 import { isTauri } from "../../../shared/utils/tauri";
 import { deactivateFreeze } from "../services/freezeService";
+import { TextDecode } from "../../../shared/components/TextDecode/TextDecode";
+import { OdometerNumber } from "../../../shared/components/OdometerNumber/OdometerNumber";
+import { MagneticButton } from "../../../shared/components/MagneticButton/MagneticButton";
+import {
+  ProgressActionButton,
+  ProgressActionState,
+} from "../../../shared/components/ProgressActionButton/ProgressActionButton";
+import { useToast } from "../../../shared/components/Toast/Toast";
+import { MASK_REVEAL_VARIANTS } from "../../../shared/constants/motion";
 import "./WelcomeBack.css";
 
 interface WelcomeBackProps {
@@ -12,72 +22,94 @@ interface WelcomeBackProps {
 
 export function WelcomeBack({ frozenSince, today, onResume }: WelcomeBackProps) {
   const [resuming, setResuming] = useState(false);
+  const [actionState, setActionState] = useState<ProgressActionState>("idle");
   const [appWindow, setAppWindow] = useState<any>(null);
+  const { showToast } = useToast();
+  const inTauri = isTauri();
 
   useEffect(() => {
-    if (isTauri()) {
-      import("@tauri-apps/api/webviewWindow").then(({ getCurrentWebviewWindow }) => {
-        setAppWindow(getCurrentWebviewWindow());
-      }).catch(console.error);
+    if (inTauri) {
+      import("@tauri-apps/api/webviewWindow")
+        .then(({ getCurrentWebviewWindow }) => {
+          setAppWindow(getCurrentWebviewWindow());
+        })
+        .catch(console.error);
     }
-  }, []);
+  }, [inTauri]);
 
   const frozenDays = calculateFrozenDays(frozenSince, today);
 
   const handleResume = async () => {
+    if (resuming) return;
     setResuming(true);
+    setActionState("busy");
     try {
       await deactivateFreeze();
+      setActionState("success");
       onResume();
     } catch (err) {
       console.error("Failed to deactivate freeze:", err);
+      setActionState("error");
       setResuming(false);
+      showToast("[ FAILED TO RESUME HABITS — RETRY ]");
     }
   };
 
-  const handleDrag = (e: React.MouseEvent) => {
-    if (e.button === 0 && appWindow) { // Left click only
+  const handleDrag = (e: MouseEvent) => {
+    if (e.button === 0 && appWindow) {
       appWindow.startDragging();
     }
   };
 
   return (
     <div className="welcome-back" data-tauri-drag-region onMouseDown={handleDrag}>
-      <header className="welcome-back__header" data-tauri-drag-region onMouseDown={handleDrag}>
-        <div 
-          className="welcome-back__controls" 
-          data-tauri-drag-region="false"
-          onMouseDown={(e) => e.stopPropagation()}
-        >
-          <button 
-            className="welcome-back__control-btn" 
-            onClick={() => appWindow && appWindow.minimize()}
-            title="Minimize"
+      {inTauri && (
+        <header className="welcome-back__header" data-tauri-drag-region onMouseDown={handleDrag}>
+          <div
+            className="welcome-back__controls"
+            data-tauri-drag-region="false"
+            onMouseDown={(e) => e.stopPropagation()}
           >
-            <Minus size={14} />
-          </button>
-          <button 
-            className="welcome-back__control-btn welcome-back__control-btn--close" 
-            onClick={() => appWindow && appWindow.close()}
-            title="Close"
-          >
-            <X size={14} />
-          </button>
-        </div>
-      </header>
+            <button
+              type="button"
+              className="welcome-back__control-btn"
+              onClick={() => appWindow && appWindow.minimize()}
+              title="Minimize"
+              aria-label="Minimize window"
+            >
+              <Minus size={14} />
+            </button>
+            <button
+              type="button"
+              className="welcome-back__control-btn welcome-back__control-btn--close"
+              onClick={() => appWindow && appWindow.close()}
+              title="Close"
+              aria-label="Close window"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        </header>
+      )}
 
-      <div 
-        className="welcome-back__container" 
+      <motion.div
+        className="welcome-back__container"
         data-tauri-drag-region="false"
         onMouseDown={(e) => e.stopPropagation()}
+        variants={MASK_REVEAL_VARIANTS}
+        initial="hidden"
+        animate="visible"
+        exit="exit"
       >
         {/* Frost icon */}
-        <div className="welcome-back__icon-ring">
+        <div className="welcome-back__icon-ring" aria-hidden="true">
           <Snowflake size={40} strokeWidth={1.5} />
         </div>
 
-        <h1 className="t-display welcome-back__title">[ WELCOME BACK ]</h1>
-        <p className="t-body welcome-back__subtitle">
+        <h1 className="t-display welcome-back__title">
+          <TextDecode text="[ WELCOME BACK ]" duration={340} />
+        </h1>
+        <p className="t-body welcome-back__subtitle prose-measure">
           Your habits were automatically paused while you were away.
           <br />
           No strikes were added during this time.
@@ -86,34 +118,49 @@ export function WelcomeBack({ frozenSince, today, onResume }: WelcomeBackProps) 
         {/* Frozen range */}
         <div className="welcome-back__range">
           <div className="welcome-back__range-item">
-            <Calendar size={14} strokeWidth={1.5} />
+            <Calendar size={14} strokeWidth={1.5} aria-hidden="true" />
             <span className="t-data">{formatDisplayDate(frozenSince)}</span>
           </div>
-          <ArrowRight size={14} className="welcome-back__range-arrow" />
+          <ArrowRight size={14} className="welcome-back__range-arrow" aria-hidden="true" />
           <div className="welcome-back__range-item">
-            <Calendar size={14} strokeWidth={1.5} />
+            <Calendar size={14} strokeWidth={1.5} aria-hidden="true" />
             <span className="t-data">{formatDisplayDate(today)}</span>
           </div>
         </div>
 
         <p className="t-meta welcome-back__days">
-          {frozenDays} DAY{frozenDays !== 1 ? "S" : ""} FROZEN
+          <OdometerNumber value={frozenDays} /> DAY{frozenDays !== 1 ? "S" : ""} FROZEN
         </p>
 
         {/* Resume button */}
-        <button
-          className="welcome-back__resume"
-          onClick={handleResume}
-          disabled={resuming}
-        >
-          <Play size={16} strokeWidth={2} />
-          <span>{resuming ? "RESUMING..." : "[ RESUME ALL HABITS ]"}</span>
-        </button>
+        {actionState !== "idle" ? (
+          <ProgressActionButton
+            state={actionState}
+            busyLabel="RESUMING..."
+            successLabel="RESUMED"
+            errorLabel="[ RETRY RESUME ]"
+            className="welcome-back__resume"
+            onClick={handleResume}
+            disabled={resuming}
+          >
+            <Play size={16} strokeWidth={2} />
+            <span>[ RESUME ALL HABITS ]</span>
+          </ProgressActionButton>
+        ) : (
+          <MagneticButton
+            className="welcome-back__resume"
+            onClick={handleResume}
+            strength={5}
+          >
+            <Play size={16} strokeWidth={2} aria-hidden="true" />
+            <span>[ RESUME ALL HABITS ]</span>
+          </MagneticButton>
+        )}
 
         <p className="t-meta welcome-back__hint">
           ALL SCHEDULED HABITS WILL BE ACTIVE AGAIN
         </p>
-      </div>
+      </motion.div>
     </div>
   );
 }

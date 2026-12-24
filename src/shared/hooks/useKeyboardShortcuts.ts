@@ -50,7 +50,7 @@ export function useKeyboardShortcuts(
       if (isLockedRef.current) return;
 
       // Ctrl+K → Command Palette
-      if ((e.ctrlKey || e.metaKey) && e.key === "k") {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         toggleRef.current();
         return;
@@ -62,6 +62,9 @@ export function useKeyboardShortcuts(
         navigate("/manual");
         return;
       }
+
+      // Ignore modified key combinations before single-key shortcuts
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
 
       // Skip single-key shortcuts if user is typing
       if (isTyping()) return;
@@ -86,10 +89,21 @@ export function useKeyboardShortcuts(
           e.preventDefault();
           newItemRef.current?.();
           break;
-        case " ": // Space key
+        case " ": { // Space key
+          const active = document.activeElement;
+          const activeTag = active?.tagName.toLowerCase();
+          if (
+            activeTag === "button" ||
+            activeTag === "a" ||
+            active?.getAttribute("role") === "button" ||
+            active?.closest?.('button, a, [role="button"]')
+          ) {
+            return;
+          }
           e.preventDefault();
           quickCompleteRef.current?.();
           break;
+        }
       }
     };
 

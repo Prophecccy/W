@@ -1,10 +1,16 @@
 import { useState, useEffect, useRef } from "react";
 import { useOutletContext } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
-import { SPRING_MODAL } from "../../../shared/constants/motion";
+import { ListTodo, ChevronUp, ChevronDown } from "lucide-react";
+import { ELASTIC_PILL_TRANSITION, ICON_BLUR_SWAP_VARIANTS, SHEET_MOBILE_VARIANTS, SPRING_LAYOUT, SPRING_MODAL } from "../../../shared/constants/motion";
+import { useDeviceContext } from "../../../shared/hooks/useDeviceContext";
+import { useScrollMemory } from "../../../shared/hooks/useScrollMemory";
+import { SkeletonCard } from "../../../shared/components/Skeleton/Skeleton";
+import { EmptyState } from "../../../shared/components/EmptyState/EmptyState";
 import { Todo } from "../types";
 import { HabitGroup } from "../../habits/types";
-import { getTodos, getCompletedTodos, completeTodo, completeNumberedTodoFull, incrementNumberedTodo, deleteTodo } from "../services/todoService";
+import { getTodos, getCompletedTodos, completeTodo, completeNumberedTodoFull, incrementNumberedTodo, deleteTodo, toggleSubTodo } from "../services/todoService";
+import { applySubTodoToggle, canCompleteParentTodo, hasSubTodos } from "../utils/subtodoUtils";
 import { getGroups } from "../../habits/services/groupService";
 import { HabitGroupHeader } from "../../habits/components/HabitGroupHeader/HabitGroupHeader";
 import { TodoCard } from "./TodoCard/TodoCard";
@@ -19,6 +25,8 @@ type LayoutMode = 'default' | 'grouped';
 
 export function TodosPage() {
   const { userDoc } = useOutletContext<{ userDoc: any }>();
+  const { isMobile } = useDeviceContext();
+  const scrollMem = useScrollMemory<HTMLDivElement>('todos-page');
   const [activeTodos, setActiveTodos] = useState<Todo[]>([]);
   const [completedTodos, setCompletedTodos] = useState<Todo[]>([]);
   const [groups, setGroups] = useState<HabitGroup[]>([]);
@@ -154,6 +162,9 @@ export function TodosPage() {
       // Optimistic update
       const completedTodo = updatedTodo || activeTodos.find(t => t.id === todoId);
       if (completedTodo) {
+        if (!canCompleteParentTodo(completedTodo)) {
+          return;
+        }
         setActiveTodos(prev => prev.filter(t => t.id !== todoId));
         setCompletedTodos(prev => [{...completedTodo, status: "done", completedAt: Date.now()}, ...prev]);
         
@@ -174,6 +185,43 @@ export function TodosPage() {
       console.error(e);
       skipNextRefresh.current = false;
       loadData(true); // revert silently or update
+    }
+  };
+
+  const handleToggleSubTodo = async (todoId: string, subtodoId: string) => {
+    const todo = activeTodos.find(t => t.id === todoId);
+    if (!todo) return;
+
+    const preview = applySubTodoToggle(todo, subtodoId);
+    if (!preview.ok) return;
+
+    const optimisticTodo: Todo = {
+      ...todo,
+      subtodos: preview.subtodos,
+      updatedAt: Date.now(),
+      ...(preview.shouldCompleteParent ? { status: "done", completedAt: Date.now() } : {}),
+    };
+
+    if (preview.shouldCompleteParent) {
+      setActiveTodos(prev => prev.filter(t => t.id !== todoId));
+      setCompletedTodos(prev => [optimisticTodo, ...prev]);
+      setUndoTodo(optimisticTodo);
+      setShowUndoToast(true);
+    } else {
+      setActiveTodos(prev => prev.map(t => (t.id === todoId ? optimisticTodo : t)));
+    }
+
+    try {
+      skipNextRefresh.current = true;
+      const res = await toggleSubTodo(todoId, subtodoId);
+      if (!res.ok) {
+        skipNextRefresh.current = false;
+        loadData(true);
+      }
+    } catch (e) {
+      console.error("Failed to toggle sub-todo:", e);
+      skipNextRefresh.current = false;
+      loadData(true);
     }
   };
 
@@ -265,7 +313,7 @@ export function TodosPage() {
        // Toggle description expansion
        setExpandedTodoIds(prev => ({
          ...prev,
-         [todoId]: !prev[todoId]
+         [todoId]: !(prev[todoId] ?? hasSubTodos(todo))
        }));
     }
   };
@@ -276,68 +324,96 @@ export function TodosPage() {
 
 
 
+  const modalMotionProps = isMobile
+    ? { variants: SHEET_MOBILE_VARIANTS, initial: "hidden", animate: "visible", exit: "exit" }
+    : {
+        initial: { scale: 0.95, y: -10, opacity: 0 },
+        animate: { scale: 1, y: 0, opacity: 1 },
+        exit: { scale: 0.96, y: -8, opacity: 0 },
+        transition: SPRING_MODAL,
+      };
+
+  const handleLayoutChange = (mode: LayoutMode) => {
+    scrollMem.save();
+    setLayoutMode(mode);
+    scrollMem.restore();
+  };
+
   return (
-    <div className="todos-page" style={{ 
-      height: "100%", 
-      display: "flex", 
-      flexDirection: "column", 
-      alignItems: "stretch",
-      overflow: "hidden" 
-    }}>
+    <div className="todos-page">
       <header className="todos-page__header">
-        <div className="habits-page__layout-toggle">
-          <button 
+        <div className="habits-page__layout-toggle" role="tablist" aria-label="Todos layout mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={layoutMode === 'default'}
             className={`t-label preset-btn ${layoutMode === 'default' ? 'preset-btn--active' : ''}`}
-            onClick={() => setLayoutMode('default')}
+            onClick={() => handleLayoutChange('default')}
           >
-            <LucideIcon name="List" size={16} /> DEFAULT
+            {layoutMode === 'default' && (
+              <motion.span
+                layoutId="todos-layout-pill"
+                className="preset-btn__pill"
+                transition={ELASTIC_PILL_TRANSITION}
+              />
+            )}
+            <span className="preset-btn__label">
+              <LucideIcon name="List" size={16} /> DEFAULT
+            </span>
           </button>
-          <button 
+          <button
+            type="button"
+            role="tab"
+            aria-selected={layoutMode === 'grouped'}
             className={`t-label preset-btn ${layoutMode === 'grouped' ? 'preset-btn--active' : ''}`}
-            onClick={() => setLayoutMode('grouped')}
+            onClick={() => handleLayoutChange('grouped')}
           >
-            <LucideIcon name="Folder" size={16} /> GROUPED
+            {layoutMode === 'grouped' && (
+              <motion.span
+                layoutId="todos-layout-pill"
+                className="preset-btn__pill"
+                transition={ELASTIC_PILL_TRANSITION}
+              />
+            )}
+            <span className="preset-btn__label">
+              <LucideIcon name="Folder" size={16} /> GROUPED
+            </span>
           </button>
         </div>
-        <button 
-          className="btn-action btn-action--secondary todos-page__action-btn" 
+        <button
+          type="button"
+          className="btn-action btn-action--secondary todos-page__action-btn"
           onClick={() => setIsGroupManagerOpen(true)}
         >
           [ GROUPS ]
         </button>
-        <button 
-          className="btn-action btn-action--primary todos-page__action-btn" 
+        <button
+          type="button"
+          className="btn-action btn-action--primary todos-page__action-btn"
           onClick={() => setIsFormOpen(true)}
         >
           [ + NEW TODO ]
         </button>
       </header>
 
-      <div className="todos-page__content">
+      <div className="todos-page__content" ref={scrollMem.ref}>
         {isLoading ? (
-          <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center" }}>
-            <div className="t-meta" style={{ color: "var(--text-muted)" }}>...</div>
+          <div className="todos-page__loading" role="status" aria-busy="true" aria-label="Loading todos">
+            <SkeletonCard rows={2} height={84} />
+            <SkeletonCard rows={2} height={84} />
+            <SkeletonCard rows={2} height={84} />
           </div>
         ) : (
           <>
             {currentTodos.length === 0 ? (
-              <div className="todos-empty-wrapper" style={{ 
-                flex: 1, 
-                display: "flex", 
-                alignItems: "center", 
-                justifyContent: "center", 
-                width: "100%" 
-              }}>
-                <div className="t-meta" style={{ 
-                  color: "var(--text-muted)", 
-                  padding: "48px", 
-                  textAlign: "center", 
-                  border: "1px dashed var(--border-subtle)",
-                  width: "100%",
-                  maxWidth: "800px"
-                }}>
-                  [ NO ACTIVE TODOS ]
-                </div>
+              <div className="todos-empty-wrapper">
+                <EmptyState
+                  icon={<ListTodo size={22} strokeWidth={1.6} />}
+                  title="NO ACTIVE TODOS"
+                  description="Capture a single action, numbered repetition target, or multi-step goal."
+                  actionLabel="[ + NEW TODO ]"
+                  onAction={() => setIsFormOpen(true)}
+                />
               </div>
             ) : (
               <div style={{ maxWidth: "800px", margin: "0 auto", width: "100%", display: "flex", flexDirection: "column" }}>
@@ -352,8 +428,9 @@ export function TodosPage() {
                           onClick={() => handleCardClick(todo.id)}
                           onDelete={() => handleDelete(todo.id)}
                           onEdit={() => handleEdit(todo)}
-                          onToggleExpand={() => setExpandedTodoIds(prev => ({ ...prev, [todo.id]: !prev[todo.id] }))}
-                          expanded={!!expandedTodoIds[todo.id]}
+                          onToggleExpand={() => setExpandedTodoIds(prev => ({ ...prev, [todo.id]: !(prev[todo.id] ?? hasSubTodos(todo)) }))}
+                          expanded={expandedTodoIds[todo.id] ?? hasSubTodos(todo)}
+                          onToggleSubTodo={(subtodoId) => handleToggleSubTodo(todo.id, subtodoId)}
                           dailyResetTime={userDoc?.settings?.dailyResetTime}
                         />
                       ))}
@@ -375,8 +452,9 @@ export function TodosPage() {
                                   onClick={() => handleCardClick(todo.id)}
                                   onDelete={() => handleDelete(todo.id)}
                                   onEdit={() => handleEdit(todo)}
-                                  onToggleExpand={() => setExpandedTodoIds(prev => ({ ...prev, [todo.id]: !prev[todo.id] }))}
-                                  expanded={!!expandedTodoIds[todo.id]}
+                                  onToggleExpand={() => setExpandedTodoIds(prev => ({ ...prev, [todo.id]: !(prev[todo.id] ?? hasSubTodos(todo)) }))}
+                                  expanded={expandedTodoIds[todo.id] ?? hasSubTodos(todo)}
+                          onToggleSubTodo={(subtodoId) => handleToggleSubTodo(todo.id, subtodoId)}
                                   dailyResetTime={userDoc?.settings?.dailyResetTime}
                                 />
                               ))}
@@ -400,8 +478,9 @@ export function TodosPage() {
                                     onClick={() => handleCardClick(todo.id)}
                                     onDelete={() => handleDelete(todo.id)}
                                     onEdit={() => handleEdit(todo)}
-                                    onToggleExpand={() => setExpandedTodoIds(prev => ({ ...prev, [todo.id]: !prev[todo.id] }))}
-                                    expanded={!!expandedTodoIds[todo.id]}
+                                    onToggleExpand={() => setExpandedTodoIds(prev => ({ ...prev, [todo.id]: !(prev[todo.id] ?? hasSubTodos(todo)) }))}
+                                    expanded={expandedTodoIds[todo.id] ?? hasSubTodos(todo)}
+                          onToggleSubTodo={(subtodoId) => handleToggleSubTodo(todo.id, subtodoId)}
                                     dailyResetTime={userDoc?.settings?.dailyResetTime}
                                   />
                                 ))}
@@ -428,8 +507,9 @@ export function TodosPage() {
                              onClick={() => handleCardClick(todo.id)}
                              onDelete={() => handleDelete(todo.id)}
                              onEdit={() => handleEdit(todo)}
-                             onToggleExpand={() => setExpandedTodoIds(prev => ({ ...prev, [todo.id]: !prev[todo.id] }))}
-                             expanded={!!expandedTodoIds[todo.id]}
+                             onToggleExpand={() => setExpandedTodoIds(prev => ({ ...prev, [todo.id]: !(prev[todo.id] ?? hasSubTodos(todo)) }))}
+                             expanded={expandedTodoIds[todo.id] ?? hasSubTodos(todo)}
+                          onToggleSubTodo={(subtodoId) => handleToggleSubTodo(todo.id, subtodoId)}
                              dailyResetTime={userDoc?.settings?.dailyResetTime}
                            />
                          ))}
@@ -440,32 +520,55 @@ export function TodosPage() {
 
                   {completedTodos.length > 0 && (
                     <section style={{ borderTop: "1px solid var(--border-default)", paddingTop: "16px", marginBottom: "32px" }}>
-                      <button 
+                      <button
+                        type="button"
+                        aria-expanded={showCompleted}
                         onClick={() => setShowCompleted(!showCompleted)}
-                        style={{ background: "none", border: "none", color: "var(--text-muted)", display: "flex", alignItems: "center", gap: "8px", cursor: "pointer", width: "100%" }}
-                        className="t-label"
+                        className="todos-completed-toggle t-label"
                       >
-                        <LucideIcon name={showCompleted ? "ChevronUp" : "ChevronDown"} size={16} />
+                        <AnimatePresence mode="wait" initial={false}>
+                          <motion.span
+                            key={showCompleted ? "up" : "down"}
+                            variants={ICON_BLUR_SWAP_VARIANTS}
+                            initial="initial"
+                            animate="animate"
+                            exit="exit"
+                            className="todos-completed-chevron"
+                            aria-hidden="true"
+                          >
+                            {showCompleted ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                          </motion.span>
+                        </AnimatePresence>
                         [ COMPLETED ({completedTodos.length}) ]
-                        <span style={{ marginLeft: "auto", opacity: 0.5 }}>AUTO-PURGES AFTER 50</span>
+                        <span className="todos-completed-meta">AUTO-PURGES AFTER 50</span>
                       </button>
 
-                      {showCompleted && (
-                         <div style={{ display: "flex", flexDirection: "column", gap: "8px", marginTop: "16px", opacity: 0.7 }}>
-                           {completedTodos.map(todo => (
-                             <div 
-                               key={todo.id} 
-                               style={{ display: "flex", alignItems: "center", gap: "12px", padding: "12px", border: "1px solid var(--border-subtle)", borderRadius: "4px", cursor: "pointer" }}
-                               onClick={() => handleReactivateCompleted(todo)}
-                               title="Click to reactivate todo"
-                             >
-                               <LucideIcon name="RefreshCw" size={16} style={{ color: "var(--text-muted)", opacity: 0.7 }} />
-                               <span className="t-body" style={{ textDecoration: "line-through", color: "var(--text-muted)", flex: 1 }}>{todo.title}</span>
-                               <span className="t-meta" style={{ color: "var(--text-muted)", fontSize: "10px" }}>[ REACTIVATE ]</span>
-                             </div>
-                           ))}
-                         </div>
-                      )}
+                      <AnimatePresence initial={false}>
+                        {showCompleted && (
+                          <motion.div
+                            key="completed-list"
+                            className="todos-completed-list"
+                            initial={{ opacity: 0, height: 0 }}
+                            animate={{ opacity: 1, height: "auto" }}
+                            exit={{ opacity: 0, height: 0 }}
+                            transition={SPRING_LAYOUT}
+                          >
+                            {completedTodos.map(todo => (
+                              <button
+                                key={todo.id}
+                                type="button"
+                                className="todos-completed-item"
+                                onClick={() => handleReactivateCompleted(todo)}
+                                title="Click to reactivate todo"
+                              >
+                                <LucideIcon name="RefreshCw" size={16} style={{ color: "var(--text-muted)", opacity: 0.7 }} />
+                                <span className="t-body todos-completed-title">{todo.title}</span>
+                                <span className="t-meta todos-completed-cta">[ REACTIVATE ]</span>
+                              </button>
+                            ))}
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
                     </section>
                   )}
                 </div>
@@ -488,13 +591,10 @@ export function TodosPage() {
               setTodoToEdit(undefined);
             }}
           >
-            <motion.div 
+            <motion.div
               className="habits-modal-content"
               style={{ maxWidth: "680px", width: "100%", padding: 0, background: "transparent", border: "none", boxShadow: "none" }}
-              initial={{ scale: 0.95, y: -10, opacity: 0 }}
-              animate={{ scale: 1, y: 0, opacity: 1 }}
-              exit={{ scale: 0.96, y: -8, opacity: 0 }}
-              transition={SPRING_MODAL}
+              {...modalMotionProps}
               onClick={(e) => e.stopPropagation()}
             >
               <TodoForm 
@@ -522,13 +622,10 @@ export function TodosPage() {
             transition={{ duration: 0.15 }}
             onClick={() => setIsGroupManagerOpen(false)}
           >
-            <motion.div 
+            <motion.div
               className="habits-modal-content"
               style={{ padding: "24px", background: "var(--bg-elevated)", borderRadius: "8px", maxWidth: "600px", width: "100%", maxHeight: "90vh", overflowY: "auto", border: "1px solid var(--border-subtle)" }}
-              initial={{ scale: 0.95, y: -10, opacity: 0 }}
-              animate={{ scale: 1, y: 0, opacity: 1 }}
-              exit={{ scale: 0.96, y: -8, opacity: 0 }}
-              transition={SPRING_MODAL}
+              {...modalMotionProps}
               onClick={e => e.stopPropagation()}
             >
               <GroupManager onClose={() => setIsGroupManagerOpen(false)} />

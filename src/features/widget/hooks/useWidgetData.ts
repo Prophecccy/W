@@ -1,9 +1,9 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { db, collection, query, where, onSnapshot, doc, getDoc, orderBy } from '../../../shared/config/firebase';
 import { useAuthContext } from '../../auth/context';
 import { Habit, HabitLog } from '../../habits/types';
 import { User } from '../../../shared/types';
-import { getToday, getWeekStart, getPeriodStart, isMultiDayMetric, getTotalInRange } from '../../../shared/utils/dateUtils';
+import { getToday, getWeekStart, getPeriodStart, isMultiDayMetric, getTotalInRange, subtractDays } from '../../../shared/utils/dateUtils';
 import { completeHabit as completeHabitLog, uncompleteHabit as uncompleteHabitLog } from '../../habits/services/logService';
 import { isHabitScheduledToday, isHabitResting, isHabitWithinActiveWindow } from '../../habits/utils/scheduleEngine';
 import { isTauri } from '../../../shared/utils/tauri';
@@ -33,7 +33,7 @@ export function useWidgetData(): WidgetData {
   const { user } = useAuthContext();
   const [habits, setHabits] = useState<Habit[]>([]);
   const [todayLog, setTodayLog] = useState<HabitLog | null>(null);
-  const [periodLogs, setPeriodLogs] = useState<HabitLog[]>([]);
+  const [streakLogs, setStreakLogs] = useState<HabitLog[]>([]);
   const [userDoc, setUserDoc] = useState<User | null>(null);
   
   const [userLoading, setUserLoading] = useState(true);
@@ -46,22 +46,21 @@ export function useWidgetData(): WidgetData {
     return getToday(undefined, cachedTime);
   });
 
-  const [refreshTrigger, setRefreshTrigger] = useState(0);
-
   // Active Multi-Channel Sync & Fast Reconciliation Loop
   useEffect(() => {
     if (!user) return;
+    const currentUid = user.uid;
     let active = true;
     let unsubTauriEvents: (() => void)[] = [];
 
-    // 1. Direct local reconciliation function
+    // 1. Direct local reconciliation function (does NOT tear down onSnapshot listeners)
     const reconcileLocalState = async () => {
       try {
-        const logRef = doc(db, 'users', user.uid, 'logs', today);
+        const logRef = doc(db, 'users', currentUid, 'logs', today);
         const snap = await getDoc(logRef);
         if (!active) return;
         if (snap.exists()) {
-          const freshLog = { date: today, uid: user.uid, ...snap.data() } as HabitLog;
+          const freshLog = { date: today, uid: currentUid, ...snap.data() } as HabitLog;
           setTodayLog((prev) => {
             const prevStr = JSON.stringify(prev?.habits || {});
             const freshStr = JSON.stringify(freshLog.habits || {});
@@ -70,6 +69,8 @@ export function useWidgetData(): WidgetData {
             }
             return prev;
           });
+        } else {
+          setTodayLog(null);
         }
       } catch (err) {
         console.error("Widget local reconciliation error:", err);
@@ -78,7 +79,6 @@ export function useWidgetData(): WidgetData {
 
     // 2. DOM CustomEvent listener for intra-window or dispatched sync
     const handleSyncEvent = () => {
-      setRefreshTrigger((prev) => prev + 1);
       reconcileLocalState();
     };
 
@@ -86,7 +86,7 @@ export function useWidgetData(): WidgetData {
       window.addEventListener("w:data-synced", handleSyncEvent);
     }
 
-    // 3. Setup cross-window Tauri IPC listeners
+    // 3. Setup cross-window Tauri IPC listeners (targeted reconciliation only)
     async function setupTauriListeners() {
       if (!isTauri()) return;
       try {
@@ -94,30 +94,27 @@ export function useWidgetData(): WidgetData {
         if (!active) return;
 
         const unHabit = await listen("widget-habit-updated", () => {
-          setRefreshTrigger((prev) => prev + 1);
-          reconcileLocalState();
-        });
-
-        const unTodo = await listen("widget-todo-updated", () => {
-          setRefreshTrigger((prev) => prev + 1);
           reconcileLocalState();
         });
 
         const unDataSynced = await listen("w_data_synced", () => {
-          setRefreshTrigger((prev) => prev + 1);
           reconcileLocalState();
         });
 
-        const unLocalWrite = await listen("w_localdb_write", () => {
-          setRefreshTrigger((prev) => prev + 1);
-          reconcileLocalState();
+        const unLocalWrite = await listen<{ path?: string }>("w_localdb_write", (event) => {
+          const p = event.payload?.path;
+          const userRoot = `users/${currentUid}`;
+          const logsColPath = `users/${currentUid}/logs`;
+          const todayLogPath = `users/${currentUid}/logs/${today}`;
+          if (!p || p === userRoot || p === logsColPath || p === todayLogPath) {
+            reconcileLocalState();
+          }
         });
 
         if (active) {
-          unsubTauriEvents = [unHabit, unTodo, unDataSynced, unLocalWrite];
+          unsubTauriEvents = [unHabit, unDataSynced, unLocalWrite];
         } else {
           unHabit();
-          unTodo();
           unDataSynced();
           unLocalWrite();
         }
@@ -177,7 +174,11 @@ export function useWidgetData(): WidgetData {
 
   // Listen to habits
   useEffect(() => {
-    if (!user) return;
+    if (!user) {
+      setHabits([]);
+      setHabitsLoading(false);
+      return;
+    }
 
     const habitsRef = collection(db, 'users', user.uid, 'habits');
     const q = query(habitsRef, where('isActive', '==', true));
@@ -194,11 +195,15 @@ export function useWidgetData(): WidgetData {
     });
 
     return unsub;
-  }, [user, today, refreshTrigger]);
+  }, [user, today]);
 
   // Listen to today's log
   useEffect(() => {
-    if (!user) return;
+    if (!user) {
+      setTodayLog(null);
+      setLogLoading(false);
+      return;
+    }
 
     const logRef = doc(db, 'users', user.uid, 'logs', today);
     const unsub = onSnapshot(logRef, (snap) => {
@@ -214,41 +219,63 @@ export function useWidgetData(): WidgetData {
     });
 
     return unsub;
-  }, [user, today, refreshTrigger]);
+  }, [user, today]);
 
-  useEffect(() => {
-    if (!user) return;
-
+  const periodMinStart = useMemo(() => {
     const weeklyResetDay = userDoc?.settings?.weeklyResetDay ?? 1;
     let minStart = getWeekStart(today, weeklyResetDay);
     for (const h of habits) {
       const start = getPeriodStart(h, today, weeklyResetDay);
       if (start < minStart) minStart = start;
     }
+    return minStart;
+  }, [habits, today, userDoc?.settings?.weeklyResetDay]);
+
+  // Dedicated history window covering both period progress and global streak (fixes Monday 1-day truncation)
+  const historyWindowStart = useMemo(() => {
+    const streakStart = subtractDays(today, 365);
+    return periodMinStart < streakStart ? periodMinStart : streakStart;
+  }, [today, periodMinStart]);
+
+  useEffect(() => {
+    if (!user) {
+      setStreakLogs([]);
+      setPeriodLoading(false);
+      return;
+    }
 
     const logsRef = collection(db, 'users', user.uid, 'logs');
     const q = query(
       logsRef,
-      where('date', '>=', minStart),
+      where('date', '>=', historyWindowStart),
       where('date', '<=', today),
       orderBy('date', 'asc')
     );
 
     const unsub = onSnapshot(q, (snap) => {
       const data = snap.docs.map((d: any) => d.data() as HabitLog);
-      setPeriodLogs(data);
+      setStreakLogs(data);
       setPeriodLoading(false);
     }, (err) => {
-      console.error("Period logs listener error:", err);
+      console.error("Period/streak logs listener error:", err);
       setPeriodLoading(false);
     });
 
     return unsub;
-  }, [user, habits, today, userDoc?.settings?.weeklyResetDay, userDoc?.settings?.dailyResetTime, refreshTrigger]);
+  }, [user, today, historyWindowStart]);
+
+  const periodLogs = useMemo(
+    () => streakLogs.filter((l) => l.date >= periodMinStart),
+    [streakLogs, periodMinStart]
+  );
 
   // Listen to user doc (strikes, freeze, wallpapers)
   useEffect(() => {
-    if (!user) return;
+    if (!user) {
+      setUserDoc(null);
+      setUserLoading(false);
+      return;
+    }
 
     const userRef = doc(db, 'users', user.uid);
     const unsub = onSnapshot(userRef, (snap) => {
@@ -258,6 +285,8 @@ export function useWidgetData(): WidgetData {
         if (typeof window !== "undefined" && data?.settings?.dailyResetTime) {
           localStorage.setItem("w_daily_reset_time", data.settings.dailyResetTime);
         }
+      } else {
+        setUserDoc(null);
       }
       setUserLoading(false);
     }, (err) => {
@@ -353,8 +382,8 @@ export function useWidgetData(): WidgetData {
 
   const totalScheduled = scheduledHabits.length;
 
-  // Global streak
-  const globalStreak = calculateGlobalStreak(habits, periodLogs, userDoc?.settings?.weeklyResetDay ?? 1, userDoc?.settings?.dailyResetTime);
+  // Global streak (uses full dedicated streak history window)
+  const globalStreak = calculateGlobalStreak(habits, streakLogs, userDoc?.settings?.weeklyResetDay ?? 1, userDoc?.settings?.dailyResetTime);
 
   const weeklyCompletions = periodLogs.reduce((acc, log) => {
     const weeklyResetDay = userDoc?.settings?.weeklyResetDay ?? 1;
@@ -371,7 +400,7 @@ export function useWidgetData(): WidgetData {
     return acc + completionsInLog;
   }, 0);
 
-  const completeHabit = useCallback(async (habitId: string) => {
+  const completeHabit = useCallback(async (habitId: string, increment = 1) => {
     if (!user) return;
     if (userDoc?.freeze?.active) {
       console.warn("Widget is frozen. Habit completion is disabled.");
@@ -383,7 +412,7 @@ export function useWidgetData(): WidgetData {
       return;
     }
     try {
-      await completeHabitLog(habitId, 1, undefined, "", userDoc?.settings?.dailyResetTime);
+      await completeHabitLog(habitId, increment, undefined, "", userDoc?.settings?.dailyResetTime);
       if (isTauri()) {
         const { emit } = await import('@tauri-apps/api/event');
         await emit('widget-habit-updated', { habitId, action: 'complete' });

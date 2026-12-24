@@ -1,4 +1,4 @@
-import { logSecurityEvent } from "./_lib/audit.js";
+import { flushSecurityAlerts, logSecurityEvent } from "./_lib/audit.js";
 import { enforceCorsAndCsrf, resolveAllowedOrigins } from "./_lib/cors.js";
 import { readJsonBody, sendJson, type ApiRequest, type ApiResponse } from "./_lib/http.js";
 import { requireSession } from "./_lib/rbac.js";
@@ -15,20 +15,20 @@ function isAllowedRedirectUri(uri: string, req: ApiRequest): boolean {
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse): Promise<void> {
-  if (!enforceCorsAndCsrf(req, res, { methods: ["POST", "OPTIONS"], requireSameOriginFetch: true })) {
-    return;
-  }
-
-  if (req.method !== "POST") {
-    sendJson(res, 405, { error: "method_not_allowed" });
-    return;
-  }
-
-  // OWASP A01:2025 — Require an authenticated BFF session before exercising server credentials
-  const session = requireSession(req, res);
-  if (!session) return;
-
   try {
+    if (!enforceCorsAndCsrf(req, res, { methods: ["POST", "OPTIONS"], requireSameOriginFetch: true })) {
+      return;
+    }
+
+    if (req.method !== "POST") {
+      sendJson(res, 405, { error: "method_not_allowed" });
+      return;
+    }
+
+    // OWASP A01:2025 — Require an authenticated BFF session before exercising server credentials
+    const session = requireSession(req, res);
+    if (!session) return;
+
     const body = await readJsonBody(req);
     const grantType = typeof body.grant_type === "string" ? body.grant_type : "";
 
@@ -54,12 +54,8 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     };
 
     if (grantType === "refresh_token") {
-      const refreshToken = typeof body.refresh_token === "string" ? body.refresh_token.trim() : "";
-      if (!refreshToken) {
-        sendJson(res, 400, { error: "missing_refresh_token" });
-        return;
-      }
-      params.refresh_token = refreshToken;
+      // Strictly bind refresh_token grants to the authenticated BFF session token
+      params.refresh_token = session.refreshToken;
     } else {
       const code = typeof body.code === "string" ? body.code.trim() : "";
       const codeVerifier = typeof body.code_verifier === "string" ? body.code_verifier.trim() : "";
@@ -92,12 +88,39 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams(params),
+      signal: AbortSignal.timeout(10_000),
     });
 
-    const data = await tokenRes.json().catch(() => ({ error: "upstream_invalid_json" }));
-    sendJson(res, tokenRes.status, data);
+    let rawData: unknown;
+    try {
+      rawData = await tokenRes.json();
+    } catch {
+      sendJson(res, 502, { error: "upstream_invalid_json" });
+      return;
+    }
+
+    if (!rawData || typeof rawData !== "object" || Array.isArray(rawData)) {
+      sendJson(res, 502, { error: "upstream_invalid_json" });
+      return;
+    }
+
+    // Preserve BFF invariant: never return refresh_token or id_token to the browser
+    const sanitized = { ...(rawData as Record<string, unknown>) };
+    delete sanitized.refresh_token;
+    delete sanitized.id_token;
+    sendJson(res, tokenRes.status, sanitized);
   } catch (err) {
+    if (err instanceof SyntaxError) {
+      sendJson(res, 400, { error: "invalid_json" });
+      return;
+    }
+    if (err instanceof Error && err.message === "payload_too_large") {
+      sendJson(res, 413, { error: "payload_too_large" });
+      return;
+    }
     console.error("[api/token] Token proxy execution error:", err);
     sendJson(res, 500, { error: "internal_error" });
+  } finally {
+    await flushSecurityAlerts();
   }
 }

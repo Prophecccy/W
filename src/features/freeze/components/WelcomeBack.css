@@ -3,13 +3,15 @@
 .welcome-back {
   position: fixed;
   inset: 0;
+  height: 100dvh;
   z-index: 9000;
   background: var(--bg-base);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  animation: welcomeFadeIn 0.5s ease-out;
+  padding: max(16px, var(--safe-area-top)) max(16px, var(--safe-area-right)) max(16px, var(--safe-area-bottom)) max(16px, var(--safe-area-left));
+  overflow-y: auto;
   -webkit-app-region: drag;
 }
 
@@ -48,7 +50,7 @@
   justify-content: center;
   cursor: pointer;
   border-radius: 4px;
-  transition: all 0.2s;
+  transition: background-color 0.2s ease, color 0.2s ease;
 }
 
 .welcome-back__control-btn:hover {
@@ -61,23 +63,19 @@
   color: white;
 }
 
-@keyframes welcomeFadeIn {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
 .welcome-back__container {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 16px;
-  max-width: 420px;
-  padding: 48px 32px;
+  width: 100%;
+  max-width: 440px;
+  padding: 40px 28px;
   text-align: center;
   -webkit-app-region: no-drag;
 }
 
-/* Frost icon ring — soft blue glow (no red) */
+/* Frost icon ring — soft accent glow (no red) */
 .welcome-back__icon-ring {
   width: 80px;
   height: 80px;
@@ -87,14 +85,14 @@
   align-items: center;
   justify-content: center;
   color: var(--accent);
-  box-shadow: 0 0 24px rgba(91, 141, 239, 0.15);
+  box-shadow: 0 0 24px rgba(var(--accent-rgb), 0.16);
   animation: frostPulse 3s ease-in-out infinite;
   margin-bottom: 8px;
 }
 
 @keyframes frostPulse {
-  0%, 100% { box-shadow: 0 0 24px rgba(91, 141, 239, 0.15); }
-  50% { box-shadow: 0 0 40px rgba(91, 141, 239, 0.25); }
+  0%, 100% { box-shadow: 0 0 24px rgba(var(--accent-rgb), 0.16); }
+  50% { box-shadow: 0 0 40px rgba(var(--accent-rgb), 0.28); }
 }
 
 .welcome-back__title {
@@ -111,12 +109,15 @@
 .welcome-back__range {
   display: flex;
   align-items: center;
-  gap: 16px;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px 16px;
   margin: 16px 0 4px;
-  padding: 14px 24px;
+  padding: 14px 20px;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: 6px;
+  max-width: 100%;
 }
 
 .welcome-back__range-item {
@@ -124,10 +125,12 @@
   align-items: center;
   gap: 8px;
   color: var(--text-primary);
+  white-space: nowrap;
 }
 
 .welcome-back__range-arrow {
   color: var(--text-muted);
+  flex-shrink: 0;
 }
 
 .welcome-back__days {
@@ -137,10 +140,12 @@
 
 /* Resume button */
 .welcome-back__resume {
-  display: flex;
+  display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 10px;
   margin-top: 24px;
+  min-height: 48px;
   padding: 14px 32px;
   background: var(--accent);
   color: var(--bg-base);
@@ -150,15 +155,15 @@
   font-size: 11px;
   letter-spacing: 1px;
   cursor: pointer;
-  transition: opacity 0.15s, transform 0.15s, filter 0.15s, box-shadow 0.15s;
+  transition: opacity 0.15s ease, transform 0.15s ease, filter 0.15s ease, box-shadow 0.15s ease;
 }
 
 .welcome-back__resume:hover:not(:disabled) {
   background-color: var(--accent) !important;
   color: var(--bg-base) !important;
-  filter: brightness(1.15);
+  filter: brightness(1.1);
   transform: translateY(-2px);
-  box-shadow: 0 6px 16px rgba(139, 233, 67, 0.4);
+  box-shadow: 0 6px 18px rgba(var(--accent-rgb), 0.35);
 }
 
 .welcome-back__resume:active:not(:disabled) {
@@ -174,4 +179,48 @@
 .welcome-back__hint {
   color: var(--text-muted);
   margin-top: 4px;
+}
+
+/* Low-graphics & reduced-motion overrides */
+body.low-graphics .welcome-back__icon-ring {
+  animation: none !important;
+  box-shadow: none !important;
+}
+
+body.low-graphics .welcome-back__resume:hover:not(:disabled) {
+  box-shadow: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .welcome-back__icon-ring {
+    animation: none !important;
+  }
+}
+
+/* Mobile viewport reflow */
+@media (max-width: 768px) {
+  .welcome-back__container {
+    padding: 28px 16px;
+    max-width: 100%;
+  }
+
+  .welcome-back__title {
+    font-size: 26px;
+  }
+
+  .welcome-back__range {
+    width: 100%;
+    flex-direction: column;
+    gap: 8px;
+    padding: 14px 16px;
+  }
+
+  .welcome-back__range-arrow {
+    transform: rotate(90deg);
+  }
+
+  .welcome-back__resume {
+    width: 100%;
+    padding: 14px 20px;
+  }
 }

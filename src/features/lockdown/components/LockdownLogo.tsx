@@ -1,3 +1,4 @@
+import { useId, type CSSProperties } from "react";
 import "./LockdownLogo.css";
 
 interface LockdownLogoProps {
@@ -7,7 +8,10 @@ interface LockdownLogoProps {
 }
 
 export function LockdownLogo({ isActive, size = 160, className = "" }: LockdownLogoProps) {
-  const uniqueId = `shield-clip-${isActive ? "active" : "inactive"}`;
+  const rawId = useId().replace(/:/g, "");
+  const clipId = `shield-clip-${rawId}`;
+  const glowHeavyId = `glow-heavy-${rawId}`;
+  const glowSubtleId = `glow-subtle-${rawId}`;
 
   return (
     <div
@@ -16,7 +20,7 @@ export function LockdownLogo({ isActive, size = 160, className = "" }: LockdownL
         width: size,
         height: size,
         "--logo-size": `${size}px`,
-      } as React.CSSProperties}
+      } as CSSProperties}
     >
       <svg
         viewBox="0 0 100 100"
@@ -26,17 +30,17 @@ export function LockdownLogo({ isActive, size = 160, className = "" }: LockdownL
       >
         <defs>
           {/* Clip path of the shield so inner glowing elements/stripes fit perfectly */}
-          <clipPath id={uniqueId}>
+          <clipPath id={clipId}>
             <path d="M 50 20 L 72 26 L 72 48 C 72 65 60 76 50 82 C 40 76 28 65 28 48 L 28 26 Z" />
           </clipPath>
 
           {/* Glow filter for maximum tactical neon immersion */}
-          <filter id="glow-heavy" x="-20%" y="-20%" width="140%" height="140%">
+          <filter id={glowHeavyId} x="-20%" y="-20%" width="140%" height="140%">
             <feGaussianBlur stdDeviation="3" result="blur" />
             <feComposite in="SourceGraphic" in2="blur" operator="over" />
           </filter>
           
-          <filter id="glow-subtle" x="-10%" y="-10%" width="120%" height="120%">
+          <filter id={glowSubtleId} x="-10%" y="-10%" width="120%" height="120%">
             <feGaussianBlur stdDeviation="1" result="blur" />
             <feComposite in="SourceGraphic" in2="blur" operator="over" />
           </filter>
@@ -61,7 +65,7 @@ export function LockdownLogo({ isActive, size = 160, className = "" }: LockdownL
         <circle cx="50" cy="50" r="33" className="logo-hud-ring-inner" />
 
         {/* ─── LAYER 4: Shield Frame & Warning Grid (Clipped) ─── */}
-        <g clipPath={`url(#${uniqueId})`}>
+        <g clipPath={`url(#${clipId})`}>
           {/* Cyber scanner sweep line */}
           <line x1="10" y1="0" x2="90" y2="0" className="logo-scanline" />
           

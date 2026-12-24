@@ -9,3 +9,17 @@
   transform-origin: 50% 50%;
   stroke-linecap: round;
 }
+
+.progress-ring--complete .progress-ring__circle-fg {
+  animation: progress-ring-pulse 1.2s ease-out 1;
+}
+
+@keyframes progress-ring-pulse {
+  0% { opacity: 0.72; }
+  50% { opacity: 1; }
+  100% { opacity: 1; }
+}
+
+body.low-graphics .progress-ring--complete .progress-ring__circle-fg {
+  animation: none;
+}

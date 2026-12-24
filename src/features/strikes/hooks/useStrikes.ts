@@ -39,14 +39,24 @@ export function useStrikes(): UseStrikesReturn {
     }
 
     setLoading(true);
-    const unsub = onSnapshot(doc(db, "users", user.uid), (snap) => {
-      if (snap.exists()) {
-        const data = snap.data();
-        setStrikes((data.strikes ?? DEFAULT_STATE) as StrikeState);
-        setStrikeSystemEnabled(data.settings?.strikeSystemEnabled ?? true);
+    const unsub = onSnapshot(
+      doc(db, "users", user.uid),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data();
+          setStrikes((data.strikes ?? DEFAULT_STATE) as StrikeState);
+          setStrikeSystemEnabled(data.settings?.strikeSystemEnabled ?? true);
+        } else {
+          setStrikes(DEFAULT_STATE);
+          setStrikeSystemEnabled(true);
+        }
+        setLoading(false);
+      },
+      (err) => {
+        console.error("[useStrikes] Snapshot listener error:", err);
+        setLoading(false);
       }
-      setLoading(false);
-    });
+    );
 
     return unsub;
   }, [user]);

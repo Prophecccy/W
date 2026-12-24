@@ -1,6 +1,30 @@
-export type TodoType = "standard" | "numbered";
+export type TodoType = "standard" | "numbered" | "goal";
 export type TodoStatus = "active" | "done";
 export type TodoPriority = "p1" | "p2" | "p3" | "p4";
+export type SubTodoMode = "sequential" | "random";
+export type SequentialUncheckMode = "cascade" | "strict";
+
+export interface SubTodo {
+  id: string;
+  title: string;
+  completed: boolean;
+  completedAt: number | null;
+  order: number;
+}
+
+export interface SubTodoConfig {
+  mode: SubTodoMode;
+  autoCompleteParent: boolean;
+  allowEarlyParentCompletion: boolean;
+  sequentialUncheckMode: SequentialUncheckMode;
+}
+
+export const DEFAULT_SUBTODO_CONFIG: SubTodoConfig = {
+  mode: "sequential",
+  autoCompleteParent: true,
+  allowEarlyParentCompletion: false,
+  sequentialUncheckMode: "cascade",
+};
 
 export interface PriorityTierInfo {
   id: TodoPriority;
@@ -63,6 +87,10 @@ export interface Todo {
 
   // Numbered logic
   numbered?: NumberedTodoConfig;
+
+  // Sub-todo / Goal logic
+  subtodos?: SubTodo[];
+  subtodoConfig?: SubTodoConfig;
 
   // Grouping
   group: string | null;

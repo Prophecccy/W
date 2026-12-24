@@ -1,6 +1,9 @@
+import { AnimatePresence, motion } from "framer-motion";
 import { ColorPicker } from "../../../shared/components/ColorPicker/ColorPicker";
-import { Palette, Volume2 } from "lucide-react";
+import { TactileToggle } from "../../../shared/components/TactileToggle/TactileToggle";
+import { Palette, Volume2, VolumeX, Zap } from "lucide-react";
 import { Settings, Aesthetics } from "../../../shared/types";
+import { ICON_BLUR_SWAP_VARIANTS } from "../../../shared/constants/motion";
 import { playMechanicalClick, setAudioHapticsEnabled } from "../../../shared/services/tactileAudioService";
 
 interface AppearanceSectionProps {
@@ -51,8 +54,13 @@ export function AppearanceSection({ settings, onUpdate, aesthetics, onUpdateAest
         {/* Accent Color */}
         <div className="settings-row">
           <div className="settings-row__label">
-            <Palette size={14} strokeWidth={1.5} />
-            <span className="t-body">Accent Color</span>
+            <Palette size={14} strokeWidth={1.5} style={{ marginTop: 2, flexShrink: 0 }} />
+            <div>
+              <span className="t-body">Accent Color</span>
+              <p className="t-meta prose-measure" style={{ marginTop: 2 }}>
+                Applies live across desktop, widget, and mobile surfaces after saving.
+              </p>
+            </div>
           </div>
           <ColorPicker selectedColor={accentColor} onSelect={handleColorChange} />
         </div>
@@ -60,31 +68,51 @@ export function AppearanceSection({ settings, onUpdate, aesthetics, onUpdateAest
         {/* Completion Sound */}
         <div className="settings-row">
           <div className="settings-row__label">
-            <Volume2 size={14} strokeWidth={1.5} />
-            <span className="t-body">Completion Sound</span>
+            <span style={{ display: "inline-flex", width: 14, height: 14, marginTop: 2, flexShrink: 0 }}>
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.span
+                  key={completionSound ? "sound-on" : "sound-off"}
+                  variants={ICON_BLUR_SWAP_VARIANTS}
+                  initial="initial"
+                  animate="animate"
+                  exit="exit"
+                  style={{ display: "inline-flex" }}
+                >
+                  {completionSound ? <Volume2 size={14} strokeWidth={1.5} /> : <VolumeX size={14} strokeWidth={1.5} />}
+                </motion.span>
+              </AnimatePresence>
+            </span>
+            <div>
+              <span className="t-body">Completion Sound &amp; Tactile Audio</span>
+              <p className="t-meta prose-measure" style={{ marginTop: 2 }}>
+                Subtle mechanical clicks, hold hums, and lock latches generated locally via Web Audio.
+              </p>
+            </div>
           </div>
-          <button
-            className={`settings-toggle ${completionSound ? "settings-toggle--on" : ""}`}
-            onClick={handleSoundToggle}
-            aria-label="Toggle completion sound"
-          >
-            <span className="settings-toggle__knob" />
-          </button>
+          <TactileToggle
+            checked={completionSound}
+            onChange={handleSoundToggle}
+            sound={false}
+            ariaLabel="Toggle completion sound and tactile audio"
+          />
         </div>
 
         {/* Low Graphics Mode */}
         <div className="settings-row">
           <div className="settings-row__label">
-            <span style={{width: 14, display: 'inline-block'}} />
-            <span className="t-body">Low Graphics Mode</span>
+            <Zap size={14} strokeWidth={1.5} style={{ marginTop: 2, flexShrink: 0, color: lowGraphicsMode ? "var(--accent)" : undefined }} />
+            <div>
+              <span className="t-body">Low Graphics Mode</span>
+              <p className="t-meta prose-measure" style={{ marginTop: 2 }}>
+                Disables blur filters, glow loops, and rolling counters to save GPU/battery on older hardware.
+              </p>
+            </div>
           </div>
-          <button
-            className={`settings-toggle ${lowGraphicsMode ? "settings-toggle--on" : ""}`}
-            onClick={handleGraphicsToggle}
-            aria-label="Toggle low graphics mode"
-          >
-            <span className="settings-toggle__knob" />
-          </button>
+          <TactileToggle
+            checked={lowGraphicsMode}
+            onChange={handleGraphicsToggle}
+            ariaLabel="Toggle low graphics mode"
+          />
         </div>
       </div>
     </div>

@@ -1,10 +1,18 @@
-import { useState, useRef, useCallback, PointerEvent, useEffect } from 'react';
-import { Habit, CompletionEntry } from '../../../habits/types';
-import { Check } from 'lucide-react';
-import { LucideIcon } from '../../../../shared/components/IconPicker/LucideIcon';
-import { useSpotlightBorder } from '../../../../shared/hooks/useSpotlightBorder';
-import { playMechanicalClick, playSubtleThud } from '../../../../shared/services/tactileAudioService';
-import './WidgetHabitCard.css';
+import { useState, useRef, useCallback, useEffect, type PointerEvent, type MouseEvent, type CSSProperties } from "react";
+import { AnimatePresence, motion } from "framer-motion";
+import { Habit, CompletionEntry } from "../../../habits/types";
+import { LucideIcon } from "../../../../shared/components/IconPicker/LucideIcon";
+import { CheckmarkDraw } from "../../../../shared/components/CheckmarkDraw/CheckmarkDraw";
+import { OdometerNumber } from "../../../../shared/components/OdometerNumber/OdometerNumber";
+import { useSpotlightBorder } from "../../../../shared/hooks/useSpotlightBorder";
+import { HOLD_POWER_EASE, ICON_BLUR_SWAP_VARIANTS } from "../../../../shared/constants/motion";
+import {
+  playHoldHum,
+  playMechanicalClick,
+  playSubtleThud,
+  stopHoldHum,
+} from "../../../../shared/services/tactileAudioService";
+import "./WidgetHabitCard.css";
 
 interface WidgetHabitCardProps {
   habit: Habit;
@@ -14,7 +22,7 @@ interface WidgetHabitCardProps {
   completions?: CompletionEntry[];
   onComplete: (habitId: string, increment: number) => void;
   onUndo: (habitId: string) => void;
-  onContextMenu?: (e: React.MouseEvent, habit: Habit) => void;
+  onContextMenu?: (e: MouseEvent, habit: Habit) => void;
   disabled?: boolean;
 }
 
@@ -41,22 +49,19 @@ export function WidgetHabitCard({
   const HOLD_DURATION = 500;
   const UNDO_DURATION = 8000;
 
-  // Synchronize undo state from database completions in real-time
   useEffect(() => {
     if (!completions || completions.length === 0) {
       setJustCompleted(false);
       return;
     }
-    
-    // Find the latest completion
+
     const latest = completions[completions.length - 1];
     const ageMs = Date.now() - latest.timestamp;
-    
+
     if (ageMs < UNDO_DURATION) {
       setJustCompleted(true);
       setRemainingUndoTime(UNDO_DURATION - ageMs);
-      
-      // Auto-clear justCompleted after remaining time expires
+
       if (undoTimeoutRef.current) clearTimeout(undoTimeoutRef.current);
       undoTimeoutRef.current = window.setTimeout(() => {
         setJustCompleted(false);
@@ -64,77 +69,71 @@ export function WidgetHabitCard({
     } else {
       setJustCompleted(false);
     }
-    
+
     return () => {
       if (undoTimeoutRef.current) clearTimeout(undoTimeoutRef.current);
     };
   }, [completions]);
 
-  const handleUndo = useCallback((e: PointerEvent<HTMLSpanElement>) => {
-    e.stopPropagation();
-    if (disabled) return;
-    playSubtleThud();
-    if (undoTimeoutRef.current) clearTimeout(undoTimeoutRef.current);
-    onUndo(habit.id);
-    // Let the reactive useEffect manage justCompleted based on remaining completions!
-  }, [habit.id, onUndo, disabled]);
-
-  const startHold = useCallback((e: PointerEvent<HTMLDivElement>) => {
-    if (disabled) return;
-    if (e.button !== 0) return; // Prevent right-clicks from triggering hold
-    if (e.target instanceof Element && e.target.closest('.widget-habit-card__undo')) {
-      return;
-    }
-
-    const isMetricLike = habit.type === 'metric' || habit.type === 'limiter';
-    if (isMetricLike) {
-      // Metric/limiter types are metric-like: we do not block clicks/holds even when completed
-      // because we want to allow multiple rep logging.
-    } else {
-      if (isCompletedToday && !justCompleted) return;
-    }
-
-    if (justCompleted && !isMetricLike) {
-      // Cancel undo and revert (for non-metric-like habits only on card level)
+  const handleUndo = useCallback(
+    (e: PointerEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      if (disabled) return;
+      playSubtleThud();
       if (undoTimeoutRef.current) clearTimeout(undoTimeoutRef.current);
       onUndo(habit.id);
-      setJustCompleted(false);
-      return;
-    }
+    },
+    [habit.id, onUndo, disabled]
+  );
 
-    pointerStartCoordsRef.current = { x: e.clientX, y: e.clientY };
-    setIsHolding(true);
-    hasHeldRef.current = false;
-
-    holdTimeoutRef.current = window.setTimeout(() => {
-      setIsHolding(false);
-      setJustCompleted(true);
-      hasHeldRef.current = true;
-
-      playMechanicalClick();
-      // HOLD action: complete remaining target
-      if (isMetricLike && habit.metric) {
-        const target = habit.metric.targetValue ?? 1;
-        const current = currentValue;
-        const remaining = Math.max(0, target - current);
-        const incrementVal = remaining > 0 ? remaining : 1;
-        onComplete(habit.id, incrementVal);
-      } else {
-        onComplete(habit.id, 1);
+  const startHold = useCallback(
+    (e: PointerEvent<HTMLDivElement>) => {
+      if (disabled) return;
+      if (e.button !== 0) return;
+      if (e.target instanceof Element && e.target.closest(".widget-habit-card__undo")) {
+        return;
       }
 
-      // Auto-clear undo window after 8s
-      if (undoTimeoutRef.current) clearTimeout(undoTimeoutRef.current);
-      undoTimeoutRef.current = window.setTimeout(() => {
-        setJustCompleted(false);
-      }, UNDO_DURATION);
-    }, HOLD_DURATION);
-  }, [isCompletedToday, justCompleted, habit.id, habit.type, habit.metric, currentValue, onComplete, onUndo]);
+      const isMetricLike = habit.type === "metric" || habit.type === "limiter";
+      if (!isMetricLike) {
+        if (isCompletedToday || justCompleted) return;
+      }
 
-  // Clean up timers on unmount to prevent memory leaks and ghost updates
+      pointerStartCoordsRef.current = { x: e.clientX, y: e.clientY };
+      setIsHolding(true);
+      hasHeldRef.current = false;
+      playHoldHum();
+
+      holdTimeoutRef.current = window.setTimeout(() => {
+        stopHoldHum();
+        setIsHolding(false);
+        setJustCompleted(true);
+        hasHeldRef.current = true;
+
+        playMechanicalClick();
+        if (isMetricLike && habit.metric) {
+          const target = habit.metric.targetValue ?? 1;
+          const current = currentValue;
+          const remaining = Math.max(0, target - current);
+          const incrementVal = remaining > 0 ? remaining : 1;
+          onComplete(habit.id, incrementVal);
+        } else {
+          onComplete(habit.id, 1);
+        }
+
+        if (undoTimeoutRef.current) clearTimeout(undoTimeoutRef.current);
+        undoTimeoutRef.current = window.setTimeout(() => {
+          setJustCompleted(false);
+        }, UNDO_DURATION);
+      }, HOLD_DURATION);
+    },
+    [isCompletedToday, justCompleted, habit.id, habit.type, habit.metric, currentValue, onComplete, disabled]
+  );
+
   useEffect(() => {
     return () => {
       if (holdTimeoutRef.current) clearTimeout(holdTimeoutRef.current);
+      stopHoldHum();
     };
   }, []);
 
@@ -143,58 +142,80 @@ export function WidgetHabitCard({
       clearTimeout(holdTimeoutRef.current);
       holdTimeoutRef.current = null;
     }
+    stopHoldHum();
     setIsHolding(false);
     pointerStartCoordsRef.current = null;
   }, []);
 
-  const handlePointerUp = useCallback((e: PointerEvent<HTMLDivElement>) => {
-    if (disabled) return;
-    if (e.button !== 0) return;
-    const isMetricLike = habit.type === 'metric' || habit.type === 'limiter';
-    if (isHolding && holdTimeoutRef.current && !hasHeldRef.current) {
-      // Short click/tap detection
-      if (isMetricLike) {
-        playMechanicalClick();
-        onComplete(habit.id, 1);
-        setJustCompleted(true);
-        if (undoTimeoutRef.current) clearTimeout(undoTimeoutRef.current);
-        undoTimeoutRef.current = window.setTimeout(() => {
-          setJustCompleted(false);
-        }, UNDO_DURATION);
+  const handlePointerUp = useCallback(
+    (e: PointerEvent<HTMLDivElement>) => {
+      if (disabled) return;
+      if (e.button !== 0) return;
+      const isMetricLike = habit.type === "metric" || habit.type === "limiter";
+      if (isHolding && holdTimeoutRef.current && !hasHeldRef.current) {
+        if (isMetricLike) {
+          playMechanicalClick();
+          onComplete(habit.id, 1);
+          setJustCompleted(true);
+          if (undoTimeoutRef.current) clearTimeout(undoTimeoutRef.current);
+          undoTimeoutRef.current = window.setTimeout(() => {
+            setJustCompleted(false);
+          }, UNDO_DURATION);
+        }
       }
-    }
-    cancelHold();
-  }, [isHolding, habit.id, habit.type, onComplete, cancelHold, disabled]);
-
-  const handlePointerMove = useCallback((e: PointerEvent<HTMLDivElement>) => {
-    spotlight.onPointerMove(e);
-    if (!isHolding || !pointerStartCoordsRef.current) return;
-    const deltaX = Math.abs(e.clientX - pointerStartCoordsRef.current.x);
-    const deltaY = Math.abs(e.clientY - pointerStartCoordsRef.current.y);
-    if (deltaX > 15 || deltaY > 15) { // Align threshold to 15px
       cancelHold();
-    }
-  }, [isHolding, cancelHold, spotlight]);
+    },
+    [isHolding, habit.id, habit.type, onComplete, cancelHold, disabled]
+  );
 
-  const handlePointerLeave = useCallback((e: PointerEvent<HTMLDivElement>) => {
-    spotlight.onPointerLeave(e);
-    cancelHold();
-  }, [cancelHold, spotlight]);
+  const handlePointerMove = useCallback(
+    (e: PointerEvent<HTMLDivElement>) => {
+      spotlight.onPointerMove(e);
+      if (!isHolding || !pointerStartCoordsRef.current) return;
+      const deltaX = Math.abs(e.clientX - pointerStartCoordsRef.current.x);
+      const deltaY = Math.abs(e.clientY - pointerStartCoordsRef.current.y);
+      if (deltaX > 15 || deltaY > 15) {
+        cancelHold();
+      }
+    },
+    [isHolding, cancelHold, spotlight]
+  );
+
+  const handlePointerLeave = useCallback(
+    (e: PointerEvent<HTMLDivElement>) => {
+      spotlight.onPointerLeave(e);
+      cancelHold();
+    },
+    [cancelHold, spotlight]
+  );
 
   const isCompleted = isCompletedToday || justCompleted;
-  const isLimiter = habit.type === 'limiter';
+  const isLimiter = habit.type === "limiter";
   const isCommitted = isCompletedToday && !justCompleted;
   const isPendingUndo = justCompleted;
   const isDoneToday = doneToday && !isCompleted;
   const isExceeded = isLimiter && habit.metric && currentValue > habit.metric.targetValue;
 
+  const cardTooltip = disabled
+    ? "Interactions paused while frozen or locked"
+    : isLimiter
+      ? "Tap to log +1 · Hold to fill limit · Right-click to hide"
+      : habit.type === "metric"
+        ? "Tap to log +1 · Hold to complete target · Right-click to hide"
+        : isPendingUndo
+          ? "Click UNDO pill to revert · Right-click to hide"
+          : isCompleted
+            ? "Completed today · Right-click to hide"
+            : "Hold to complete · Right-click to hide";
+
   return (
     <div
-      className={`widget-habit-card ${isCommitted ? 'committed' : ''} ${isPendingUndo ? 'pending-undo' : ''} ${isDoneToday ? 'done-today' : ''} ${isLimiter ? 'limiter' : ''} ${isExceeded ? 'exceeded' : ''} ${disabled ? 'widget-habit-card--disabled' : ''}`}
+      className={`widget-habit-card ${isCommitted ? "committed" : ""} ${isPendingUndo ? "pending-undo" : ""} ${isDoneToday ? "done-today" : ""} ${isLimiter ? "limiter" : ""} ${isExceeded ? "exceeded" : ""} ${disabled ? "widget-habit-card--disabled" : ""}`}
+      title={cardTooltip}
       style={{
-        '--card-accent': isLimiter ? 'var(--strike-red)' : habit.color,
-        '--undo-duration': `${remainingUndoTime}ms`
-      } as React.CSSProperties}
+        "--card-accent": isLimiter ? "var(--strike-red)" : habit.color,
+        "--undo-duration": `${remainingUndoTime}ms`,
+      } as CSSProperties}
       onPointerDown={startHold}
       onPointerUp={handlePointerUp}
       onPointerMove={handlePointerMove}
@@ -208,25 +229,55 @@ export function WidgetHabitCard({
         onContextMenu?.(e, habit);
       }}
     >
-      {/* Hold fill animation */}
-      {isHolding && <div className="widget-habit-card__hold-fill" />}
+      {/* GPU scaleX hold fill with drain-back */}
+      <motion.div
+        aria-hidden="true"
+        className="widget-habit-card__hold-fill"
+        initial={false}
+        animate={{ scaleX: isHolding ? 1 : 0, opacity: isHolding ? 1 : 0 }}
+        transition={
+          isHolding
+            ? { duration: HOLD_DURATION / 1000, ease: HOLD_POWER_EASE }
+            : { duration: 0.18, ease: [0.16, 1, 0.3, 1] }
+        }
+      />
 
       <div className="widget-habit-card__icon">
-        {isCompleted && !isLimiter ? (
-          <Check size={18} strokeWidth={3.5} />
-        ) : (
-          <LucideIcon name={habit.icon || "Circle"} size={18} strokeWidth={2.5} opacity={0.6} />
-        )}
+        <AnimatePresence mode="wait" initial={false}>
+          {isCompleted && !isLimiter ? (
+            <motion.span
+              key="check"
+              variants={ICON_BLUR_SWAP_VARIANTS}
+              initial="initial"
+              animate="animate"
+              exit="exit"
+              style={{ display: "inline-flex" }}
+            >
+              <CheckmarkDraw size={18} strokeWidth={3} color="#4ade80" pulse={justCompleted} />
+            </motion.span>
+          ) : (
+            <motion.span
+              key="icon"
+              variants={ICON_BLUR_SWAP_VARIANTS}
+              initial="initial"
+              animate="animate"
+              exit="exit"
+              style={{ display: "inline-flex" }}
+            >
+              <LucideIcon name={habit.icon || "Circle"} size={18} strokeWidth={2.5} opacity={0.7} />
+            </motion.span>
+          )}
+        </AnimatePresence>
       </div>
 
       <div className="widget-habit-card__text">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', overflow: 'hidden' }}>
-          <span className="widget-habit-card__title t-body" style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "8px", overflow: "hidden" }}>
+          <span className="widget-habit-card__title t-body" style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis" }}>
             {habit.title}
           </span>
-          {(habit.type === 'metric' || habit.type === 'limiter') && habit.metric && (
-            <span className="t-meta" style={{ flexShrink: 0, color: 'var(--text-muted)', fontFamily: 'monospace' }}>
-              {currentValue}/{habit.metric.targetValue}
+          {(habit.type === "metric" || habit.type === "limiter") && habit.metric && (
+            <span className="t-meta" style={{ flexShrink: 0, color: "var(--text-muted)", fontFamily: "monospace" }}>
+              <OdometerNumber value={currentValue} />/{habit.metric.targetValue}
             </span>
           )}
         </div>
@@ -239,15 +290,20 @@ export function WidgetHabitCard({
 
       <div className="widget-habit-card__streak t-meta">
         {habit.currentStreak > 0 && !isCompleted && (
-          <span>🔥 {habit.currentStreak}</span>
+          <span title={`${habit.currentStreak}-day streak`}>
+            <OdometerNumber value={habit.currentStreak} prefix="🔥 " />
+          </span>
         )}
         {justCompleted && (
-          <span
+          <button
+            type="button"
             className="widget-habit-card__undo"
             onPointerDown={handleUndo}
+            aria-label={`Undo completion for ${habit.title}`}
+            title="Undo latest completion"
           >
             UNDO
-          </span>
+          </button>
         )}
       </div>
     </div>

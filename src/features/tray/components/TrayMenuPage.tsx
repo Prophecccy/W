@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef, type ReactNode } from "react";
 import { LayoutDashboard, AppWindow, StickyNote, Power } from "lucide-react";
 import { isTauri } from "../../../shared/utils/tauri";
 import { useSpotlightBorder } from "../../../shared/hooks/useSpotlightBorder";
@@ -23,20 +23,31 @@ async function safeInvoke<T>(cmd: string, args?: Record<string, unknown>): Promi
 }
 
 interface MenuItemProps {
-  icon: React.ReactNode;
+  icon: ReactNode;
   label: string;
   pill?: string;
   pillVariant?: "active" | "hidden" | "neutral" | "danger";
   isDanger?: boolean;
+  ariaPressed?: boolean;
   onClick: () => void;
 }
 
-function MenuItem({ icon, label, pill, pillVariant = "neutral", isDanger = false, onClick }: MenuItemProps) {
+function MenuItem({
+  icon,
+  label,
+  pill,
+  pillVariant = "neutral",
+  isDanger = false,
+  ariaPressed,
+  onClick,
+}: MenuItemProps) {
   const spotlight = useSpotlightBorder<HTMLButtonElement>();
 
   return (
     <button
       type="button"
+      role="menuitem"
+      aria-pressed={ariaPressed}
       className={`tray-menu-item ${isDanger ? "tray-menu-item--danger" : ""}`}
       onClick={onClick}
       onPointerEnter={spotlight.onPointerEnter}
@@ -48,7 +59,7 @@ function MenuItem({ icon, label, pill, pillVariant = "neutral", isDanger = false
         <span className="tray-item-label">{label}</span>
       </div>
       {pill && (
-        <span className={`tray-item-pill tray-item-pill--${pillVariant}`}>
+        <span key={pill} className={`tray-item-pill tray-item-pill--${pillVariant}`}>
           {pill}
         </span>
       )}
@@ -63,8 +74,9 @@ export function TrayMenuPage() {
   const [trayState, setTrayState] = useState<TrayState>({
     widget_visible: false,
     sticky_visible: false,
-    version: "2.0.3",
+    version: "2.0.4",
   });
+  const menuRef = useRef<HTMLDivElement>(null);
 
   const fetchStatus = useCallback(async () => {
     const res = await safeInvoke<TrayState>("get_tray_state");
@@ -110,12 +122,24 @@ export function TrayMenuPage() {
       setIsMenuVisible(false);
     };
 
-    // Close on Escape key
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         playSubtleThud();
         setIsMenuVisible(false);
         safeInvoke("tray_hide_menu");
+        return;
+      }
+
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        const items = menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]');
+        if (!items || items.length === 0) return;
+        e.preventDefault();
+        const activeIdx = Array.from(items).indexOf(document.activeElement as HTMLButtonElement);
+        const nextIdx =
+          e.key === "ArrowDown"
+            ? (activeIdx + 1) % items.length
+            : (activeIdx - 1 + items.length) % items.length;
+        items[nextIdx]?.focus();
       }
     };
 
@@ -140,7 +164,7 @@ export function TrayMenuPage() {
   const handleToggleWidget = async () => {
     playMechanicalClick();
     const newVisible = !trayState.widget_visible;
-    setTrayState(prev => ({ ...prev, widget_visible: newVisible }));
+    setTrayState((prev) => ({ ...prev, widget_visible: newVisible }));
     setIsMenuVisible(false);
     await safeInvoke("tray_toggle_widget");
   };
@@ -148,7 +172,7 @@ export function TrayMenuPage() {
   const handleToggleSticky = async () => {
     playMechanicalClick();
     const newVisible = !trayState.sticky_visible;
-    setTrayState(prev => ({ ...prev, sticky_visible: newVisible }));
+    setTrayState((prev) => ({ ...prev, sticky_visible: newVisible }));
     setIsMenuVisible(false);
     await safeInvoke("tray_toggle_sticky");
   };
@@ -177,7 +201,7 @@ export function TrayMenuPage() {
         </div>
 
         {/* Action Buttons */}
-        <div className="tray-menu-body">
+        <div className="tray-menu-body" role="menu" aria-label="W system tray actions" ref={menuRef}>
           <MenuItem
             icon={<LayoutDashboard size={15} />}
             label="Command Center"
@@ -189,6 +213,7 @@ export function TrayMenuPage() {
             label="Desktop Widget"
             pill={trayState.widget_visible ? "Visible" : "Hidden"}
             pillVariant={trayState.widget_visible ? "active" : "hidden"}
+            ariaPressed={trayState.widget_visible}
             onClick={handleToggleWidget}
           />
 
@@ -197,10 +222,11 @@ export function TrayMenuPage() {
             label="Sticky Notes"
             pill={trayState.sticky_visible ? "Visible" : "Hidden"}
             pillVariant={trayState.sticky_visible ? "active" : "hidden"}
+            ariaPressed={trayState.sticky_visible}
             onClick={handleToggleSticky}
           />
 
-          <div className="tray-menu-separator" />
+          <div className="tray-menu-separator" role="separator" />
 
           <MenuItem
             icon={<Power size={15} />}

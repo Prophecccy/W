@@ -1,5 +1,6 @@
-import { useState, useEffect, useRef, useContext, ChangeEvent } from "react";
+import { useState, useEffect, useRef, useContext, ChangeEvent, MouseEvent } from "react";
 import { useNavigate } from "react-router-dom";
+import { AnimatePresence, motion } from "framer-motion";
 import { Mic, Square, Loader2, Sparkles, Cpu } from "lucide-react";
 import { saveLocalNote, getLocalNoteRecord } from "../../../logs/services/localLogService";
 import { useLogicalToday } from "../../../../shared/hooks/useLogicalToday";
@@ -8,10 +9,12 @@ import { useAuthContext } from "../../../auth/context";
 import { UserStoreContext } from "../../../../shared/stores/userStore";
 import { GDriveLockout } from "../../../lockdown/components/GDriveLockout";
 import { GoogleDriveIcon } from "../../../../shared/components/GoogleDriveIcon/GoogleDriveIcon";
+import { OdometerNumber } from "../../../../shared/components/OdometerNumber/OdometerNumber";
 import { useSpotlightBorder } from "../../../../shared/hooks/useSpotlightBorder";
+import { ICON_BLUR_SWAP_VARIANTS } from "../../../../shared/constants/motion";
 import { TranscriptionMode } from "../../services/transcriptionService";
 import { useDictationStore } from "../../stores/dictationStore";
-import { loadLocalGroqKey } from "../../../../shared/utils/localSecretStorage";
+import { getGroqKeyStatus } from "../../../../shared/utils/localSecretStorage";
 import "./DailyNote.css";
 
 interface DailyNoteProps {
@@ -49,6 +52,8 @@ export function DailyNote({ initialNote, dailyResetTime, date }: DailyNoteProps)
   // Keep latestNoteRef in sync
   latestNoteRef.current = note;
   const [isSaving, setIsSaving] = useState(false);
+  const [saveConfirmed, setSaveConfirmed] = useState(false);
+  const saveConfirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [syncStatus, setSyncStatus] = useState<"synced" | "pending" | "offline">("synced");
   const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { showToast } = useToast();
@@ -60,19 +65,27 @@ export function DailyNote({ initialNote, dailyResetTime, date }: DailyNoteProps)
   const userStore = useContext(UserStoreContext);
   const preferredVoiceMode: TranscriptionMode = userStore?.userDoc?.settings?.voiceTranscriptionMode || "local";
   const preferredLocalModel = userStore?.userDoc?.settings?.localWhisperModel || "base";
-  const [groqApiKey, setGroqApiKey] = useState(userStore?.userDoc?.settings?.groqApiKey || "");
+  const [hasGroqKey, setHasGroqKey] = useState(Boolean(userStore?.userDoc?.settings?.groqApiKey));
 
   useEffect(() => {
     let active = true;
-    const uid = user?.uid;
-    if (!uid) return;
-    loadLocalGroqKey(uid).then((localKey) => {
-      if (active && localKey) {
-        setGroqApiKey(localKey);
-      }
-    }).catch(() => {});
-    return () => { active = false; };
-  }, [user?.uid]);
+    const uid = user?.uid || "local_user";
+    const refreshStatus = () => {
+      getGroqKeyStatus(uid)
+        .then((status) => {
+          if (active) {
+            setHasGroqKey(status.hasKey || Boolean(userStore?.userDoc?.settings?.groqApiKey));
+          }
+        })
+        .catch(() => {});
+    };
+    refreshStatus();
+    window.addEventListener("w:groq-key-updated", refreshStatus);
+    return () => {
+      active = false;
+      window.removeEventListener("w:groq-key-updated", refreshStatus);
+    };
+  }, [user?.uid, userStore?.userDoc?.settings?.groqApiKey]);
 
   const [activeVoiceMode, setActiveVoiceMode] = useState<TranscriptionMode>(preferredVoiceMode);
 
@@ -109,8 +122,8 @@ export function DailyNote({ initialNote, dailyResetTime, date }: DailyNoteProps)
       await stopAndTranscribe({
         fallbackDate: today,
         mode: activeVoiceMode,
+        uid: user?.uid || "local_user",
         localModelTier: preferredLocalModel,
-        groqApiKey,
         maxChars: MAX_CHARS,
       });
     } else {
@@ -118,7 +131,7 @@ export function DailyNote({ initialNote, dailyResetTime, date }: DailyNoteProps)
         showToast("[ MICROPHONE NOT SUPPORTED ]");
         return;
       }
-      if (activeVoiceMode === "groq" && !groqApiKey.trim()) {
+      if (activeVoiceMode === "groq" && !hasGroqKey) {
         showToast("[ CONFIGURE GROQ API KEY IN SETTINGS ]");
         return;
       }
@@ -126,7 +139,7 @@ export function DailyNote({ initialNote, dailyResetTime, date }: DailyNoteProps)
     }
   };
 
-  const handleToggleVoiceMode = (e: React.MouseEvent) => {
+  const handleToggleVoiceMode = (e: MouseEvent) => {
     e.stopPropagation();
     if (isRecording || isTranscribing) return;
     const nextMode: TranscriptionMode = activeVoiceMode === "local" ? "groq" : "local";
@@ -332,6 +345,9 @@ export function DailyNote({ initialNote, dailyResetTime, date }: DailyNoteProps)
       if (debounceTimer.current) {
         clearTimeout(debounceTimer.current);
       }
+      if (saveConfirmTimerRef.current) {
+        clearTimeout(saveConfirmTimerRef.current);
+      }
       if (hasUnsavedChangesRef.current) {
         saveLocalNote(activeDateRef.current, latestNoteRef.current).catch(err => {
           console.error("Failed to flush daily note on unmount:", err);
@@ -385,7 +401,11 @@ export function DailyNote({ initialNote, dailyResetTime, date }: DailyNoteProps)
       if (latestNoteRef.current === content) {
         hasUnsavedChangesRef.current = false;
       }
-      
+
+      setSaveConfirmed(true);
+      if (saveConfirmTimerRef.current) clearTimeout(saveConfirmTimerRef.current);
+      saveConfirmTimerRef.current = setTimeout(() => setSaveConfirmed(false), 900);
+
       // Auto-trigger GDrive background sync worker instantly to back up the note
       import("../../../../shared/services/googleDriveService")
         .then((m) => m.runBackgroundSync())
@@ -433,46 +453,107 @@ export function DailyNote({ initialNote, dailyResetTime, date }: DailyNoteProps)
               className={`daily-note-dictate-btn ${isRecording ? "daily-note-dictate-btn--recording" : ""} ${isTranscribing ? "daily-note-dictate-btn--transcribing" : ""}`}
               onClick={handleToggleDictation}
               disabled={isTranscribing}
-              title={isRecording ? "Click to stop and transcribe" : "Click to dictate note"}
+              aria-label={
+                isRecording
+                  ? "Stop recording and transcribe note"
+                  : isTranscribing
+                    ? "Dictation busy transcribing audio"
+                    : "Start voice dictation"
+              }
+              aria-describedby={isTranscribing ? "daily-note-dictation-hint" : undefined}
+              title={
+                isRecording
+                  ? "Click to stop and transcribe"
+                  : isTranscribing
+                    ? "Wait for transcription to finish or click cancel"
+                    : "Click to dictate note"
+              }
             >
-              {isRecording ? (
-                <>
-                  <Square size={10} className="pulse-icon" fill="currentColor" />
-                  <span className="t-meta" style={{ color: "var(--strike-red)", fontWeight: 700 }}>
-                    [ STOP {Math.floor(durationSec / 60)}:{String(durationSec % 60).padStart(2, "0")} ]
-                  </span>
-                </>
-              ) : isTranscribing ? (
-                <>
-                  <Loader2 size={11} className="spin-icon" />
-                  <span className="t-meta" style={{ color: "var(--accent)" }}>
-                    [ {transcriptionStatus || "TRANSCRIBING..."} ]
-                  </span>
-                </>
-              ) : (
-                <>
-                  <Mic size={11} />
-                  <span className="t-meta">[ DICTATE ]</span>
-                </>
-              )}
+              <AnimatePresence mode="wait" initial={false}>
+                {isRecording ? (
+                  <motion.span
+                    key="recording"
+                    variants={ICON_BLUR_SWAP_VARIANTS}
+                    initial="initial"
+                    animate="animate"
+                    exit="exit"
+                    className="daily-note-btn-inner"
+                  >
+                    <Square size={10} className="pulse-icon" fill="currentColor" aria-hidden="true" />
+                    <span className="t-meta" style={{ color: "var(--strike-red)", fontWeight: 700 }}>
+                      [ STOP <OdometerNumber value={Math.floor(durationSec / 60)} />:<OdometerNumber value={String(durationSec % 60).padStart(2, "0")} /> ]
+                    </span>
+                  </motion.span>
+                ) : isTranscribing ? (
+                  <motion.span
+                    key="transcribing"
+                    variants={ICON_BLUR_SWAP_VARIANTS}
+                    initial="initial"
+                    animate="animate"
+                    exit="exit"
+                    className="daily-note-btn-inner"
+                  >
+                    <Loader2 size={11} className="spin-icon" aria-hidden="true" />
+                    <span className="t-meta" style={{ color: "var(--accent)" }}>
+                      [ {transcriptionStatus || "TRANSCRIBING..."} ]
+                    </span>
+                  </motion.span>
+                ) : (
+                  <motion.span
+                    key="idle"
+                    variants={ICON_BLUR_SWAP_VARIANTS}
+                    initial="initial"
+                    animate="animate"
+                    exit="exit"
+                    className="daily-note-btn-inner"
+                  >
+                    <Mic size={11} aria-hidden="true" />
+                    <span className="t-meta">[ DICTATE ]</span>
+                  </motion.span>
+                )}
+              </AnimatePresence>
             </button>
+
+            {isTranscribing && (
+              <span id="daily-note-dictation-hint" className="sr-only">
+                Dictation is paused while audio is being transcribed. Use Cancel to stop.
+              </span>
+            )}
 
             {!isRecording && !isTranscribing && (
               <button
                 type="button"
                 className="daily-note-mode-btn t-meta"
                 onClick={handleToggleVoiceMode}
+                aria-label={`Switch dictation mode, current mode ${activeVoiceMode}`}
                 title={`Click to switch mode (Current: ${activeVoiceMode.toUpperCase()})`}
               >
-                {activeVoiceMode === "local" ? (
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: "3px" }}>
-                    <Cpu size={10} /> [ LOCAL ]
-                  </span>
-                ) : (
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: "3px", color: "var(--accent)" }}>
-                    <Sparkles size={10} /> [ GROQ ]
-                  </span>
-                )}
+                <AnimatePresence mode="wait" initial={false}>
+                  {activeVoiceMode === "local" ? (
+                    <motion.span
+                      key="local"
+                      variants={ICON_BLUR_SWAP_VARIANTS}
+                      initial="initial"
+                      animate="animate"
+                      exit="exit"
+                      className="daily-note-btn-inner"
+                    >
+                      <Cpu size={10} aria-hidden="true" /> [ LOCAL ]
+                    </motion.span>
+                  ) : (
+                    <motion.span
+                      key="groq"
+                      variants={ICON_BLUR_SWAP_VARIANTS}
+                      initial="initial"
+                      animate="animate"
+                      exit="exit"
+                      className="daily-note-btn-inner"
+                      style={{ color: "var(--accent)" }}
+                    >
+                      <Sparkles size={10} aria-hidden="true" /> [ GROQ ]
+                    </motion.span>
+                  )}
+                </AnimatePresence>
               </button>
             )}
 
@@ -489,7 +570,10 @@ export function DailyNote({ initialNote, dailyResetTime, date }: DailyNoteProps)
             )}
           </div>
 
-          <span className="t-meta daily-note-saving" style={{ color: isSaving ? 'var(--text-primary)' : 'var(--text-muted)' }}>
+          <span
+            className={`t-meta daily-note-saving ${saveConfirmed ? "daily-note-saving--pulse" : ""}`}
+            style={{ color: isSaving ? "var(--text-primary)" : saveConfirmed ? "#4ade80" : "var(--text-muted)" }}
+          >
             {isSaving ? "SAVING..." : "SAVED"}
           </span>
           <div className="daily-note-sync" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -500,19 +584,22 @@ export function DailyNote({ initialNote, dailyResetTime, date }: DailyNoteProps)
                 opacity: syncStatus === "synced" ? 0.6 : 1,
               }}
             />
-            <span 
-              className="t-meta" 
-              style={{ 
+            <span
+              className="t-meta"
+              style={{
                 color: syncStatus === "synced" ? "var(--text-muted)" : syncStatus === "offline" ? "var(--strike-red)" : "var(--accent)",
                 opacity: syncStatus === "synced" ? 0.6 : 1,
-                fontWeight: syncStatus !== "synced" ? 600 : 'normal'
+                fontWeight: syncStatus !== "synced" ? 600 : "normal",
               }}
             >
               {syncStatus === "synced" ? "[ BACKED UP ]" : syncStatus === "offline" ? "[ OFFLINE ]" : "[ SAVED LOCALLY ]"}
             </span>
           </div>
-          <span className="t-meta daily-note-count" style={{ color: remaining <= 50 ? 'var(--strike-red)' : 'var(--text-muted)' }}>
-            {note.length} / {MAX_CHARS}
+          <span className="t-meta daily-note-count" style={{ color: remaining <= 50 ? "var(--strike-red)" : "var(--text-muted)" }}>
+            <span className="sr-only">{note.length} / {MAX_CHARS}</span>
+            <span aria-hidden="true" className="daily-note-count__visual">
+              <OdometerNumber value={note.length} instant={note.length > 0 && isSaving} /> / {MAX_CHARS}
+            </span>
           </span>
           <button 
             type="button"
@@ -525,6 +612,7 @@ export function DailyNote({ initialNote, dailyResetTime, date }: DailyNoteProps)
       </div>
       <textarea
         className="daily-note-input t-body"
+        aria-label={`Daily note for ${dateLabel}`}
         placeholder="Thoughts on today..."
         value={note}
         onChange={handleChange}

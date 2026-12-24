@@ -1,9 +1,14 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, FormEvent } from "react";
+import { AnimatePresence, Reorder } from "framer-motion";
+import { GripVertical, FolderPlus } from "lucide-react";
 import { HabitGroup } from "../../types";
 import { getGroups, createGroup, updateGroup, deleteGroup, reorderGroups, sanitizeGroupName } from "../../services/groupService";
 import { LucideIcon } from "../../../../shared/components/IconPicker/LucideIcon";
 import { useToast } from "../../../../shared/components/Toast/Toast";
+import { SkeletonCard } from "../../../../shared/components/Skeleton/Skeleton";
+import { EmptyState } from "../../../../shared/components/EmptyState/EmptyState";
 import { confirmDialog } from "../../../../shared/utils/tauri";
+import { DELETE_COLLAPSE_VARIANTS, SPRING_TACTILE } from "../../../../shared/constants/motion";
 import "./GroupManager.css";
 
 interface GroupManagerProps {
@@ -35,7 +40,7 @@ export function GroupManager({ onClose }: GroupManagerProps) {
     }
   }
 
-  async function handleAdd(e: React.FormEvent) {
+  async function handleAdd(e: FormEvent) {
     e.preventDefault();
     const sanitized = sanitizeGroupName(newName);
     if (!sanitized) return;
@@ -46,7 +51,7 @@ export function GroupManager({ onClose }: GroupManagerProps) {
     }
     try {
       const g = await createGroup(sanitized, groups.length);
-      setGroups([...groups, g]);
+      setGroups((prev) => [...prev, g]);
       setNewName("");
       showToast("[ GROUP CREATED ]");
     } catch (err: any) {
@@ -64,7 +69,7 @@ export function GroupManager({ onClose }: GroupManagerProps) {
     if (!confirmed) return;
     try {
       await deleteGroup(id);
-      setGroups(groups.filter((g) => g.id !== id));
+      setGroups((prev) => prev.filter((g) => g.id !== id));
       showToast("[ GROUP DELETED ]");
     } catch (err) {
       console.error(err);
@@ -90,7 +95,7 @@ export function GroupManager({ onClose }: GroupManagerProps) {
     }
     try {
       await updateGroup(editingId, sanitized);
-      setGroups(groups.map((g) => (g.id === editingId ? { ...g, name: sanitized } : g)));
+      setGroups((prev) => prev.map((g) => (g.id === editingId ? { ...g, name: sanitized } : g)));
       setEditingId(null);
       showToast("[ GROUP RENAMED ]");
     } catch (err: any) {
@@ -104,97 +109,188 @@ export function GroupManager({ onClose }: GroupManagerProps) {
     }
   }
 
-  async function handleMove(index: number, direction: -1 | 1) {
-    if (index + direction < 0 || index + direction >= groups.length) return;
-    
-    const newGroups = [...groups];
-    const temp = newGroups[index];
-    newGroups[index] = newGroups[index + direction];
-    newGroups[index + direction] = temp;
-    
-    // update order props
-    newGroups.forEach((g, i) => g.order = i);
-    setGroups(newGroups);
-
+  async function persistOrder(nextGroups: HabitGroup[]) {
+    const normalized = nextGroups.map((g, i) => ({ ...g, order: i }));
+    setGroups(normalized);
     try {
-      await reorderGroups(newGroups);
+      await reorderGroups(normalized);
     } catch (err) {
       console.error(err);
       showToast("[ FAILED TO REORDER ]");
-      loadGroups(); // revert
+      loadGroups();
     }
   }
 
-  if (loading) return <div className="t-meta">[ LOADING GROUPS... ]</div>;
+  async function handleMove(index: number, direction: -1 | 1) {
+    if (index + direction < 0 || index + direction >= groups.length) return;
+    const nextGroups = [...groups];
+    const temp = nextGroups[index];
+    nextGroups[index] = nextGroups[index + direction];
+    nextGroups[index + direction] = temp;
+    await persistOrder(nextGroups);
+  }
+
+  const trimmedNewName = newName.trim();
+
+  if (loading) {
+    return (
+      <div className="group-manager">
+        <SkeletonCard rows={3} height={140} />
+      </div>
+    );
+  }
 
   return (
     <div className="group-manager">
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+      <div className="group-manager__header">
         <h2 className="t-display">[ GROUP MANAGER ]</h2>
         {onClose && (
-          <button className="t-label" onClick={onClose} style={{ background: "none", border: "none", color: "var(--text-muted)", cursor: "pointer" }}>
+          <button
+            type="button"
+            className="group-manager__close t-label"
+            onClick={onClose}
+            aria-label="Close group manager"
+          >
             [ CLOSE ]
           </button>
         )}
       </div>
-      <p className="t-body" style={{ color: "var(--text-muted)", marginBottom: 24, marginTop: 4 }}>
-        Organize your habits into dashboard sections.
+      <p className="t-body group-manager__subtitle">
+        Organize your habits into dashboard sections. Drag handles or use arrows to reorder.
       </p>
 
       <form onSubmit={handleAdd} className="group-manager__add">
+        <label htmlFor="group-manager-new-input" className="sr-only">
+          New group name
+        </label>
         <input
+          id="group-manager-new-input"
           type="text"
           className="group-manager__input t-body"
           value={newName}
           onChange={(e) => setNewName(e.target.value)}
           placeholder="NEW GROUP NAME..."
+          aria-describedby={!trimmedNewName ? "group-add-hint" : undefined}
         />
-        <button type="submit" className="group-manager__btn t-label" disabled={!newName.trim()}>
+        <button
+          type="submit"
+          className="group-manager__btn t-label"
+          disabled={!trimmedNewName}
+          aria-describedby={!trimmedNewName ? "group-add-hint" : undefined}
+        >
           [ ADD ]
         </button>
       </form>
+      {!trimmedNewName && (
+        <span id="group-add-hint" className="group-manager__hint t-meta">
+          Enter a group name to enable [ ADD ].
+        </span>
+      )}
 
-      <div className="group-manager__list">
-        {groups.map((g, index) => (
-          <div key={g.id} className="group-manager__item">
-            {editingId === g.id ? (
-              <input
-                type="text"
-                autoFocus
-                className="group-manager__input t-body"
-                value={editName}
-                onChange={(e) => setEditName(e.target.value)}
-                onBlur={saveEdit}
-                onKeyDown={(e) => e.key === "Enter" && saveEdit()}
-              />
-            ) : (
-              <span className="t-body">{g.name}</span>
-            )}
-            
-            {editingId !== g.id && (
-              <div className="group-manager__actions">
-                <button onClick={() => { setEditingId(g.id); setEditName(g.name); }} title="Rename">
-                  <LucideIcon name="Edit2" size={16} />
-                </button>
-                <button onClick={() => handleMove(index, -1)} disabled={index === 0} title="Move Up">
-                  <LucideIcon name="ArrowUp" size={16} />
-                </button>
-                <button onClick={() => handleMove(index, 1)} disabled={index === groups.length - 1} title="Move Down">
-                  <LucideIcon name="ArrowDown" size={16} />
-                </button>
-                <button onClick={() => handleDelete(g.id)} style={{ color: "var(--strike-red)" }} title="Delete">
-                  <LucideIcon name="Trash2" size={16} />
-                </button>
-              </div>
-            )}
-          </div>
-        ))}
-        {groups.length === 0 && (
-          <div className="t-meta" style={{ textAlign: "center", padding: 24, opacity: 0.5 }}>
-            [ NO GROUPS CREATED YET ]
-          </div>
-        )}
-      </div>
+      {groups.length === 0 ? (
+        <EmptyState
+          icon={<FolderPlus size={20} strokeWidth={1.6} />}
+          title="NO GROUPS CREATED YET"
+          description="Type a category name above (like Morning, Focus, or Recovery) to group habits and todos."
+        />
+      ) : (
+        <Reorder.Group
+          axis="y"
+          values={groups}
+          onReorder={persistOrder}
+          className="group-manager__list"
+        >
+          <AnimatePresence mode="popLayout" initial={false}>
+            {groups.map((g, index) => (
+              <Reorder.Item
+                key={g.id}
+                value={g}
+                variants={DELETE_COLLAPSE_VARIANTS}
+                initial="initial"
+                animate="animate"
+                exit="exit"
+                whileDrag={{ scale: 1.02, zIndex: 10 }}
+                transition={SPRING_TACTILE}
+                className="group-manager__item"
+              >
+                <div className="group-manager__item-main">
+                  <span className="group-manager__drag-handle" aria-hidden="true">
+                    <GripVertical size={15} />
+                  </span>
+                  {editingId === g.id ? (
+                    <input
+                      type="text"
+                      autoFocus
+                      className="group-manager__input t-body"
+                      aria-label={`Rename group ${g.name}`}
+                      value={editName}
+                      onChange={(e) => setEditName(e.target.value)}
+                      onBlur={saveEdit}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          saveEdit();
+                        } else if (e.key === "Escape") {
+                          e.preventDefault();
+                          setEditingId(null);
+                        }
+                      }}
+                    />
+                  ) : (
+                    <span className="t-body group-manager__item-name">{g.name}</span>
+                  )}
+                </div>
+
+                {editingId !== g.id && (
+                  <div className="group-manager__actions">
+                    <div className="group-manager__reorder-actions">
+                      <button
+                        type="button"
+                        onClick={() => handleMove(index, -1)}
+                        disabled={index === 0}
+                        title="Move Up"
+                        aria-label={`Move ${g.name} up`}
+                      >
+                        <LucideIcon name="ArrowUp" size={16} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleMove(index, 1)}
+                        disabled={index === groups.length - 1}
+                        title="Move Down"
+                        aria-label={`Move ${g.name} down`}
+                      >
+                        <LucideIcon name="ArrowDown" size={16} />
+                      </button>
+                    </div>
+                    <span className="group-manager__actions-divider" aria-hidden="true" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingId(g.id);
+                        setEditName(g.name);
+                      }}
+                      title="Rename"
+                      aria-label={`Rename ${g.name}`}
+                    >
+                      <LucideIcon name="Edit2" size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      className="group-manager__delete-btn"
+                      onClick={() => handleDelete(g.id)}
+                      title="Delete"
+                      aria-label={`Delete ${g.name}`}
+                    >
+                      <LucideIcon name="Trash2" size={16} />
+                    </button>
+                  </div>
+                )}
+              </Reorder.Item>
+            ))}
+          </AnimatePresence>
+        </Reorder.Group>
+      )}
     </div>
   );
 }

@@ -1,5 +1,10 @@
 import { isMobileWeb, isTauri } from "../../../shared/utils/tauri";
-import { saveOAuthTokens, setWebMemoryToken } from "../../../shared/services/googleDriveService";
+import {
+  clearSessionForAccountSwitch,
+  getSessionUserEmail,
+  refreshWebBffSession,
+  saveOAuthTokens,
+} from "../../../shared/services/googleDriveService";
 import { LocalUser, auth, onAuthStateChanged as localOnAuthStateChanged, signOut as localSignOut } from "../../../shared/services/localDb";
 
 const AUTH_SUCCESS_HTML = `
@@ -62,15 +67,39 @@ function triggerAuthChange() {
   }
 }
 
-async function purgePreviousAccountIfChanged(nextUid: string, nextEmail: string | null): Promise<void> {
+async function purgePreviousAccountIfChanged(
+  nextUid: string,
+  nextEmail: string | null,
+  purgeIfNoUser = false
+): Promise<boolean> {
   const existingUserStr = localStorage.getItem("w_auth_user");
-  if (!existingUserStr) return;
+  const normalizedNextEmail = nextEmail ? nextEmail.toLowerCase().trim() : null;
+
+  if (!existingUserStr) {
+    const prevDriveEmail = (
+      (await getSessionUserEmail().catch(() => null)) ||
+      localStorage.getItem("w_gdrive_user_email") ||
+      ""
+    )
+      .toLowerCase()
+      .trim();
+
+    if (purgeIfNoUser || (prevDriveEmail && prevDriveEmail !== (normalizedNextEmail || ""))) {
+      await clearSessionForAccountSwitch();
+      localStorage.removeItem("w_gdrive_user_email");
+      localStorage.removeItem("w_daily_reset_time");
+      localStorage.removeItem("w_gdrive_state_modified_time");
+      localStorage.removeItem("w_gdrive_state_last_sync");
+      localStorage.removeItem("w_gdrive_last_poll");
+      return true;
+    }
+    return false;
+  }
 
   try {
     const existingUser = JSON.parse(existingUserStr);
     const prevUid = typeof existingUser?.uid === "string" ? existingUser.uid : null;
-    const prevEmail = typeof existingUser?.email === "string" ? existingUser.email.toLowerCase() : null;
-    const normalizedNextEmail = nextEmail ? nextEmail.toLowerCase() : null;
+    const prevEmail = typeof existingUser?.email === "string" ? existingUser.email.toLowerCase().trim() : null;
 
     const uidChanged = Boolean(prevUid && prevUid !== nextUid);
     const emailChanged = Boolean(prevEmail !== normalizedNextEmail);
@@ -85,14 +114,24 @@ async function purgePreviousAccountIfChanged(nextUid: string, nextEmail: string 
       } catch (clearErr) {
         console.error("[Auth] Failed to purge IDB cache on account switch:", clearErr);
       }
+      await clearSessionForAccountSwitch();
       localStorage.removeItem("w-auth-mock");
+      localStorage.removeItem("w_gdrive_user_email");
+      localStorage.removeItem("w_daily_reset_time");
       localStorage.removeItem("w_gdrive_state_modified_time");
       localStorage.removeItem("w_gdrive_state_last_sync");
       localStorage.removeItem("w_gdrive_last_poll");
+      return true;
     }
   } catch {
-    /* ignore malformed cached user */
+    if (purgeIfNoUser) {
+      await clearSessionForAccountSwitch();
+      localStorage.removeItem("w_gdrive_user_email");
+      localStorage.removeItem("w_daily_reset_time");
+      return true;
+    }
   }
+  return false;
 }
 
 async function commitUserSession(identity: VerifiedUserIdentity, pullDrive: boolean): Promise<LocalUser> {
@@ -114,6 +153,8 @@ async function commitUserSession(identity: VerifiedUserIdentity, pullDrive: bool
   localStorage.setItem("driveLinked", "true");
   if (identity.email) {
     localStorage.setItem("w_gdrive_user_email", identity.email);
+  } else {
+    localStorage.removeItem("w_gdrive_user_email");
   }
   window.dispatchEvent(new CustomEvent("w:gdrive-linked"));
 
@@ -189,7 +230,8 @@ export async function processGoogleOAuthToken(
   }
 
   const email = userInfo.email || null;
-  await purgePreviousAccountIfChanged(userInfo.sub, email);
+  // Pass purgeIfNoUser=true so a fresh login never inherits any previous account's refreshToken/userEmail
+  await purgePreviousAccountIfChanged(userInfo.sub, email, true);
 
   await saveOAuthTokens(accessToken, refreshToken || "", expiresInSeconds, email || undefined);
 
@@ -204,33 +246,41 @@ export async function processGoogleOAuthToken(
   );
 }
 
+export type WebBffSessionResult =
+  | { status: "authenticated"; user: LocalUser }
+  | { status: "unauthenticated" }
+  | { status: "error"; error?: string };
+
 /**
  * Hydrates a Web/Mobile user session strictly from the server-sealed HttpOnly BFF cookie.
+ * Shares the deduplicated refresh promise in googleDriveService to prevent double refreshes.
  */
-export async function hydrateWebBffSession(pullDrive = true): Promise<LocalUser> {
-  const res = await fetch("/api/auth/refresh", {
-    method: "POST",
-    credentials: "same-origin",
-  });
+export async function hydrateWebBffSession(
+  pullDrive = true,
+  options?: { forceRefresh?: boolean; fallbackUser?: Partial<LocalUser> & { uid?: string } }
+): Promise<LocalUser> {
+  const result = await refreshWebBffSession("/api/auth/refresh", options?.forceRefresh ?? true);
 
-  if (!res.ok) {
-    const errPayload = await res.json().catch(() => ({}));
-    throw new Error(errPayload?.error || `Session refresh failed (HTTP ${res.status})`);
+  if (result.status === "unauthenticated") {
+    const err = new Error("Web BFF session expired or unauthenticated.") as Error & { status?: number };
+    err.status = 401;
+    throw err;
+  }
+  if (result.status === "error") {
+    throw new Error(result.error || "Session refresh failed.");
   }
 
-  const data = await res.json();
-  if (!data?.user?.uid || !data?.accessToken) {
+  const resolvedUser = result.user?.uid ? result.user : options?.fallbackUser;
+  if (!resolvedUser?.uid) {
     throw new Error("Incomplete BFF session response.");
   }
 
-  setWebMemoryToken(data.accessToken, data.expiresIn || 3600);
-
   return commitUserSession(
     {
-      sub: data.user.uid,
-      email: data.user.email || null,
-      name: data.user.displayName || null,
-      picture: data.user.photoURL || null,
+      sub: resolvedUser.uid,
+      email: resolvedUser.email || null,
+      name: resolvedUser.displayName || null,
+      picture: resolvedUser.photoURL || null,
     },
     pullDrive
   );
@@ -239,9 +289,14 @@ export async function hydrateWebBffSession(pullDrive = true): Promise<LocalUser>
 /**
  * Checks whether the Web/Mobile browser already holds a valid HttpOnly BFF session cookie
  * (for example after a page refresh or a mobile same-window OAuth redirect).
+ * Returns a discriminated status so callers never unlink Google Drive on transient errors.
  */
-export async function restoreWebBffSession(): Promise<LocalUser | null> {
-  if (isTauri()) return auth.currentUser;
+export async function restoreWebBffSession(): Promise<WebBffSessionResult> {
+  if (isTauri()) {
+    return auth.currentUser
+      ? { status: "authenticated", user: auth.currentUser }
+      : { status: "unauthenticated" };
+  }
 
   try {
     const res = await fetch("/api/auth/session", {
@@ -249,16 +304,32 @@ export async function restoreWebBffSession(): Promise<LocalUser | null> {
       credentials: "same-origin",
     });
 
-    if (!res.ok) return null;
-    const data = await res.json();
-    if (!data?.authenticated || !data?.user?.uid) {
-      return null;
+    if (res.status === 401) {
+      return { status: "unauthenticated" };
+    }
+    if (!res.ok) {
+      return { status: "error", error: `HTTP ${res.status}` };
     }
 
-    return await hydrateWebBffSession(true);
-  } catch (err) {
+    const data = await res.json();
+    if (!data?.authenticated || !data?.user?.uid) {
+      return { status: "unauthenticated" };
+    }
+
+    const user = await hydrateWebBffSession(true, {
+      forceRefresh: false,
+      fallbackUser: data.user,
+    });
+    return { status: "authenticated", user };
+  } catch (err: any) {
+    if (err?.status === 401) {
+      return { status: "unauthenticated" };
+    }
     console.warn("[Auth] Failed to restore Web BFF session:", err);
-    return null;
+    return {
+      status: "error",
+      error: err instanceof Error ? err.message : String(err),
+    };
   }
 }
 
@@ -416,51 +487,53 @@ async function signInWithGoogleDesktop(): Promise<LocalUser> {
   const port = await oauthPlugin.start({
     response: AUTH_SUCCESS_HTML,
   });
-  const redirectUri = `http://localhost:${port}`;
+
+  let timeout: ReturnType<typeof setTimeout> | null = null;
+  let unlisten: (() => void) | null = null;
+  let callbackUrl: string;
   const state = crypto.randomUUID();
   const nonce = crypto.randomUUID();
+  const redirectUri = `http://localhost:${port}`;
 
-  const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
-  authUrl.searchParams.set("client_id", clientId);
-  authUrl.searchParams.set("redirect_uri", redirectUri);
-  authUrl.searchParams.set("response_type", "code");
-  authUrl.searchParams.set("scope", "openid email profile https://www.googleapis.com/auth/drive.file");
-  authUrl.searchParams.set("state", state);
-  authUrl.searchParams.set("nonce", nonce);
-  authUrl.searchParams.set("access_type", "offline");
-  authUrl.searchParams.set("prompt", "consent select_account");
-  authUrl.searchParams.set("code_challenge", codeChallenge);
-  authUrl.searchParams.set("code_challenge_method", "S256");
-
-  let resolveToken: (url: string) => void;
-  let rejectToken: (err: Error) => void;
-  const tokenPromise = new Promise<string>((resolve, reject) => {
-    resolveToken = resolve;
-    rejectToken = reject;
-  });
-
-  const timeout = setTimeout(async () => {
-    try { await oauthPlugin.cancel(port); } catch { /* ignore */ }
-    rejectToken(new Error("Sign-in timed out. Please try again."));
-  }, 120_000);
-
-  const unlisten = await oauthPlugin.onUrl((url: string) => {
-    // Ignore spurious browser resource requests on loopback (e.g. /favicon.ico)
-    if (!url.includes("code=") && !url.includes("error=")) {
-      return;
-    }
-    clearTimeout(timeout);
-    resolveToken(url);
-  });
-
-  await openUrl(authUrl.toString());
-
-  let callbackUrl: string;
   try {
+    const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+    authUrl.searchParams.set("client_id", clientId);
+    authUrl.searchParams.set("redirect_uri", redirectUri);
+    authUrl.searchParams.set("response_type", "code");
+    authUrl.searchParams.set("scope", "openid email profile https://www.googleapis.com/auth/drive.file");
+    authUrl.searchParams.set("state", state);
+    authUrl.searchParams.set("nonce", nonce);
+    authUrl.searchParams.set("access_type", "offline");
+    authUrl.searchParams.set("prompt", "consent select_account");
+    authUrl.searchParams.set("code_challenge", codeChallenge);
+    authUrl.searchParams.set("code_challenge_method", "S256");
+
+    let resolveToken: (url: string) => void;
+    let rejectToken: (err: Error) => void;
+    const tokenPromise = new Promise<string>((resolve, reject) => {
+      resolveToken = resolve;
+      rejectToken = reject;
+    });
+
+    timeout = setTimeout(async () => {
+      try { await oauthPlugin.cancel(port); } catch { /* ignore */ }
+      rejectToken(new Error("Sign-in timed out. Please try again."));
+    }, 120_000);
+
+    unlisten = await oauthPlugin.onUrl((url: string) => {
+      // Ignore spurious browser resource requests on loopback (e.g. /favicon.ico)
+      if (!url.includes("code=") && !url.includes("error=")) {
+        return;
+      }
+      if (timeout) clearTimeout(timeout);
+      resolveToken(url);
+    });
+
+    await openUrl(authUrl.toString());
     callbackUrl = await tokenPromise;
   } finally {
-    unlisten();
-    clearTimeout(timeout);
+    if (unlisten) unlisten();
+    if (timeout) clearTimeout(timeout);
     try { await oauthPlugin.cancel(port); } catch { /* ignore cleanup errors */ }
   }
 

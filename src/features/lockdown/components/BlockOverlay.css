@@ -105,3 +105,25 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+.block-overlay__error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 360px;
+  padding: 10px 12px;
+  color: var(--strike-red);
+  border: 1px solid rgba(232, 115, 108, 0.4);
+  background: rgba(232, 115, 108, 0.08);
+  border-radius: 6px;
+  text-align: left;
+}
+
+body.low-graphics .block-overlay {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+body.low-graphics .block-overlay__icon {
+  animation: none !important;
+}

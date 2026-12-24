@@ -22,6 +22,10 @@
   min-height: 0;
 }
 
+.layout__content:has(.timetable-page) {
+  padding: 0 !important;
+}
+
 /* ─── Tier 2: Medium / Restored Desktop (769px – 1024px) ────────── */
 @media (min-width: 769px) and (max-width: 1024px) {
   .layout {

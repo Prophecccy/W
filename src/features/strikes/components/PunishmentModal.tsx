@@ -1,47 +1,62 @@
-import { useState, useEffect, useMemo, memo } from "react";
+import { useState, useEffect, useMemo, memo, type PointerEvent } from "react";
+import { motion } from "framer-motion";
 import { PunishmentChoice, PUNISHMENT_OPTIONS } from "../types";
 import { LucideIcon } from "../../../shared/components/IconPicker/LucideIcon";
 import { Habit, HabitGroup } from "../../habits/types";
 import { getHabits, createHabit } from "../../habits/services/habitService";
 import { getGroups } from "../../habits/services/groupService";
 import { resetStrikes } from "../services/strikeService";
-import { HabitForm } from "../../habits/components/HabitForm/HabitForm";
+import { HabitForm, type HabitFormProps } from "../../habits/components/HabitForm/HabitForm";
 import { TodoForm } from "../../todos/components/TodoForm/TodoForm";
+import { CheckmarkDraw } from "../../../shared/components/CheckmarkDraw/CheckmarkDraw";
+import { OdometerNumber } from "../../../shared/components/OdometerNumber/OdometerNumber";
+import { ProgressActionButton } from "../../../shared/components/ProgressActionButton/ProgressActionButton";
+import { SPRING_MODAL } from "../../../shared/constants/motion";
 import { isTauri } from "../../../shared/utils/tauri";
 import { playMechanicalClick, playSubtleThud, playLockLatch } from "../../../shared/services/tactileAudioService";
 import "./PunishmentModal.css";
 
-const getProposedDelta = (habit: Habit) => {
-  if (!habit.metric) return "";
+interface ProposedDeltaInfo {
+  currentTarget: number;
+  newTarget: number;
+  delta: number;
+  unit: string;
+  isLimiter: boolean;
+}
+
+const getProposedDeltaInfo = (habit: Habit): ProposedDeltaInfo | null => {
+  if (!habit.metric) return null;
   const currentTarget = habit.metric.targetValue;
   const unit = habit.metric.unit || "reps";
   if (habit.type === "limiter") {
     const decrease = Math.max(1, Math.round(currentTarget / 3));
     const newTarget = Math.max(1, currentTarget - decrease);
-    return `${currentTarget} → ${newTarget} ${unit} [ -${decrease} limit ]`;
+    return { currentTarget, newTarget, delta: decrease, unit, isLimiter: true };
   } else {
     const increase = Math.max(1, Math.round(currentTarget / 3));
     const newTarget = currentTarget + increase;
-    return `${currentTarget} → ${newTarget} ${unit} [ +${increase} target ]`;
+    return { currentTarget, newTarget, delta: increase, unit, isLimiter: false };
   }
 };
 
 interface HabitPenanceCardProps {
   habit: Habit;
   isSelected: boolean;
-  proposedDelta: string;
+  deltaInfo: ProposedDeltaInfo | null;
   onSelect: (id: string) => void;
 }
 
 const HabitPenanceCard = memo(function HabitPenanceCard({
   habit,
   isSelected,
-  proposedDelta,
+  deltaInfo,
   onSelect,
 }: HabitPenanceCardProps) {
   return (
     <button
+      type="button"
       className={`punishment-card ${isSelected ? "punishment-card--selected" : ""}`}
+      aria-pressed={isSelected}
       onClick={() => {
         playMechanicalClick();
         onSelect(habit.id);
@@ -53,12 +68,23 @@ const HabitPenanceCard = memo(function HabitPenanceCard({
       <div className="punishment-card__text">
         <span className="t-label">{habit.title}</span>
         <span className="t-meta" style={{ color: "var(--text-muted)", marginTop: 4 }}>
-          {habit.type.toUpperCase()} | {proposedDelta}
+          {habit.type.toUpperCase()}
+          {deltaInfo && (
+            <>
+              {" | "}
+              <OdometerNumber value={deltaInfo.currentTarget} /> →{" "}
+              <OdometerNumber value={deltaInfo.newTarget} suffix={` ${deltaInfo.unit}`} />{" "}
+              [{" "}
+              {deltaInfo.isLimiter ? "-" : "+"}
+              <OdometerNumber value={deltaInfo.delta} />{" "}
+              {deltaInfo.isLimiter ? "limit" : "target"} ]
+            </>
+          )}
         </span>
       </div>
       {isSelected && (
         <div className="punishment-card__check">
-          <LucideIcon name="Check" size={16} />
+          <CheckmarkDraw size={18} withCircle pulse color="var(--strike-red)" />
         </div>
       )}
     </button>
@@ -77,8 +103,9 @@ export function PunishmentModal({ onConfirm, onCancel, userResetTime }: Punishme
   const [step, setStep] = useState<PunishmentStep>("select_penance");
   const [selected, setSelected] = useState<PunishmentChoice | null>(null);
   const [confirming, setConfirming] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const handleDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+  const handleDrag = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     if (e.target instanceof Element && (
       e.target.closest("button") ||
@@ -104,10 +131,10 @@ export function PunishmentModal({ onConfirm, onCancel, userResetTime }: Punishme
   // Groups for Form Creation
   const [groups, setGroups] = useState<HabitGroup[]>([]);
 
-  // Fetch active habits when transitioning to selection screen
   useEffect(() => {
     if (step === "select_habit") {
       setLoadingHabits(true);
+      setErrorMsg(null);
       getHabits()
         .then((data) => {
           const eligible = data.filter(
@@ -118,22 +145,29 @@ export function PunishmentModal({ onConfirm, onCancel, userResetTime }: Punishme
             setSelectedHabitId(eligible[0].id);
           }
         })
-        .catch((err) => console.error("Error loading habits for penance:", err))
+        .catch((err) => {
+          console.error("Error loading habits for penance:", err);
+          setErrorMsg("Failed to load eligible habits. Go back and retry, or choose a different penance.");
+        })
         .finally(() => setLoadingHabits(false));
     }
   }, [step]);
 
-  // Fetch groups for forms
   useEffect(() => {
     if (step === "habit_form" || step === "todo_form") {
+      setErrorMsg(null);
       getGroups()
         .then(setGroups)
-        .catch((err) => console.error("Error loading groups for penance:", err));
+        .catch((err) => {
+          console.error("Error loading groups for penance:", err);
+          setErrorMsg("Could not load habit groups. You can still submit without a group.");
+        });
     }
   }, [step]);
 
   const handleConfirm = () => {
     if (!selected) return;
+    setErrorMsg(null);
 
     if (selected === "increase_difficulty") {
       if (step === "select_penance") {
@@ -149,7 +183,8 @@ export function PunishmentModal({ onConfirm, onCancel, userResetTime }: Punishme
     }
   };
 
-  const handleHabitSubmit = async (data: any) => {
+  const handleHabitSubmit = async (data: Parameters<HabitFormProps["onSubmit"]>[0]) => {
+    setErrorMsg(null);
     try {
       setConfirming(true);
       const allHabits = await getHabits();
@@ -179,33 +214,37 @@ export function PunishmentModal({ onConfirm, onCancel, userResetTime }: Punishme
         levelProgress: 0,
       };
 
-      await createHabit(newHabit as Omit<Habit, "id" | "uid">);
+      await createHabit(newHabit as unknown as Omit<Habit, "id" | "uid">);
       await resetStrikes();
       playLockLatch();
       onConfirm("add_habit", undefined, true);
     } catch (e) {
+      const msg = e instanceof Error ? e.message : "Failed to create penance habit";
       console.error("Failed to create penance habit:", e);
+      setErrorMsg(`${msg}. Check your fields and try submitting again.`);
       setConfirming(false);
     }
   };
 
   const handleTodoSuccess = async () => {
+    setErrorMsg(null);
     try {
       setConfirming(true);
       await resetStrikes();
       playLockLatch();
       onConfirm("add_todo", undefined, true);
     } catch (e) {
+      const msg = e instanceof Error ? e.message : "Failed to reset strikes";
       console.error("Failed to resolve strikes for penance todo:", e);
+      setErrorMsg(`${msg}. Your todo was saved — retry resolving lockout.`);
       setConfirming(false);
     }
   };
 
-  // Pre-calculate deltas to prevent CPU churn during selection toggles
   const proposedDeltas = useMemo(() => {
-    const deltas: Record<string, string> = {};
+    const deltas: Record<string, ProposedDeltaInfo | null> = {};
     habits.forEach((h) => {
-      deltas[h.id] = getProposedDelta(h);
+      deltas[h.id] = getProposedDeltaInfo(h);
     });
     return deltas;
   }, [habits]);
@@ -215,10 +254,17 @@ export function PunishmentModal({ onConfirm, onCancel, userResetTime }: Punishme
     return (
       <div className="punishment-overlay" onPointerDown={handleDrag} data-tauri-drag-region>
         <div className="punishment-modal punishment-modal--form" onClick={(e) => e.stopPropagation()}>
+          <div className="punishment-modal__step-banner t-meta">STEP 2 OF 2 · CREATE PENANCE HABIT</div>
+          {errorMsg && (
+            <div role="alert" className="punishment-modal__error t-meta">{errorMsg}</div>
+          )}
           <HabitForm
             groups={groups}
             onSubmit={handleHabitSubmit}
-            onCancel={() => setStep("select_penance")}
+            onCancel={() => {
+              setErrorMsg(null);
+              setStep("select_penance");
+            }}
             userResetTime={userResetTime}
           />
         </div>
@@ -231,9 +277,16 @@ export function PunishmentModal({ onConfirm, onCancel, userResetTime }: Punishme
     return (
       <div className="punishment-overlay" onPointerDown={handleDrag} data-tauri-drag-region>
         <div className="punishment-modal punishment-modal--form" onClick={(e) => e.stopPropagation()}>
+          <div className="punishment-modal__step-banner t-meta">STEP 2 OF 2 · CREATE PENANCE TODO</div>
+          {errorMsg && (
+            <div role="alert" className="punishment-modal__error t-meta">{errorMsg}</div>
+          )}
           <TodoForm
             groups={groups}
-            onClose={() => setStep("select_penance")}
+            onClose={() => {
+              setErrorMsg(null);
+              setStep("select_penance");
+            }}
             onSuccess={handleTodoSuccess}
             dailyResetTime={userResetTime}
           />
@@ -242,25 +295,52 @@ export function PunishmentModal({ onConfirm, onCancel, userResetTime }: Punishme
     );
   }
 
+  const isStepTwo = step === "select_habit";
+  const confirmDisabled = isStepTwo
+    ? habits.length === 0 || !selectedHabitId || confirming
+    : !selected || confirming;
+
   // ── Render: Selection Step ──────────────────────────────────────
   return (
     <div className="punishment-overlay" onClick={() => { playSubtleThud(); onCancel(); }} onPointerDown={handleDrag} data-tauri-drag-region>
-      <div className="punishment-modal" onClick={(e) => e.stopPropagation()}>
-        {step === "select_penance" ? (
-          <>
-            <div className="punishment-modal__header" onPointerDown={handleDrag} data-tauri-drag-region style={{ cursor: "grab" }}>
-              <h2 className="t-display">[ CHOOSE YOUR PENANCE ]</h2>
-              <p className="t-body" style={{ color: "var(--text-muted)", marginTop: 8 }}>
-                Select one option to resolve your lockout and reset strikes to 0.
-              </p>
-            </div>
+      <motion.div
+        layout
+        transition={SPRING_MODAL}
+        className="punishment-modal"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="punishment-modal__header" onPointerDown={handleDrag} data-tauri-drag-region style={{ cursor: "grab" }}>
+          <div className="punishment-modal__step-cue t-meta">
+            {isStepTwo ? "STEP 2 OF 2" : "STEP 1 OF 2"}
+          </div>
+          <h2 className="t-display">
+            {isStepTwo ? "[ SELECT TARGET HABIT ]" : "[ CHOOSE YOUR PENANCE ]"}
+          </h2>
+          <p className="t-body prose-measure" style={{ color: "var(--text-muted)", marginTop: 8, marginInline: "auto" }}>
+            {isStepTwo
+              ? "Select an active habit to adjust its difficulty."
+              : "Select one option to resolve your lockout and reset strikes to 0."}
+          </p>
+        </div>
 
-            <div className="punishment-modal__options">
-              {PUNISHMENT_OPTIONS.map((opt) => (
+        {errorMsg && (
+          <div role="alert" className="punishment-modal__error t-meta">{errorMsg}</div>
+        )}
+
+        {!isStepTwo ? (
+          <div className="punishment-modal__options">
+            {PUNISHMENT_OPTIONS.map((opt) => {
+              const isSelected = selected === opt.id;
+              return (
                 <button
                   key={opt.id}
-                  className={`punishment-card ${selected === opt.id ? "punishment-card--selected" : ""}`}
-                  onClick={() => { playMechanicalClick(); setSelected(opt.id); }}
+                  type="button"
+                  aria-pressed={isSelected}
+                  className={`punishment-card ${isSelected ? "punishment-card--selected" : ""}`}
+                  onClick={() => {
+                    playMechanicalClick();
+                    setSelected(opt.id);
+                  }}
                 >
                   <div className="punishment-card__icon">
                     <LucideIcon name={opt.icon} size={24} />
@@ -271,77 +351,75 @@ export function PunishmentModal({ onConfirm, onCancel, userResetTime }: Punishme
                       {opt.description}
                     </span>
                   </div>
-                  {selected === opt.id && (
+                  {isSelected && (
                     <div className="punishment-card__check">
-                      <LucideIcon name="Check" size={16} />
+                      <CheckmarkDraw size={18} withCircle pulse color="var(--strike-red)" />
                     </div>
                   )}
                 </button>
-              ))}
-            </div>
-
-            <div className="punishment-modal__footer">
-              <button className="t-label punishment-modal__cancel" onClick={onCancel}>
-                [ CANCEL ]
-              </button>
-              <button
-                className="t-label punishment-modal__confirm"
-                onClick={handleConfirm}
-                disabled={!selected || confirming}
-              >
-                {confirming ? "[ RESOLVING... ]" : "[ CONFIRM ]"}
-              </button>
-            </div>
-          </>
+              );
+            })}
+          </div>
         ) : (
-          <>
-            <div className="punishment-modal__header" onPointerDown={handleDrag} data-tauri-drag-region style={{ cursor: "grab" }}>
-              <h2 className="t-display">[ SELECT TARGET HABIT ]</h2>
-              <p className="t-body" style={{ color: "var(--text-muted)", marginTop: 8 }}>
-                Select an active habit to adjust its difficulty.
-              </p>
-            </div>
-
-            <div className="punishment-modal__options punishment-modal__options--scroll">
-              {loadingHabits ? (
-                <div className="punishment-modal__loading t-meta">[ RETRIEVING HABITS... ]</div>
-              ) : habits.length === 0 ? (
-                <div className="punishment-modal__empty">
-                  <span className="t-meta" style={{ color: "var(--strike-red)" }}>
-                    [ NO ELIGIBLE HABITS FOUND ]
-                  </span>
-                  <span className="t-body mt-2" style={{ color: "var(--text-muted)", textAlign: "center", fontSize: "14px" }}>
-                    Increasing difficulty requires active Metric or Limiter habits. Please select another penance.
-                  </span>
-                </div>
-              ) : (
-                habits.map((h) => (
-                  <HabitPenanceCard
-                    key={h.id}
-                    habit={h}
-                    isSelected={selectedHabitId === h.id}
-                    proposedDelta={proposedDeltas[h.id] || ""}
-                    onSelect={setSelectedHabitId}
-                  />
-                ))
-              )}
-            </div>
-
-            <div className="punishment-modal__footer">
-              <button className="t-label punishment-modal__cancel" onClick={() => setStep("select_penance")}>
-                [ BACK ]
-              </button>
-              <button
-                className="t-label punishment-modal__confirm"
-                onClick={handleConfirm}
-                disabled={habits.length === 0 || !selectedHabitId || confirming}
-              >
-                {confirming ? "[ APPLYING... ]" : "[ CONFIRM ]"}
-              </button>
-            </div>
-          </>
+          <div className="punishment-modal__options punishment-modal__options--scroll scroll-fade-y">
+            {loadingHabits ? (
+              <div className="punishment-modal__loading t-meta">[ RETRIEVING HABITS... ]</div>
+            ) : habits.length === 0 ? (
+              <div className="punishment-modal__empty">
+                <span className="t-meta" style={{ color: "var(--strike-red)" }}>
+                  [ NO ELIGIBLE HABITS FOUND ]
+                </span>
+                <span className="t-body mt-2 prose-measure" style={{ color: "var(--text-muted)", textAlign: "center", fontSize: "14px" }}>
+                  Increasing difficulty requires active Metric or Limiter habits. Please go back and select another penance.
+                </span>
+              </div>
+            ) : (
+              habits.map((h) => (
+                <HabitPenanceCard
+                  key={h.id}
+                  habit={h}
+                  isSelected={selectedHabitId === h.id}
+                  deltaInfo={proposedDeltas[h.id] || null}
+                  onSelect={setSelectedHabitId}
+                />
+              ))
+            )}
+          </div>
         )}
-      </div>
+
+        {confirmDisabled && !confirming && (
+          <p className="t-meta punishment-modal__hint">
+            {!isStepTwo
+              ? "Select one penance card above to continue."
+              : habits.length === 0
+                ? "Go back to pick Add Habit or Add Todo instead."
+                : "Select a habit above to apply the adjusted target."}
+          </p>
+        )}
+
+        <div className="punishment-modal__footer">
+          <button
+            type="button"
+            className="t-label punishment-modal__cancel"
+            onClick={() => {
+              setErrorMsg(null);
+              if (isStepTwo) setStep("select_penance");
+              else onCancel();
+            }}
+          >
+            {isStepTwo ? "[ BACK ]" : "[ CANCEL ]"}
+          </button>
+          <ProgressActionButton
+            className="t-label punishment-modal__confirm"
+            state={confirming ? "busy" : "idle"}
+            busyLabel={isStepTwo ? "[ APPLYING... ]" : "[ RESOLVING... ]"}
+            onClick={handleConfirm}
+            disabled={confirmDisabled}
+          >
+            {isStepTwo ? "[ CONFIRM ]" : "[ CONTINUE ]"}
+          </ProgressActionButton>
+        </div>
+      </motion.div>
     </div>
   );
 }

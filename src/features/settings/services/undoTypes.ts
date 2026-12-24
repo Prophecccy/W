@@ -7,6 +7,7 @@ export type UndoActionType =
   | "todo_delete"
   | "todo_complete"
   | "todo_increment"
+  | "todo_subtodo_toggle"
   | "strike_added";
 
 export interface UndoAction {

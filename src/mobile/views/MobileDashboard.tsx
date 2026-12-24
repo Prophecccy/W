@@ -1,23 +1,42 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { AnimatePresence, motion } from "framer-motion";
+import { Check, Info, Trash2, Undo2, Target, ListChecks } from "lucide-react";
 import { HabitCard } from "../../features/habits/components/HabitCard/HabitCard";
 import { TodoCard } from "../../features/todos/components/TodoCard/TodoCard";
 import { DailyNote } from "../../features/habits/components/DailyNote/DailyNote";
-import { Habit, HabitLog, HabitGroup } from "../../features/habits/types";
-import { Todo } from "../../features/todos/types";
+import { OdometerNumber } from "../../shared/components/OdometerNumber/OdometerNumber";
+import { SkeletonCard } from "../../shared/components/Skeleton/Skeleton";
+import { EmptyState } from "../../shared/components/EmptyState/EmptyState";
+import { useToast } from "../../shared/components/Toast/Toast";
+import { SwipeActionRow } from "../components/SwipeActionRow/SwipeActionRow";
+import type { Habit, HabitLog, HabitGroup } from "../../features/habits/types";
+import type { Todo } from "../../features/todos/types";
 import { getHabits, deleteHabit, archiveExpiredEndpointHabits } from "../../features/habits/services/habitService";
 import { getGroups } from "../../features/habits/services/groupService";
 import { getTodayLog, getLogRange, completeHabit, uncompleteHabit } from "../../features/habits/services/logService";
 import { getLocalNote } from "../../features/logs/services/localLogService";
-import { getTodos, completeTodo, deleteTodo } from "../../features/todos/services/todoService";
+import {
+  getTodos,
+  completeTodo,
+  completeNumberedTodoFull,
+  incrementNumberedTodo,
+  deleteTodo,
+  restoreTodo,
+  toggleSubTodo,
+} from "../../features/todos/services/todoService";
+import { applySubTodoToggle, canCompleteParentTodo } from "../../features/todos/utils/subtodoUtils";
 import { isHabitScheduledToday, isHabitResting, isHabitWithinActiveWindow } from "../../features/habits/utils/scheduleEngine";
 import { HabitDetail } from "../../features/habits/components/HabitDetail/HabitDetail";
 import { useLogicalToday } from "../../shared/hooks/useLogicalToday";
-import { User } from "../../shared/types";
+import type { User } from "../../shared/types";
 import { useTimeLeft } from "../../features/dashboard/hooks/useTimeLeft";
 import { isTauri, confirmDialog } from "../../shared/utils/tauri";
 import { playMechanicalClick, playSubtleThud } from "../../shared/services/tactileAudioService";
-import { SPRING_LAYOUT } from "../../shared/constants/motion";
+import {
+  DELETE_COLLAPSE_VARIANTS,
+  ELASTIC_PILL_TRANSITION,
+  SPRING_LAYOUT,
+} from "../../shared/constants/motion";
 import "./MobileDashboard.css";
 
 interface MobileDashboardProps {
@@ -25,7 +44,10 @@ interface MobileDashboardProps {
   gapResult?: any;
 }
 
+type MobileTab = "all" | "habits" | "limiters" | "todos";
+
 export function MobileDashboard({ userDoc }: MobileDashboardProps) {
+  const { showToast } = useToast();
   const [loading, setLoading] = useState(true);
   const [habits, setHabits] = useState<Habit[]>([]);
   const [log, setLog] = useState<HabitLog | null>(null);
@@ -34,7 +56,51 @@ export function MobileDashboard({ userDoc }: MobileDashboardProps) {
   const [groups, setGroups] = useState<HabitGroup[]>([]);
   const [selectedHabitId, setSelectedHabitId] = useState<string | null>(null);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
-  const [mobileTab, setMobileTab] = useState<"all" | "habits" | "limiters" | "todos">("all");
+  const [mobileTab, setMobileTab] = useState<MobileTab>("all");
+
+  // Preserve scrollTop of #mobile-main-scroll per segment tab
+  const tabScrollRef = useRef<Record<MobileTab, number>>({
+    all: 0,
+    habits: 0,
+    limiters: 0,
+    todos: 0,
+  });
+
+  const handleTabSwitch = useCallback(
+    (nextTab: MobileTab) => {
+      if (nextTab === mobileTab) return;
+      playMechanicalClick();
+      const scroller = document.getElementById("mobile-main-scroll");
+      if (scroller) {
+        tabScrollRef.current[mobileTab] = scroller.scrollTop;
+        try {
+          sessionStorage.setItem(`w_scroll_mem:mobile-dash:${mobileTab}`, String(scroller.scrollTop));
+        } catch {
+          /* ignore quota */
+        }
+      }
+      setMobileTab(nextTab);
+    },
+    [mobileTab]
+  );
+
+  useEffect(() => {
+    const scroller = document.getElementById("mobile-main-scroll");
+    if (!scroller) return;
+    let targetY = tabScrollRef.current[mobileTab];
+    try {
+      const saved = sessionStorage.getItem(`w_scroll_mem:mobile-dash:${mobileTab}`);
+      if (saved !== null) {
+        const parsed = Number(saved);
+        if (Number.isFinite(parsed) && parsed >= 0) targetY = parsed;
+      }
+    } catch {
+      /* ignore */
+    }
+    requestAnimationFrame(() => {
+      scroller.scrollTop = targetY;
+    });
+  }, [mobileTab]);
 
   const today = useLogicalToday(userDoc?.settings?.dailyResetTime);
 
@@ -143,7 +209,175 @@ export function MobileDashboard({ userDoc }: MobileDashboardProps) {
     return () => {
       active = false;
     };
-  }, [today, userDoc?.settings?.weeklyResetDay, refreshTrigger]);
+  }, [today, userDoc?.settings?.weeklyResetDay, userDoc?.settings?.dailyResetTime, refreshTrigger]);
+
+  // ── Optimistic Habit Complete / Undo with Rollback ─────────────────
+  const handleCompleteHabitOptimistic = useCallback(
+    async (h: Habit) => {
+      const prevLog = log;
+      const prevPeriodLogs = periodLogs;
+      const existing = log?.habits?.[h.id];
+      const existingVal = existing?.value ?? 0;
+      const target = h.metric?.targetValue ?? 1;
+      const nextVal = existingVal + 1;
+      const multiDay = isMultiDayMetric(h);
+      const weeklyResetDay = userDoc?.settings?.weeklyResetDay ?? 1;
+      const periodTotalAfter = multiDay
+        ? getTotalInRange(periodLogs, h.id, getPeriodStart(h, today, weeklyResetDay)) + 1
+        : nextVal;
+      const nextCompleted = h.type === "limiter" ? false : periodTotalAfter >= target;
+
+      // Optimistically patch today's log
+      if (log) {
+        const nextEntry = {
+          completed: nextCompleted,
+          value: nextVal,
+          target,
+          completions: [...(existing?.completions ?? []), { timestamp: Date.now(), value: 1 }],
+        };
+        setLog({
+          ...log,
+          habits: { ...log.habits, [h.id]: nextEntry },
+        });
+      }
+
+      // Optimistically patch periodLogs for multi-day metric/limiter habits
+      if (multiDay) {
+        setPeriodLogs((prev) => {
+          const idx = prev.findIndex((p) => p.date === today);
+          if (idx === -1) return prev;
+          const cur = prev[idx];
+          const curEntry = cur.habits?.[h.id];
+          const copy = [...prev];
+          copy[idx] = {
+            ...cur,
+            habits: {
+              ...cur.habits,
+              [h.id]: {
+                completed: nextCompleted,
+                value: (curEntry?.value ?? 0) + 1,
+                target,
+                completions: [...(curEntry?.completions ?? []), { timestamp: Date.now(), value: 1 }],
+              },
+            },
+          };
+          return copy;
+        });
+      }
+
+      try {
+        await completeHabit(h.id, 1, target, "", userDoc?.settings?.dailyResetTime);
+        setRefreshTrigger((prev) => prev + 1);
+      } catch (err) {
+        console.error("[MobileDashboard] completeHabit failed, rolling back:", err);
+        setLog(prevLog);
+        setPeriodLogs(prevPeriodLogs);
+        showToast(
+          err instanceof Error && /freeze/i.test(err.message)
+            ? "[ FROZEN — COMPLETION DISABLED ]"
+            : "[ UPDATE FAILED — REVERTED ]"
+        );
+      }
+    },
+    [log, periodLogs, today, userDoc?.settings?.dailyResetTime, userDoc?.settings?.weeklyResetDay, showToast]
+  );
+
+  const handleUndoHabitOptimistic = useCallback(
+    async (h: Habit) => {
+      const prevLog = log;
+      const prevPeriodLogs = periodLogs;
+
+      if (log) {
+        const nextHabits = { ...log.habits };
+        delete nextHabits[h.id];
+        setLog({ ...log, habits: nextHabits });
+      }
+
+      if (isMultiDayMetric(h)) {
+        setPeriodLogs((prev) =>
+          prev.map((entry) => {
+            if (entry.date !== today || !entry.habits?.[h.id]) return entry;
+            const nextHabits = { ...entry.habits };
+            delete nextHabits[h.id];
+            return { ...entry, habits: nextHabits };
+          })
+        );
+      }
+
+      try {
+        await uncompleteHabit(h.id, userDoc?.settings?.dailyResetTime);
+        setRefreshTrigger((prev) => prev + 1);
+      } catch (err) {
+        console.error("[MobileDashboard] uncompleteHabit failed, rolling back:", err);
+        setLog(prevLog);
+        setPeriodLogs(prevPeriodLogs);
+        showToast("[ UNDO FAILED — REVERTED ]");
+      }
+    },
+    [log, periodLogs, today, userDoc?.settings?.dailyResetTime, showToast]
+  );
+
+  // ── Todo Actions (with Safe Delete + Undo Toast) ───────────────────
+  const handleCompleteTodo = useCallback(
+    async (t: Todo) => {
+      if (!canCompleteParentTodo(t)) {
+        showToast("[ COMPLETE SUB-DIRECTIVES FIRST ]");
+        return;
+      }
+      const prevTodos = todos;
+      setTodos((prev) => prev.filter((item) => item.id !== t.id));
+      try {
+        if (t.type === "numbered") {
+          await completeNumberedTodoFull(t.id, t);
+        } else {
+          await completeTodo(t.id);
+        }
+      } catch (err) {
+        console.error("[MobileDashboard] completeTodo failed:", err);
+        setTodos(prevTodos);
+        showToast("[ COMPLETE FAILED — REVERTED ]");
+      }
+    },
+    [todos, showToast]
+  );
+
+  const handleDeleteTodoSafe = useCallback(
+    async (t: Todo) => {
+      const prevTodos = todos;
+      setTodos((prev) => prev.filter((item) => item.id !== t.id));
+      try {
+        await deleteTodo(t.id);
+        showToast(`[ DIRECTIVE DELETED ] — ${t.title}`, {
+          actionLabel: "UNDO",
+          duration: 6000,
+          onAction: async () => {
+            setTodos((prev) => {
+              if (prev.some((item) => item.id === t.id)) return prev;
+              return [...prev, t].sort((a, b) => a.order - b.order);
+            });
+            try {
+              await restoreTodo(t);
+              showToast("[ DIRECTIVE SAVED ]");
+            } catch (err) {
+              console.error("[MobileDashboard] restoreTodo failed:", err);
+              setRefreshTrigger((prev) => prev + 1);
+              showToast("[ RESTORE FAILED ]");
+            }
+          },
+        });
+      } catch (err) {
+        console.error("[MobileDashboard] deleteTodo failed:", err);
+        setTodos(prevTodos);
+        showToast("[ DELETE FAILED — REVERTED ]");
+      }
+    },
+    [todos, showToast]
+  );
+
+  const openQuickAdd = () => {
+    playMechanicalClick();
+    window.dispatchEvent(new CustomEvent("w:open-quick-add"));
+  };
 
   // Derived habits
   const scheduledHabits = useMemo(() => {
@@ -168,9 +402,8 @@ export function MobileDashboard({ userDoc }: MobileDashboardProps) {
         const bDoneToday = (bEntry?.completions?.length ?? 0) > 0 || (bEntry?.value ?? 0) > 0;
         return Number(aDoneToday) - Number(bDoneToday);
       });
-  }, [habits, log, today, periodLogs, userDoc?.settings?.weeklyResetDay]);
+  }, [habits, log, today, periodLogs, userDoc?.settings?.weeklyResetDay, userDoc?.settings?.dailyResetTime]);
 
-  // Derived limiters
   const scheduledLimiters = useMemo(() => {
     const weeklyResetDay = userDoc?.settings?.weeklyResetDay ?? 1;
     return habits
@@ -186,18 +419,17 @@ export function MobileDashboard({ userDoc }: MobileDashboardProps) {
         const bDoneToday = (bEntry?.completions?.length ?? 0) > 0 || (bEntry?.value ?? 0) > 0;
         return Number(aDoneToday) - Number(bDoneToday);
       });
-  }, [habits, log, today, userDoc?.settings?.weeklyResetDay]);
+  }, [habits, log, today, userDoc?.settings?.weeklyResetDay, userDoc?.settings?.dailyResetTime]);
 
-  // Derived todos
   const currentTodos = useMemo(() => {
     return todos.filter((t) => {
       const isFuture = t.future && t.future > today;
-      const isExpiredAndDisappeared = t.postDeadlineAction === "disappear" && t.deadline && t.deadline < today;
+      const isExpiredAndDisappeared =
+        t.postDeadlineAction === "disappear" && t.deadline && t.deadline < today;
       return !isFuture && !isExpiredAndDisappeared;
     });
   }, [todos, today]);
 
-  // Derived metrics
   const totalScheduledHabits = useMemo(() => {
     const weeklyResetDay = userDoc?.settings?.weeklyResetDay ?? 1;
     return habits.filter((h) => {
@@ -221,16 +453,66 @@ export function MobileDashboard({ userDoc }: MobileDashboardProps) {
     }).length;
   }, [habits, log, today, periodLogs, userDoc?.settings?.weeklyResetDay, userDoc?.settings?.dailyResetTime]);
 
-  const progressPercentage = totalScheduledHabits > 0
-    ? Math.round((completedHabitsCount / totalScheduledHabits) * 100)
-    : 0;
+  const progressPercentage =
+    totalScheduledHabits > 0 ? Math.round((completedHabitsCount / totalScheduledHabits) * 100) : 0;
+
+  const handleToggleSubTodo = async (todoId: string, subtodoId: string) => {
+    const todo = todos.find((t) => t.id === todoId);
+    if (!todo) return;
+
+    const preview = applySubTodoToggle(todo, subtodoId);
+    if (!preview.ok) return;
+
+    if (preview.shouldCompleteParent) {
+      setTodos((prev) => prev.filter((t) => t.id !== todoId));
+    } else {
+      setTodos((prev) =>
+        prev.map((t) =>
+          t.id === todoId
+            ? { ...t, subtodos: preview.subtodos, updatedAt: Date.now() }
+            : t
+        )
+      );
+    }
+
+    try {
+      const res = await toggleSubTodo(todoId, subtodoId);
+      if (!res.ok) {
+        setRefreshTrigger((prev) => prev + 1);
+      }
+    } catch (e) {
+      console.error("Failed to toggle sub-todo:", e);
+      setRefreshTrigger((prev) => prev + 1);
+    }
+  };
 
   const currentStrikes = userDoc?.strikes?.current ?? 0;
+  const fuelPct = Math.max(0, Math.min(100, Math.round(timeLeft.percent)));
+
+  const tabs: { id: MobileTab; label: string }[] = [
+    { id: "all", label: "[ ALL ]" },
+    { id: "habits", label: `[ HABITS (${scheduledHabits.length}) ]` },
+    ...(scheduledLimiters.length > 0
+      ? [{ id: "limiters" as MobileTab, label: `[ LIMITERS (${scheduledLimiters.length}) ]` }]
+      : []),
+    { id: "todos", label: `[ TODOS (${currentTodos.length}) ]` },
+  ];
 
   if (loading) {
     return (
-      <div className="mobile-dashboard-loading">
-        <span className="t-label">[ CALIBRATING MOBILE HUD... ]</span>
+      <div className="mobile-dashboard" aria-busy="true" aria-label="Loading mobile dashboard">
+        <SkeletonCard rows={1} height={84} />
+        <div className="mobile-dashboard__stats-deck">
+          <SkeletonCard rows={1} height={68} />
+          <SkeletonCard rows={1} height={68} />
+          <SkeletonCard rows={1} height={68} />
+          <SkeletonCard rows={1} height={68} />
+        </div>
+        <div className="mobile-cards-stack">
+          <SkeletonCard rows={2} height={82} />
+          <SkeletonCard rows={2} height={82} />
+          <SkeletonCard rows={2} height={82} />
+        </div>
       </div>
     );
   }
@@ -241,14 +523,22 @@ export function MobileDashboard({ userDoc }: MobileDashboardProps) {
       <div className="mobile-dashboard__fuel-card">
         <div className="mobile-dashboard__fuel-header">
           <span className="mobile-dashboard__fuel-title t-label">[ WAKING FUEL ]</span>
-          <span className={`mobile-dashboard__fuel-badge ${timeLeft.phase === "sleeping" ? "badge--sleep" : ""}`}>
-            {timeLeft.phase === "sleeping" ? "[ RECOVERY ]" : `${Math.round(timeLeft.percent)}% OPERATIONAL`}
+          <span
+            className={`mobile-dashboard__fuel-badge ${timeLeft.phase === "sleeping" ? "badge--sleep" : ""}`}
+          >
+            {timeLeft.phase === "sleeping" ? (
+              "[ RECOVERY ]"
+            ) : (
+              <>
+                <OdometerNumber value={fuelPct} suffix="%" /> OPERATIONAL
+              </>
+            )}
           </span>
         </div>
         <div className="mobile-dashboard__fuel-track">
           <div
             className={`mobile-dashboard__fuel-bar ${timeLeft.percent <= 15 ? "bar--critical" : ""}`}
-            style={{ width: `${Math.max(0, Math.min(100, timeLeft.percent))}%` }}
+            style={{ width: `${fuelPct}%` }}
           />
         </div>
       </div>
@@ -257,71 +547,60 @@ export function MobileDashboard({ userDoc }: MobileDashboardProps) {
       <div className="mobile-dashboard__stats-deck">
         <div className="mobile-stats-cell">
           <span className="mobile-stats-cell__label t-label">DONE</span>
-          <span className="mobile-stats-cell__value t-data">{completedHabitsCount}</span>
+          <span className="mobile-stats-cell__value t-data">
+            <OdometerNumber value={completedHabitsCount} />
+          </span>
         </div>
         <div className="mobile-stats-divider" />
         <div className="mobile-stats-cell">
           <span className="mobile-stats-cell__label t-label">PENDING</span>
-          <span className="mobile-stats-cell__value t-data">{scheduledHabits.length}</span>
+          <span className="mobile-stats-cell__value t-data">
+            <OdometerNumber value={scheduledHabits.length} />
+          </span>
         </div>
         <div className="mobile-stats-divider" />
         <div className="mobile-stats-cell">
           <span className="mobile-stats-cell__label t-label">STRIKES</span>
-          <span className={`mobile-stats-cell__value t-data ${currentStrikes >= 3 ? "text-warning" : ""}`}>
-            {currentStrikes}/5
+          <span
+            className={`mobile-stats-cell__value t-data ${currentStrikes >= 3 ? "text-warning" : ""}`}
+          >
+            <OdometerNumber value={currentStrikes} suffix="/5" />
           </span>
         </div>
         <div className="mobile-stats-divider" />
         <div className="mobile-stats-cell">
           <span className="mobile-stats-cell__label t-label">PROGRESS</span>
-          <span className="mobile-stats-cell__value t-data">{progressPercentage}%</span>
+          <span className="mobile-stats-cell__value t-data">
+            <OdometerNumber value={progressPercentage} suffix="%" />
+          </span>
         </div>
       </div>
 
       {/* ─── 3. Tactical Segment Filter Tabs ─── */}
-      <div className="mobile-dashboard__tabs" role="tablist">
-        <button
-          type="button"
-          className={`mobile-tab-btn ${mobileTab === "all" ? "mobile-tab-btn--active" : ""}`}
-          onClick={() => {
-            playMechanicalClick();
-            setMobileTab("all");
-          }}
-        >
-          [ ALL ]
-        </button>
-        <button
-          type="button"
-          className={`mobile-tab-btn ${mobileTab === "habits" ? "mobile-tab-btn--active" : ""}`}
-          onClick={() => {
-            playMechanicalClick();
-            setMobileTab("habits");
-          }}
-        >
-          [ HABITS ({scheduledHabits.length}) ]
-        </button>
-        {scheduledLimiters.length > 0 && (
-          <button
-            type="button"
-            className={`mobile-tab-btn ${mobileTab === "limiters" ? "mobile-tab-btn--active" : ""}`}
-            onClick={() => {
-              playMechanicalClick();
-              setMobileTab("limiters");
-            }}
-          >
-            [ LIMITERS ({scheduledLimiters.length}) ]
-          </button>
-        )}
-        <button
-          type="button"
-          className={`mobile-tab-btn ${mobileTab === "todos" ? "mobile-tab-btn--active" : ""}`}
-          onClick={() => {
-            playMechanicalClick();
-            setMobileTab("todos");
-          }}
-        >
-          [ TODOS ({currentTodos.length}) ]
-        </button>
+      <div className="mobile-dashboard__tabs scroll-fade-x" role="tablist" aria-label="Dashboard sections">
+        {tabs.map((tabItem) => {
+          const isActive = mobileTab === tabItem.id;
+          return (
+            <button
+              key={tabItem.id}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              className={`mobile-tab-btn ${isActive ? "mobile-tab-btn--active" : ""}`}
+              onClick={() => handleTabSwitch(tabItem.id)}
+            >
+              {isActive && (
+                <motion.span
+                  layoutId="mobile-dash-tabs"
+                  className="mobile-tab-btn__pill"
+                  transition={ELASTIC_PILL_TRANSITION}
+                  aria-hidden="true"
+                />
+              )}
+              <span className="mobile-tab-btn__label">{tabItem.label}</span>
+            </button>
+          );
+        })}
       </div>
 
       {/* ─── 4. Stream of Active Directives ─── */}
@@ -334,38 +613,78 @@ export function MobileDashboard({ userDoc }: MobileDashboardProps) {
               <span className="t-meta">{scheduledHabits.length} REMAINING</span>
             </div>
             {scheduledHabits.length === 0 ? (
-              <div className="mobile-empty-card">
-                <span className="t-meta">[ ALL HABIT PROTOCOLS EXECUTED FOR TODAY ]</span>
-              </div>
+              <EmptyState
+                icon={<Target size={22} />}
+                title={
+                  totalScheduledHabits > 0
+                    ? "ALL PROTOCOLS COMPLETE"
+                    : "NO HABITS SCHEDULED TODAY"
+                }
+                description={
+                  totalScheduledHabits > 0
+                    ? "Every scheduled habit for today has been executed. Add another protocol if needed."
+                    : "Tap the button below or the + FAB to initialize your first daily habit."
+                }
+                actionLabel="+ NEW HABIT"
+                onAction={openQuickAdd}
+              />
             ) : (
               <div className="mobile-cards-stack">
                 <AnimatePresence mode="popLayout" initial={false}>
                   {scheduledHabits.map((h) => {
                     const hEntry = log?.habits?.[h.id];
-                    const isDoneToday = (hEntry?.completions?.length ?? 0) > 0 || (hEntry?.value ?? 0) > 0;
+                    const isDoneToday =
+                      (hEntry?.completions?.length ?? 0) > 0 || (hEntry?.value ?? 0) > 0;
                     return (
-                      <motion.div key={h.id} layout transition={SPRING_LAYOUT}>
-                        <HabitCard
-                          habit={h}
-                          isCompletedToday={false}
-                          doneToday={isDoneToday}
-                          currentValue={hEntry?.value ?? 0}
-                          onComplete={() => {
-                            const val = h.metric ? (hEntry?.value ?? 0) + 1 : 1;
-                            const target = h.metric?.targetValue ?? 1;
-                            completeHabit(h.id, val, target, "", userDoc?.settings?.dailyResetTime);
-                            setRefreshTrigger((prev) => prev + 1);
+                      <motion.div
+                        key={h.id}
+                        layout
+                        variants={DELETE_COLLAPSE_VARIANTS}
+                        initial="initial"
+                        animate="animate"
+                        exit="exit"
+                        transition={SPRING_LAYOUT}
+                      >
+                        <SwipeActionRow
+                          leftAction={{
+                            label: "DONE",
+                            icon: <Check size={16} aria-hidden="true" />,
+                            tone: "accent",
+                            onTrigger: () => handleCompleteHabitOptimistic(h),
                           }}
-                          onUndo={() => {
-                            uncompleteHabit(h.id, userDoc?.settings?.dailyResetTime);
-                            setRefreshTrigger((prev) => prev + 1);
-                          }}
-                          onClick={() => {
-                            playSubtleThud();
-                            setSelectedHabitId(h.id);
-                          }}
-                          userResetTime={userDoc?.settings?.dailyResetTime}
-                        />
+                          rightAction={
+                            isDoneToday
+                              ? {
+                                  label: "UNDO",
+                                  icon: <Undo2 size={16} aria-hidden="true" />,
+                                  tone: "neutral",
+                                  onTrigger: () => handleUndoHabitOptimistic(h),
+                                }
+                              : {
+                                  label: "DETAILS",
+                                  icon: <Info size={16} aria-hidden="true" />,
+                                  tone: "neutral",
+                                  onTrigger: () => {
+                                    playSubtleThud();
+                                    setSelectedHabitId(h.id);
+                                  },
+                                }
+                          }
+                        >
+                          <HabitCard
+                            habit={h}
+                            isCompletedToday={false}
+                            doneToday={isDoneToday}
+                            currentValue={hEntry?.value ?? 0}
+                            onComplete={() => handleCompleteHabitOptimistic(h)}
+                            onUndo={() => handleUndoHabitOptimistic(h)}
+                            onClick={() => {
+                              playSubtleThud();
+                              setSelectedHabitId(h.id);
+                            }}
+                            userResetTime={userDoc?.settings?.dailyResetTime}
+                          />
+                        </SwipeActionRow>
                       </motion.div>
                     );
                   })}
@@ -386,30 +705,58 @@ export function MobileDashboard({ userDoc }: MobileDashboardProps) {
               <AnimatePresence mode="popLayout" initial={false}>
                 {scheduledLimiters.map((h) => {
                   const hEntry = log?.habits?.[h.id];
-                  const isDoneToday = (hEntry?.completions?.length ?? 0) > 0 || (hEntry?.value ?? 0) > 0;
+                  const isDoneToday =
+                    (hEntry?.completions?.length ?? 0) > 0 || (hEntry?.value ?? 0) > 0;
                   return (
-                    <motion.div key={h.id} layout transition={SPRING_LAYOUT}>
-                      <HabitCard
-                        habit={h}
-                        isCompletedToday={false}
-                        doneToday={isDoneToday}
-                        currentValue={hEntry?.value ?? 0}
-                        onComplete={() => {
-                          const val = (hEntry?.value ?? 0) + 1;
-                          const target = h.metric?.targetValue ?? 1;
-                          completeHabit(h.id, val, target, "", userDoc?.settings?.dailyResetTime);
-                          setRefreshTrigger((prev) => prev + 1);
+                    <motion.div
+                      key={h.id}
+                      layout
+                      variants={DELETE_COLLAPSE_VARIANTS}
+                      initial="initial"
+                      animate="animate"
+                      exit="exit"
+                      transition={SPRING_LAYOUT}
+                    >
+                      <SwipeActionRow
+                        leftAction={{
+                          label: "+1 LOG",
+                          icon: <Check size={16} aria-hidden="true" />,
+                          tone: "accent",
+                          onTrigger: () => handleCompleteHabitOptimistic(h),
                         }}
-                        onUndo={() => {
-                          uncompleteHabit(h.id, userDoc?.settings?.dailyResetTime);
-                          setRefreshTrigger((prev) => prev + 1);
-                        }}
-                        onClick={() => {
-                          playSubtleThud();
-                          setSelectedHabitId(h.id);
-                        }}
-                        userResetTime={userDoc?.settings?.dailyResetTime}
-                      />
+                        rightAction={
+                          isDoneToday
+                            ? {
+                                label: "UNDO",
+                                icon: <Undo2 size={16} aria-hidden="true" />,
+                                tone: "neutral",
+                                onTrigger: () => handleUndoHabitOptimistic(h),
+                              }
+                            : {
+                                label: "DETAILS",
+                                icon: <Info size={16} aria-hidden="true" />,
+                                tone: "neutral",
+                                onTrigger: () => {
+                                  playSubtleThud();
+                                  setSelectedHabitId(h.id);
+                                },
+                              }
+                        }
+                      >
+                        <HabitCard
+                          habit={h}
+                          isCompletedToday={false}
+                          doneToday={isDoneToday}
+                          currentValue={hEntry?.value ?? 0}
+                          onComplete={() => handleCompleteHabitOptimistic(h)}
+                          onUndo={() => handleUndoHabitOptimistic(h)}
+                          onClick={() => {
+                            playSubtleThud();
+                            setSelectedHabitId(h.id);
+                          }}
+                          userResetTime={userDoc?.settings?.dailyResetTime}
+                        />
+                      </SwipeActionRow>
                     </motion.div>
                   );
                 })}
@@ -426,27 +773,71 @@ export function MobileDashboard({ userDoc }: MobileDashboardProps) {
               <span className="t-meta">{currentTodos.length} QUEUED</span>
             </div>
             {currentTodos.length === 0 ? (
-              <div className="mobile-empty-card">
-                <span className="t-meta">[ QUEUE CLEAR — ZERO PENDING DIRECTIVES ]</span>
-              </div>
+              <EmptyState
+                icon={<ListChecks size={22} />}
+                title="QUEUE CLEAR"
+                description="Zero pending directives. Swipe right on tasks to complete or left to delete with undo."
+                actionLabel="+ NEW DIRECTIVE"
+                onAction={openQuickAdd}
+              />
             ) : (
               <div className="mobile-cards-stack">
                 <AnimatePresence mode="popLayout" initial={false}>
                   {currentTodos.map((t) => (
-                    <motion.div key={t.id} layout transition={SPRING_LAYOUT}>
-                      <TodoCard
-                        todo={t}
-                        onComplete={() => {
-                          completeTodo(t.id);
-                          setTodos((prev) => prev.filter((item) => item.id !== t.id));
+                    <motion.div
+                      key={t.id}
+                      layout
+                      variants={DELETE_COLLAPSE_VARIANTS}
+                      initial="initial"
+                      animate="animate"
+                      exit="exit"
+                      transition={SPRING_LAYOUT}
+                    >
+                      <SwipeActionRow
+                        leftAction={{
+                          label: "DONE",
+                          icon: <Check size={16} aria-hidden="true" />,
+                          tone: "accent",
+                          onTrigger: () => handleCompleteTodo(t),
                         }}
-                        onClick={() => playMechanicalClick()}
-                        onDelete={() => {
-                          deleteTodo(t.id);
-                          setTodos((prev) => prev.filter((item) => item.id !== t.id));
+                        rightAction={{
+                          label: "DELETE",
+                          icon: <Trash2 size={16} aria-hidden="true" />,
+                          tone: "danger",
+                          onTrigger: () => handleDeleteTodoSafe(t),
                         }}
-                        dailyResetTime={userDoc?.settings?.dailyResetTime}
-                      />
+                      >
+                        <TodoCard
+                          todo={t}
+                          onComplete={() => handleCompleteTodo(t)}
+                          onClick={() => {
+                            if (t.type === "numbered" && t.numbered) {
+                              const nextVal = t.numbered.current + 1;
+                              if (nextVal >= t.numbered.target) {
+                                completeNumberedTodoFull(t.id, {
+                                  ...t,
+                                  numbered: { ...t.numbered, current: nextVal },
+                                });
+                                setTodos((prev) => prev.filter((item) => item.id !== t.id));
+                              } else {
+                                const updated = {
+                                  ...t,
+                                  numbered: { ...t.numbered, current: nextVal },
+                                };
+                                setTodos((prev) =>
+                                  prev.map((item) => (item.id === t.id ? updated : item))
+                                );
+                                incrementNumberedTodo(t.id, updated);
+                              }
+                            } else {
+                              playMechanicalClick();
+                            }
+                          }}
+                          onToggleSubTodo={(subtodoId) => handleToggleSubTodo(t.id, subtodoId)}
+                          onDelete={() => handleDeleteTodoSafe(t)}
+                          dailyResetTime={userDoc?.settings?.dailyResetTime}
+                        />
+                      </SwipeActionRow>
                     </motion.div>
                   ))}
                 </AnimatePresence>

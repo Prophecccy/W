@@ -1,4 +1,4 @@
-import { db, auth, doc, getDoc, updateDoc, arrayUnion, writeBatch } from "../../../shared/config/firebase";
+import { db, auth, doc, getDoc, updateDoc, writeBatch } from "../../../shared/config/firebase";
 import { FreezeState, FreezeHistoryEntry, FreezeReason, AUTO_FREEZE_THRESHOLD_DAYS } from "../types";
 import { getToday, formatDate } from "../../../shared/utils/dateUtils";
 
@@ -64,31 +64,54 @@ export async function activateFreeze(
 
 export async function deactivateFreeze(): Promise<void> {
   const userId = uid();
-  const freeze = await getFreezeState();
-
-  if (!freeze.active || !freeze.startDate) return;
-
+  const ref = userRef(userId);
+  const { runTransaction } = await import("../../../shared/config/firebase");
   const today = getToday();
 
-  // Calculate days frozen
-  const start = new Date(freeze.startDate + "T12:00:00");
-  const end = new Date(today + "T12:00:00");
-  const daysCount = Math.max(0, Math.round((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)));
+  await runTransaction(db, async (transaction) => {
+    const snap = await transaction.get(ref);
+    if (!snap.exists()) return;
 
-  const historyEntry: FreezeHistoryEntry = {
-    startDate: freeze.startDate,
-    endDate: today,
-    reason: freeze.reason ?? "manual",
-    daysCount,
-  };
+    const data = snap.data();
+    const freeze = (data.freeze ?? null) as FreezeState | null;
+    if (!freeze || !freeze.active || !freeze.startDate) return;
 
-  await updateDoc(userRef(userId), {
-    "freeze.active": false,
-    "freeze.startDate": null,
-    "freeze.endDate": null,
-    "freeze.reason": null,
-    "freeze.lastInteractionDate": today,
-    "freeze.history": arrayUnion(historyEntry),
+    // Calculate days frozen
+    const start = new Date(freeze.startDate + "T12:00:00");
+    const end = new Date(today + "T12:00:00");
+    const daysCount = Math.max(0, Math.round((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)));
+
+    const historyEntry: FreezeHistoryEntry = {
+      startDate: freeze.startDate,
+      endDate: today,
+      reason: freeze.reason ?? "manual",
+      daysCount,
+    };
+
+    const existingHistory = Array.isArray(freeze.history) ? freeze.history : [];
+    const seen = new Set<string>();
+    const dedupedHistory: FreezeHistoryEntry[] = [];
+    for (const entry of existingHistory) {
+      if (!entry) continue;
+      const key = `${entry.startDate}|${entry.endDate}|${entry.reason}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        dedupedHistory.push(entry);
+      }
+    }
+    const newKey = `${historyEntry.startDate}|${historyEntry.endDate}|${historyEntry.reason}`;
+    if (!seen.has(newKey)) {
+      dedupedHistory.push(historyEntry);
+    }
+
+    transaction.update(ref, {
+      "freeze.active": false,
+      "freeze.startDate": null,
+      "freeze.endDate": null,
+      "freeze.reason": null,
+      "freeze.lastInteractionDate": today,
+      "freeze.history": dedupedHistory,
+    });
   });
 }
 
@@ -117,7 +140,7 @@ async function flushLogQueue() {
     try {
       windowLabel = (window as any).__TAURI_INTERNALS__?.metadata?.currentWindow?.label || "unknown";
     } catch {}
-    const logFile = `w_gap_${windowLabel}_debug.log`;
+    const logFile = `w_freeze_${windowLabel}_debug.log`;
     const toWrite = logQueue.join("\n");
     logQueue = [];
     
@@ -201,7 +224,9 @@ export async function checkAutoFreeze(
   logDebug(`checkAutoFreeze: Logs query done. Count: ${existingLogsSnap.size}`);
 
   const activeDates = new Set<string>();
+  const existingLogDates = new Set<string>();
   existingLogsSnap.forEach((doc) => {
+    existingLogDates.add(doc.id);
     const data = doc.data();
     const hasActivity = !!(
       data.notes ||
@@ -264,53 +289,50 @@ export async function checkAutoFreeze(
   const freezeStart = new Date(lastDate);
   freezeStart.setDate(freezeStart.getDate() + 1);
   const frozenSince = formatDate(freezeStart);
-  logDebug(`checkAutoFreeze: Activating freeze. frozenSince: ${frozenSince}...`);
 
-  await activateFreeze("auto_absence", frozenSince);
-  logDebug("checkAutoFreeze: Freeze activated. Writing retroactive logs...");
-
-  // Write retroactive log documents to Firestore for the gap days in a single batch
+  // Write and commit retroactive log documents ONLY for dates that do not already exist
+  // BEFORE activating freeze, so a batch failure never leaves freeze half-activated.
   let logDate = new Date(freezeStart);
 
-  logDebug(`checkAutoFreeze: Preparing batch writes for potential gap days...`);
+  logDebug(`checkAutoFreeze: Preparing batch writes for missing gap days...`);
   let batch = writeBatch(db);
   let batchCount = 0;
 
   while (logDate < todayD) {
     const logDateStr = formatDate(logDate);
-    
-    if (!activeDates.has(logDateStr)) {
+
+    if (!activeDates.has(logDateStr) && !existingLogDates.has(logDateStr)) {
       const logDocRef = doc(db, "users", userId, "logs", logDateStr);
-      
+
       // SECURITY: notes field is NEVER written to Firestore — local-only
       batch.set(logDocRef, {
         date: logDateStr,
         uid: userId,
-        habits: {}
-      }, { merge: true });
-      
+        habits: {},
+      });
+
       batchCount++;
       // Firestore writeBatch has a limit of 500 operations.
-      // Commit intermediate batch if it gets close to the limit.
       if (batchCount >= 450) {
         logDebug(`checkAutoFreeze: Committing intermediate batch of ${batchCount} operations...`);
-        // BUG 3: Unhandled Batch Write Failures in Auto-Freeze Background Loop
         await batch.commit();
         logDebug("checkAutoFreeze: Intermediate batch committed.");
         batch = writeBatch(db);
         batchCount = 0;
       }
     }
-    
+
     logDate.setDate(logDate.getDate() + 1);
   }
 
   if (batchCount > 0) {
     logDebug(`checkAutoFreeze: Committing final batch of ${batchCount} operations...`);
-    // BUG 3: Unhandled Batch Write Failures in Auto-Freeze Background Loop
     await batch.commit();
     logDebug("checkAutoFreeze: Final batch committed.");
   }
+
+  logDebug(`checkAutoFreeze: Activating freeze. frozenSince: ${frozenSince}...`);
+  await activateFreeze("auto_absence", frozenSince);
 
   logDebug("checkAutoFreeze: Finished successfully.");
   return { triggered: true, frozenSince };

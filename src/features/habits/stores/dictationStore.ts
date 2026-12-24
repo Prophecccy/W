@@ -11,6 +11,7 @@ import {
 export interface DictationStopOptions {
   fallbackDate: string;
   mode: TranscriptionMode;
+  uid?: string;
   localModelTier?: LocalWhisperModelTier;
   groqApiKey?: string;
   maxChars?: number;
@@ -38,6 +39,9 @@ let mediaStream: MediaStream | null = null;
 let durationTimer: ReturnType<typeof setInterval> | null = null;
 let activeTranscriptionController: AbortController | null = null;
 let activeTranscriptionJobId = 0;
+let pendingStart = false;
+let isStopping = false;
+let recordingSessionToken = 0;
 
 function isMicrophoneSupported(): boolean {
   return (
@@ -69,21 +73,40 @@ function stopMediaRecorderToBlob(): Promise<Blob | null> {
   return new Promise((resolve) => {
     const recorder = mediaRecorder;
     if (!recorder || recorder.state === "inactive") {
+      audioChunks = [];
+      mediaRecorder = null;
       cleanupActiveStream();
       resolve(null);
       return;
     }
 
-    recorder.onstop = () => {
-      const mimeType = recorder.mimeType || "audio/webm";
-      const audioBlob = new Blob(audioChunks, { type: mimeType });
+    let settled = false;
+    const finish = (blob: Blob | null) => {
+      if (settled) return;
+      settled = true;
+      recorder.onstop = null;
+      recorder.onerror = null;
+      recorder.ondataavailable = null;
       audioChunks = [];
       mediaRecorder = null;
       cleanupActiveStream();
-      resolve(audioBlob);
+      resolve(blob);
     };
 
-    recorder.stop();
+    recorder.onstop = () => {
+      const mimeType = recorder.mimeType || "audio/webm";
+      finish(new Blob(audioChunks, { type: mimeType }));
+    };
+
+    recorder.onerror = () => {
+      finish(null);
+    };
+
+    try {
+      recorder.stop();
+    } catch {
+      finish(null);
+    }
   });
 }
 
@@ -115,7 +138,7 @@ export const useDictationStore = create<DictationState>((set, get) => ({
 
   startRecording: async (targetDate: string): Promise<boolean> => {
     const state = get();
-    if (state.isRecording || state.isTranscribing) {
+    if (state.isRecording || state.isTranscribing || pendingStart || isStopping) {
       return false;
     }
     if (!isMicrophoneSupported()) {
@@ -125,6 +148,8 @@ export const useDictationStore = create<DictationState>((set, get) => ({
       return false;
     }
 
+    pendingStart = true;
+    const sessionToken = ++recordingSessionToken;
     set({ error: null, isSupported: true });
 
     try {
@@ -137,6 +162,12 @@ export const useDictationStore = create<DictationState>((set, get) => ({
           autoGainControl: true,
         },
       });
+
+      if (sessionToken !== recordingSessionToken || !pendingStart) {
+        stream.getTracks().forEach((track) => track.stop());
+        return false;
+      }
+
       mediaStream = stream;
 
       let mimeType = "";
@@ -175,6 +206,9 @@ export const useDictationStore = create<DictationState>((set, get) => ({
       emitToast("[ RECORDING: SPEAK YOUR THOUGHTS ]");
       return true;
     } catch (err: unknown) {
+      if (sessionToken !== recordingSessionToken) {
+        return false;
+      }
       const errMessage = err instanceof Error ? err.message : String(err);
       const formattedErr =
         errMessage.includes("Permission") || errMessage.includes("NotAllowedError")
@@ -184,19 +218,29 @@ export const useDictationStore = create<DictationState>((set, get) => ({
       set({ isRecording: false, error: formattedErr, targetDate: null });
       emitToast(`[ DICTATION ERROR: ${formattedErr} ]`);
       return false;
+    } finally {
+      if (sessionToken === recordingSessionToken) {
+        pendingStart = false;
+      }
     }
   },
 
   stopAndTranscribe: async (options: DictationStopOptions): Promise<void> => {
-    const { fallbackDate, mode, localModelTier, groqApiKey, maxChars = DEFAULT_MAX_CHARS } = options;
+    const { fallbackDate, mode, uid, localModelTier, groqApiKey, maxChars = DEFAULT_MAX_CHARS } = options;
     const { isRecording, isTranscribing, durationSec, targetDate } = get();
-    if (!isRecording || isTranscribing) return;
+    if (!isRecording || isTranscribing || isStopping) return;
 
     const noteDate = targetDate || fallbackDate;
     const recordedDuration = durationSec;
 
+    isStopping = true;
     set({ isRecording: false });
-    const audioBlob = await stopMediaRecorderToBlob();
+    let audioBlob: Blob | null = null;
+    try {
+      audioBlob = await stopMediaRecorderToBlob();
+    } finally {
+      isStopping = false;
+    }
 
     if (!audioBlob || recordedDuration < 1) {
       set({ durationSec: 0, targetDate: null });
@@ -219,6 +263,7 @@ export const useDictationStore = create<DictationState>((set, get) => ({
       const result = await transcribeAudio({
         audioBlob,
         mode,
+        uid,
         localModelTier,
         groqApiKey,
         signal: controller.signal,
@@ -235,10 +280,35 @@ export const useDictationStore = create<DictationState>((set, get) => ({
       }
 
       if (result.text && result.text.trim()) {
-        const existingRecord = await getLocalNoteRecord(noteDate).catch(() => null);
+        let existingRecord: Awaited<ReturnType<typeof getLocalNoteRecord>>;
+        try {
+          existingRecord = await getLocalNoteRecord(noteDate);
+        } catch (readErr) {
+          console.error("Dictation failed to read existing note:", readErr);
+          emitToast("[ DICTATION ERROR: COULD NOT READ EXISTING NOTE ]");
+          return;
+        }
         if (jobId !== activeTranscriptionJobId || controller.signal.aborted) {
           return;
         }
+
+        // Guard against overwriting an unrecoverable encrypted note with empty text
+        if (existingRecord && existingRecord.notes === "") {
+          const { isEncryptedRecord, decryptNote } = await import("../../../shared/utils/noteCrypto");
+          if (isEncryptedRecord(existingRecord)) {
+            const { auth } = await import("../../../shared/config/firebase");
+            const safeUid = (auth.currentUser?.uid || "local_user").replace(/[^A-Za-z0-9_-]/g, "_");
+            const decrypted = await decryptNote(existingRecord.encrypted, `note:${safeUid}:${noteDate}`);
+            if (decrypted === null) {
+              emitToast("[ DICTATION ERROR: EXISTING NOTE COULD NOT BE DECRYPTED ]");
+              return;
+            }
+          }
+        }
+        if (jobId !== activeTranscriptionJobId || controller.signal.aborted) {
+          return;
+        }
+
         const currentText = typeof existingRecord?.notes === "string" ? existingRecord.notes : "";
         const updatedText = appendTranscribedNote(currentText, result.text, maxChars);
 
@@ -284,10 +354,19 @@ export const useDictationStore = create<DictationState>((set, get) => ({
   },
 
   cancelRecording: (): void => {
+    recordingSessionToken++;
+    pendingStart = false;
+    isStopping = false;
     const recorder = mediaRecorder;
-    if (recorder && recorder.state !== "inactive") {
+    if (recorder) {
       recorder.onstop = null;
-      recorder.stop();
+      recorder.onerror = null;
+      recorder.ondataavailable = null;
+      if (recorder.state !== "inactive") {
+        try {
+          recorder.stop();
+        } catch {}
+      }
     }
     audioChunks = [];
     mediaRecorder = null;

@@ -15,11 +15,35 @@
 
 .progress-circle__center-text {
   position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   font-family: 'Departure Mono', monospace;
   font-size: 11px;
   font-weight: 700;
   color: var(--text-primary);
   text-shadow: var(--text-shadow-sharp);
+}
+
+.progress-circle__check {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.progress-circle--complete .progress-circle__progress-track {
+  animation: progress-circle-pulse 1.2s ease-out 1;
+}
+
+@keyframes progress-circle-pulse {
+  0% { opacity: 0.7; }
+  50% { opacity: 1; }
+  100% { opacity: 1; }
+}
+
+body.low-graphics .progress-circle--complete .progress-circle__progress-track {
+  animation: none;
 }
 
 /* Tiny Mode overrides */

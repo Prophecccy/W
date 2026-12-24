@@ -19,6 +19,8 @@ export function useAudioRecorder(): AudioRecorderState {
   const audioChunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const isMountedRef = useRef(true);
+  const requestIdRef = useRef(0);
 
   const isSupported = typeof window !== "undefined" &&
     typeof navigator !== "undefined" &&
@@ -43,6 +45,8 @@ export function useAudioRecorder(): AudioRecorderState {
       return false;
     }
 
+    const requestId = ++requestIdRef.current;
+
     try {
       cleanupStream();
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -53,6 +57,12 @@ export function useAudioRecorder(): AudioRecorderState {
           autoGainControl: true,
         },
       });
+
+      if (!isMountedRef.current || requestId !== requestIdRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return false;
+      }
+
       streamRef.current = stream;
 
       // Determine supported mime type
@@ -87,11 +97,16 @@ export function useAudioRecorder(): AudioRecorderState {
       setDurationSec(0);
 
       timerRef.current = setInterval(() => {
-        setDurationSec((prev) => prev + 1);
+        if (isMountedRef.current) {
+          setDurationSec((prev) => prev + 1);
+        }
       }, 1000);
 
       return true;
     } catch (err: unknown) {
+      if (!isMountedRef.current || requestId !== requestIdRef.current) {
+        return false;
+      }
       const errMessage = err instanceof Error ? err.message : String(err);
       if (errMessage.includes("Permission") || errMessage.includes("NotAllowedError")) {
         setError("Microphone permission denied. Enable microphone access in settings.");
@@ -105,42 +120,89 @@ export function useAudioRecorder(): AudioRecorderState {
   }, [isSupported, cleanupStream]);
 
   const stopRecording = useCallback((): Promise<Blob | null> => {
+    requestIdRef.current++;
     return new Promise((resolve) => {
       const recorder = mediaRecorderRef.current;
       if (!recorder || recorder.state === "inactive") {
+        audioChunksRef.current = [];
+        mediaRecorderRef.current = null;
         cleanupStream();
-        setIsRecording(false);
+        if (isMountedRef.current) setIsRecording(false);
         resolve(null);
         return;
       }
 
-      recorder.onstop = () => {
-        const mimeType = recorder.mimeType || "audio/webm";
-        const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
-        cleanupStream();
-        setIsRecording(false);
+      let settled = false;
+      const finish = (blob: Blob | null) => {
+        if (settled) return;
+        settled = true;
+        recorder.onstop = null;
+        recorder.onerror = null;
+        recorder.ondataavailable = null;
+        audioChunksRef.current = [];
         mediaRecorderRef.current = null;
-        resolve(audioBlob);
+        cleanupStream();
+        if (isMountedRef.current) setIsRecording(false);
+        resolve(blob);
       };
 
-      recorder.stop();
+      recorder.onstop = () => {
+        const mimeType = recorder.mimeType || "audio/webm";
+        finish(new Blob(audioChunksRef.current, { type: mimeType }));
+      };
+
+      recorder.onerror = () => {
+        finish(null);
+      };
+
+      try {
+        recorder.stop();
+      } catch {
+        finish(null);
+      }
     });
   }, [cleanupStream]);
 
   const cancelRecording = useCallback(() => {
+    requestIdRef.current++;
     const recorder = mediaRecorderRef.current;
-    if (recorder && recorder.state !== "inactive") {
-      recorder.stop();
+    if (recorder) {
+      recorder.onstop = null;
+      recorder.onerror = null;
+      recorder.ondataavailable = null;
+      if (recorder.state !== "inactive") {
+        try {
+          recorder.stop();
+        } catch {}
+      }
     }
     audioChunksRef.current = [];
     mediaRecorderRef.current = null;
     cleanupStream();
-    setIsRecording(false);
-    setDurationSec(0);
+    if (isMountedRef.current) {
+      setIsRecording(false);
+      setDurationSec(0);
+    }
   }, [cleanupStream]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
+      requestIdRef.current++;
+      const recorder = mediaRecorderRef.current;
+      if (recorder) {
+        recorder.onstop = null;
+        recorder.onerror = null;
+        recorder.ondataavailable = null;
+        if (recorder.state !== "inactive") {
+          try {
+            recorder.stop();
+          } catch {}
+        }
+      }
+      audioChunksRef.current = [];
+      mediaRecorderRef.current = null;
       cleanupStream();
     };
   }, [cleanupStream]);

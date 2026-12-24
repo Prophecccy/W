@@ -33,12 +33,14 @@ export interface GapProcessorResult {
 
 let logQueue: string[] = [];
 let isFlushing = false;
+let pendingHeaderReset = false;
 
 async function flushLogQueue() {
-  if (isFlushing || logQueue.length === 0) return;
+  if (isFlushing || (logQueue.length === 0 && !pendingHeaderReset)) return;
   if (typeof window === "undefined" || !(window as any).__TAURI_INTERNALS__) {
-    // Browser mode: clear queue and print to console
+    // Browser mode: clear queue
     logQueue = [];
+    pendingHeaderReset = false;
     return;
   }
   isFlushing = true;
@@ -48,24 +50,28 @@ async function flushLogQueue() {
     try {
       windowLabel = (window as any).__TAURI_INTERNALS__?.metadata?.currentWindow?.label || "unknown";
     } catch {}
-    const logFile = `w_gap_${windowLabel}_debug.log`;
+    const logFile = `w_gap_proc_${windowLabel}_debug.log`;
+    const shouldReset = pendingHeaderReset;
+    pendingHeaderReset = false;
     const toWrite = logQueue.join("\n");
     logQueue = [];
-    
+
     let currentLogs = "";
-    try {
-      if (await exists(logFile, { baseDir: BaseDirectory.AppData })) {
-        currentLogs = await readTextFile(logFile, { baseDir: BaseDirectory.AppData });
-      }
-    } catch (e) {}
-    
-    const newLogs = currentLogs + "\n" + toWrite;
+    if (!shouldReset) {
+      try {
+        if (await exists(logFile, { baseDir: BaseDirectory.AppData })) {
+          currentLogs = await readTextFile(logFile, { baseDir: BaseDirectory.AppData });
+        }
+      } catch {}
+    }
+
+    const newLogs = shouldReset ? toWrite : `${currentLogs}\n${toWrite}`;
     await writeTextFile(logFile, newLogs, { baseDir: BaseDirectory.AppData });
   } catch (e) {
     console.error("Failed to flush log queue:", e);
   } finally {
     isFlushing = false;
-    if (logQueue.length > 0) {
+    if (logQueue.length > 0 || pendingHeaderReset) {
       flushLogQueue().catch(() => {});
     }
   }
@@ -78,24 +84,46 @@ function logDebug(message: string) {
   flushLogQueue().catch(() => {});
 }
 
+let inFlightGapPromise: Promise<GapProcessorResult> = Promise.resolve({
+  daysProcessed: 0,
+  missedCount: 0,
+  strikesAdded: 0,
+  frozenDaysSkipped: 0,
+  autoFreezeTriggered: false,
+  frozenSince: null,
+});
+
 /**
  * Main entry point. Call after sign-in, before showing dashboard.
+ * Serialized via an in-flight promise guard so overlapping calls never double-penalize.
  *
  * @param lastActiveDate  YYYY-MM-DD — the last date the user was active
  * @param today           YYYY-MM-DD — defaults to getToday()
  */
-export async function processGap(
+export function processGap(
   lastActiveDate: string,
   today: string = getToday()
 ): Promise<GapProcessorResult> {
-  try {
-    const { writeTextFile, BaseDirectory } = await import("@tauri-apps/plugin-fs");
-    let windowLabel = "unknown";
-    try {
-      windowLabel = (window as any).__TAURI_INTERNALS__?.metadata?.currentWindow?.label || "unknown";
-    } catch {}
-    await writeTextFile(`w_gap_${windowLabel}_debug.log`, `--- NEW RUN: ${new Date().toISOString()} ---\n`, { baseDir: BaseDirectory.AppData });
-  } catch (e) {}
+  const run = () => processGapImpl(lastActiveDate, today);
+  const next = inFlightGapPromise.then(run, run);
+  inFlightGapPromise = next.catch(() => ({
+    daysProcessed: 0,
+    missedCount: 0,
+    strikesAdded: 0,
+    frozenDaysSkipped: 0,
+    autoFreezeTriggered: false,
+    frozenSince: null,
+  }));
+  return next;
+}
+
+async function processGapImpl(
+  lastActiveDate: string,
+  today: string = getToday()
+): Promise<GapProcessorResult> {
+  pendingHeaderReset = true;
+  logQueue = [`--- NEW RUN: ${new Date().toISOString()} ---`];
+  flushLogQueue().catch(() => {});
 
   logDebug(`processGap entry. lastActiveDate: ${lastActiveDate}, today: ${today}`);
   const result: GapProcessorResult = {
@@ -201,10 +229,10 @@ export async function processGap(
   let logFetchStartDate = startDate;
   
   const hasWeeklyMetric = habits.some(
-    (h) => h.period === "weekly" && (h.type === "metric" || h.type === "limiter")
+    (h) => h.period === "weekly" && (h.type === "metric" || h.type === "limiter" || h.type === "standard")
   );
   const hasMonthlyMetric = habits.some(
-    (h) => h.period === "monthly" && (h.type === "metric" || h.type === "limiter")
+    (h) => h.period === "monthly" && (h.type === "metric" || h.type === "limiter" || h.type === "standard")
   );
 
   if (hasWeeklyMetric) {
@@ -245,6 +273,8 @@ export async function processGap(
 
   // Track interval habit strike dates to enforce single-strike-per-due-date
   const intervalStrikeTracker = new Set<string>(); // "habitId:date"
+  // Dedup period-end streak mutations by habitId:date
+  const periodEndStreakTracker = new Set<string>();
 
   // 6.5 Fetch active and recently completed todos once before the day-by-day loop
   logDebug("Fetching active/completed todos...");
@@ -291,71 +321,6 @@ export async function processGap(
         continue;
       }
 
-      // Period end streak updates for weekly and monthly habits
-      const isPeriodEndWeekly = habit.period === "weekly" && currentDate.getDay() === (weeklyResetDay === 0 ? 6 : weeklyResetDay - 1);
-      
-      const nextDayD = new Date(currentDate);
-      nextDayD.setDate(nextDayD.getDate() + 1);
-      const isPeriodEndMonthly = habit.period === "monthly" && nextDayD.getMonth() !== currentDate.getMonth();
-
-      const isPeriodEnd = isPeriodEndWeekly || isPeriodEndMonthly;
-
-      if (isPeriodEnd) {
-        const periodStart = habit.period === "weekly"
-          ? getWeekStart(dateStr, weeklyResetDay)
-          : getMonthStart(dateStr);
-
-        const habitStartStr = habit.startDate || formatDate(new Date(habit.createdAt));
-        
-        if (habitStartStr <= dateStr) {
-          // Calculate cumulative progress over the period
-          let cumulativeValue = 0;
-          let tempDate = new Date(periodStart + "T12:00:00");
-          const periodEndD = new Date(dateStr + "T12:00:00");
-          while (tempDate <= periodEndD) {
-            const log = logMap.get(formatDate(tempDate));
-            const entry = log?.habits?.[habit.id];
-            if (entry) {
-              cumulativeValue += entry.value || 0;
-            }
-            tempDate.setDate(tempDate.getDate() + 1);
-          }
-
-          const targetValue = habit.type === "standard" ? (habit.frequency || 1) : (habit.metric?.targetValue ?? 1);
-          const u = auth.currentUser;
-          if (u) {
-            const habitRef = doc(db, "users", u.uid, "habits", habit.id);
-
-            if (habit.type === "limiter") {
-              if (cumulativeValue <= targetValue) {
-                // Limiter Success: increment streak
-                const currentStreak = (habit.currentStreak || 0) + 1;
-                const longestStreak = Math.max(habit.longestStreak || 0, currentStreak);
-                await updateDoc(habitRef, {
-                  currentStreak,
-                  longestStreak,
-                  lastCompletedDate: dateStr,
-                });
-                habit.currentStreak = currentStreak;
-                habit.longestStreak = longestStreak;
-                habit.lastCompletedDate = dateStr;
-              } else {
-                // Limiter Exceeded: reset streak
-                await updateDoc(habitRef, { currentStreak: 0 });
-                habit.currentStreak = 0;
-              }
-            } else {
-              // Standard or Metric
-              if (cumulativeValue < targetValue) {
-                // Missed: reset streak
-                await updateDoc(habitRef, { currentStreak: 0 });
-                habit.currentStreak = 0;
-              }
-            }
-          }
-        }
-      }
-
       // Special evaluation for multi-day metric/limiter and standard anyday habits
       const isMultiDayPeriodEvaluation =
         (habit.period === "weekly" || habit.period === "monthly") &&
@@ -380,15 +345,16 @@ export async function processGap(
         // Calculate cumulative progress over the period
         const periodStart =
           habit.period === "weekly"
-             ? getWeekStart(dateStr, weeklyResetDay)
-             : getMonthStart(dateStr);
+            ? getWeekStart(dateStr, weeklyResetDay)
+            : getMonthStart(dateStr);
 
+        // Partial-period guard: skip habits that started after the period began
         const habitStartStr = habit.startDate || formatDate(new Date(habit.createdAt));
         if (habitStartStr > periodStart) {
           continue;
         }
 
-        // If the entire period was frozen, skip penalties.
+        // Freeze guard: if the entire period was frozen, skip streak mutations and penalties.
         let activeDaysInPeriod = 0;
         let tempDateForFreezeCheck = new Date(periodStart + "T12:00:00");
         const periodEndDForFreezeCheck = new Date(dateStr + "T12:00:00");
@@ -415,10 +381,43 @@ export async function processGap(
         }
 
         const targetValue = habit.type === "standard" ? (habit.frequency || 1) : (habit.metric?.targetValue ?? 0);
+        const periodEndKey = `${habit.id}:${dateStr}`;
+        const activeUser = auth.currentUser;
+
         if (habit.type === "limiter") {
-          if (cumulativeValue <= targetValue) continue;
+          if (cumulativeValue <= targetValue) {
+            if (activeUser && !periodEndStreakTracker.has(periodEndKey) && habit.lastCompletedDate !== dateStr) {
+              periodEndStreakTracker.add(periodEndKey);
+              const habitRef = doc(db, "users", activeUser.uid, "habits", habit.id);
+              const currentStreak = (habit.currentStreak || 0) + 1;
+              const longestStreak = Math.max(habit.longestStreak || 0, currentStreak);
+              await updateDoc(habitRef, {
+                currentStreak,
+                longestStreak,
+                lastCompletedDate: dateStr,
+              });
+              habit.currentStreak = currentStreak;
+              habit.longestStreak = longestStreak;
+              habit.lastCompletedDate = dateStr;
+            }
+            continue;
+          }
+          // Limiter exceeded: reset streak (deduped by date) before strike check
+          if (activeUser && !periodEndStreakTracker.has(periodEndKey)) {
+            periodEndStreakTracker.add(periodEndKey);
+            const habitRef = doc(db, "users", activeUser.uid, "habits", habit.id);
+            await updateDoc(habitRef, { currentStreak: 0 });
+            habit.currentStreak = 0;
+          }
         } else {
           if (cumulativeValue >= targetValue) continue;
+          // Standard/Metric missed: reset streak (deduped by date) before strike check
+          if (activeUser && !periodEndStreakTracker.has(periodEndKey)) {
+            periodEndStreakTracker.add(periodEndKey);
+            const habitRef = doc(db, "users", activeUser.uid, "habits", habit.id);
+            await updateDoc(habitRef, { currentStreak: 0 });
+            habit.currentStreak = 0;
+          }
         }
       } else {
         // Standard non-multi-day habit evaluation (daily, interval, standard weekly/monthly)
@@ -440,16 +439,18 @@ export async function processGap(
           if (u) {
             const habitRef = doc(db, "users", u.uid, "habits", habit.id);
             if (!hasExceeded) {
-              const currentStreak = (habit.currentStreak || 0) + 1;
-              const longestStreak = Math.max(habit.longestStreak || 0, currentStreak);
-              await updateDoc(habitRef, {
-                currentStreak,
-                longestStreak,
-                lastCompletedDate: dateStr,
-              });
-              habit.currentStreak = currentStreak;
-              habit.longestStreak = longestStreak;
-              habit.lastCompletedDate = dateStr;
+              if (habit.lastCompletedDate !== dateStr) {
+                const currentStreak = (habit.currentStreak || 0) + 1;
+                const longestStreak = Math.max(habit.longestStreak || 0, currentStreak);
+                await updateDoc(habitRef, {
+                  currentStreak,
+                  longestStreak,
+                  lastCompletedDate: dateStr,
+                });
+                habit.currentStreak = currentStreak;
+                habit.longestStreak = longestStreak;
+                habit.lastCompletedDate = dateStr;
+              }
             } else {
               const updates: Record<string, any> = { currentStreak: 0 };
               if (habit.period === "interval") {
@@ -503,10 +504,12 @@ export async function processGap(
         try {
           // BUG 7: Pass "limiter_exceeded" reason for limiter habits so they can be undone
           const strikeReason = habit.type === "limiter" ? "limiter_exceeded" : "missed";
-          await addStrike(habit.id, habit.title, strikeReason, dateStr);
-          result.strikesAdded++;
+          const strikeResult = await addStrike(habit.id, habit.title, strikeReason, dateStr);
+          if (strikeResult.added) {
+            result.strikesAdded++;
+          }
         } catch {
-          // If strikes are already at max (locked out), addStrike is a no-op
+          // If strikes are already at max (locked out) or offline, do not increment strikesAdded
         }
       }
 

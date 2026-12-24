@@ -4,8 +4,12 @@
 // button that kills the banned process and dismisses the overlay.
 
 import { useState, useEffect, useCallback, useRef } from "react";
-import { X } from "lucide-react";
+import { motion } from "framer-motion";
+import { X, AlertTriangle } from "lucide-react";
 import { LockdownLogo } from "./LockdownLogo";
+import { TextDecode } from "../../../shared/components/TextDecode/TextDecode";
+import { ProgressActionButton, type ProgressActionState } from "../../../shared/components/ProgressActionButton/ProgressActionButton";
+import { MASK_REVEAL_VARIANTS } from "../../../shared/constants/motion";
 import "./BlockOverlay.css";
 
 interface BlockInfo {
@@ -19,6 +23,8 @@ interface BlockInfo {
 export function BlockOverlay() {
   const [blockInfo, setBlockInfo] = useState<BlockInfo | null>(null);
   const [closing, setClosing] = useState(false);
+  const [closeError, setCloseError] = useState<string | null>(null);
+  const [closeState, setCloseState] = useState<ProgressActionState>("idle");
   const lastCloseTimeRef = useRef<number>(0);
 
   useEffect(() => {
@@ -44,12 +50,16 @@ export function BlockOverlay() {
             is_browser: event.payload.is_browser,
           });
           setClosing(false);
+          setCloseError(null);
+          setCloseState("idle");
         });
 
         const clearBlock = () => {
           if (!active) return;
           setBlockInfo(null);
           setClosing(false);
+          setCloseError(null);
+          setCloseState("idle");
         };
 
         const unsubUnblock = await listen("lockdown-unblock", clearBlock);
@@ -88,6 +98,8 @@ export function BlockOverlay() {
 
     // Immediately disable button and stamp closure time
     setClosing(true);
+    setCloseError(null);
+    setCloseState("busy");
     lastCloseTimeRef.current = Date.now();
 
     try {
@@ -109,8 +121,22 @@ export function BlockOverlay() {
         await invoke("kill_blocked_process", { pid: targetPid });
         console.log("[lockdown] Killed process:", targetPid);
       }
+      setCloseState("success");
     } catch (err) {
+      const msg = err instanceof Error ? err.message : "IPC command rejected";
       console.error("[lockdown] Close handler error:", err);
+      setCloseState("error");
+      setCloseError(
+        `Could not close ${isBrowser ? "tab" : "app"} (${msg}). Switch to the window manually and close it, or retry.`
+      );
+      // Restore overlay visibility if closing failed after win.hide()
+      setBlockInfo(blockInfo);
+      try {
+        const { getCurrentWindow } = await import("@tauri-apps/api/window");
+        await getCurrentWindow().show();
+      } catch {
+        /* ignore show fallback failure */
+      }
     } finally {
       setTimeout(() => {
         setClosing(false);
@@ -122,25 +148,66 @@ export function BlockOverlay() {
     return null;
   }
 
+  const ruleLabel = blockInfo.matched_rule.toUpperCase().replace(".EXE", "");
+
   return (
     <div className="block-overlay">
-      <div className="block-overlay__content">
-        <LockdownLogo isActive={true} size={80} className="block-overlay__icon" />
-        <h1 className="block-overlay__title">[ ACCESS DENIED ]</h1>
-        <p className="block-overlay__subtitle">FOCUS PROTOCOL ACTIVE</p>
-        <div className="block-overlay__app-name">
-          {blockInfo.matched_rule.toUpperCase().replace(".EXE", "")}
-        </div>
+      <motion.div
+        className="block-overlay__content"
+        variants={MASK_REVEAL_VARIANTS}
+        initial="hidden"
+        animate="visible"
+      >
+        <motion.div
+          initial={{ opacity: 0, scale: 0.9 }}
+          animate={{ opacity: 1, scale: 1 }}
+          transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+        >
+          <LockdownLogo isActive={true} size={80} className="block-overlay__icon" />
+        </motion.div>
 
-        <button
+        <h1 className="block-overlay__title">
+          <TextDecode text="[ ACCESS DENIED ]" duration={300} triggerKey={ruleLabel} />
+        </h1>
+
+        <motion.p
+          className="block-overlay__subtitle"
+          initial={{ opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ delay: 0.08, duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+        >
+          FOCUS PROTOCOL ACTIVE
+        </motion.p>
+
+        <motion.div
+          className="block-overlay__app-name"
+          initial={{ opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ delay: 0.14, duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+        >
+          <TextDecode text={ruleLabel} duration={260} triggerKey={ruleLabel} />
+        </motion.div>
+
+        {closeError && (
+          <div role="alert" className="block-overlay__error t-meta prose-measure">
+            <AlertTriangle size={14} aria-hidden="true" />
+            <span>{closeError}</span>
+          </div>
+        )}
+
+        <ProgressActionButton
           className="block-overlay__close-btn"
+          state={closeState}
+          busyLabel="CLOSING..."
+          successLabel="CLOSED"
+          errorLabel="RETRY CLOSE"
           onClick={handleClose}
           disabled={closing}
         >
           <X size={16} />
-          {closing ? "CLOSING..." : blockInfo.is_browser ? "CLOSE TAB" : "CLOSE APP"}
-        </button>
-      </div>
+          <span>{blockInfo.is_browser ? "CLOSE TAB" : "CLOSE APP"}</span>
+        </ProgressActionButton>
+      </motion.div>
     </div>
   );
 }

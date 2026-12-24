@@ -25,6 +25,93 @@ function getWeekStartLocal(dateStr: string, weekStartDay: number = 1): string {
   return formatDate(d);
 }
 
+function isLimiterViolated(
+  habit: Habit,
+  entry: HabitLog["habits"][string] | undefined,
+): boolean {
+  if (!entry) return false;
+  const target = entry.target ?? habit.metric?.targetValue ?? 0;
+  return (entry.value ?? 0) > target;
+}
+
+function isStandardEntryCompleted(entry: HabitLog["habits"][string] | undefined): boolean {
+  return Boolean(entry && (entry.completed || (entry.completions?.length ?? 0) > 0));
+}
+
+function isEntryCountedInPeriod(
+  habit: Habit,
+  entry: HabitLog["habits"][string] | undefined,
+): boolean {
+  if (!entry) return false;
+  if (habit.type === "limiter") return !isLimiterViolated(habit, entry);
+  if (habit.period === "weekly" || habit.period === "monthly" || habit.period === "interval") {
+    return Boolean(entry.completed || (entry.completions?.length ?? 0) > 0 || (entry.value ?? 0) > 0);
+  }
+  return Boolean(entry.completed);
+}
+
+/**
+ * Evaluates whether a habit was historically scheduled on `dateStr` using period rules
+ * and log history instead of the mutable `lastCompletedDate` snapshot.
+ */
+function isHabitScheduledOnDate(
+  habit: Habit,
+  dateStr: string,
+  weeklyResetDay: number = 1,
+  logMap?: Record<string, HabitLog>,
+): boolean {
+  const statelessHabit: Habit = { ...habit, lastCompletedDate: null };
+  if (!isHabitScheduledToday(statelessHabit, dateStr, weeklyResetDay)) {
+    return false;
+  }
+  if (!logMap) return true;
+
+  if (habit.period === "weekly" && habit.type === "standard") {
+    const weekStart = getWeekStartLocal(dateStr, weeklyResetDay);
+    const freq = Math.max(1, habit.frequency || 1);
+    let priorCompletions = 0;
+    let cursor = new Date(weekStart + "T12:00:00");
+    const targetDate = new Date(dateStr + "T12:00:00");
+    while (cursor < targetDate) {
+      const cStr = formatDate(cursor);
+      const entry = logMap[cStr]?.habits?.[habit.id];
+      if (isStandardEntryCompleted(entry)) {
+        priorCompletions += 1;
+      }
+      cursor.setDate(cursor.getDate() + 1);
+    }
+    if (priorCompletions >= freq) return false;
+  } else if (habit.period === "monthly" && habit.type === "standard") {
+    const monthStart = `${dateStr.slice(0, 7)}-01`;
+    const freq = Math.max(1, habit.frequency || 1);
+    let priorCompletions = 0;
+    let cursor = new Date(monthStart + "T12:00:00");
+    const targetDate = new Date(dateStr + "T12:00:00");
+    while (cursor < targetDate) {
+      const cStr = formatDate(cursor);
+      const entry = logMap[cStr]?.habits?.[habit.id];
+      if (isStandardEntryCompleted(entry)) {
+        priorCompletions += 1;
+      }
+      cursor.setDate(cursor.getDate() + 1);
+    }
+    if (priorCompletions >= freq) return false;
+  } else if (habit.period === "interval") {
+    const intervalDays = Math.max(1, habit.intervalDays || 1);
+    if (intervalDays > 1) {
+      for (let offset = 1; offset < intervalDays; offset++) {
+        const prevStr = addDays(dateStr, -offset);
+        const prevEntry = logMap[prevStr]?.habits?.[habit.id];
+        if (prevEntry && (prevEntry.completed || (prevEntry.completions?.length ?? 0) > 0)) {
+          return false;
+        }
+      }
+    }
+  }
+
+  return true;
+}
+
 function getWeeklyHabitCompletionRate(
   logs: HabitLog[],
   habit: Habit,
@@ -33,7 +120,9 @@ function getWeeklyHabitCompletionRate(
   weeklyResetDay: number = 1,
 ): number {
   const logMap: Record<string, HabitLog> = {};
-  for (const log of logs) logMap[log.date] = log;
+  for (const log of logs) {
+    if (log.date) logMap[log.date] = log;
+  }
 
   const target = habit.type === "standard" ? (habit.frequency || 1) : (habit.metric?.targetValue ?? 1);
   const todayStr = getToday();
@@ -48,8 +137,8 @@ function getWeeklyHabitCompletionRate(
   // Group active days by week key
   const weekMap: Record<string, { completions: number; daysCount: number }> = {};
 
-  let current = new Date(effectiveStart + "T00:00:00");
-  const end = new Date(effectiveEnd + "T00:00:00");
+  let current = new Date(effectiveStart + "T12:00:00");
+  const end = new Date(effectiveEnd + "T12:00:00");
 
   while (current <= end) {
     const dStr = formatDate(current);
@@ -63,7 +152,9 @@ function getWeeklyHabitCompletionRate(
 
     const log = logMap[dStr];
     const entry = log?.habits?.[habit.id];
-    if (entry && (entry.completed || (entry.completions?.length ?? 0) > 0 || (entry.value ?? 0) > 0)) {
+    if (habit.type === "metric" || habit.type === "limiter") {
+      weekMap[weekAnchor].completions += entry?.value ?? 0;
+    } else if (isStandardEntryCompleted(entry)) {
       weekMap[weekAnchor].completions += 1;
     }
 
@@ -74,9 +165,83 @@ function getWeeklyHabitCompletionRate(
   let totalCompletedUnits = 0;
 
   for (const week of Object.values(weekMap)) {
-    const expected = week.daysCount >= 7 ? target : Math.max(1, Math.round((target * week.daysCount) / 7));
-    totalScheduledUnits += expected;
-    totalCompletedUnits += Math.min(week.completions, expected);
+    if (habit.type === "limiter") {
+      const limitCap = habit.metric?.targetValue ?? 0;
+      totalScheduledUnits += 1;
+      totalCompletedUnits += week.completions <= limitCap ? 1 : 0;
+    } else {
+      const expected = week.daysCount >= 7 ? target : Math.max(1, Math.round((target * week.daysCount) / 7));
+      totalScheduledUnits += expected;
+      totalCompletedUnits += Math.min(week.completions, expected);
+    }
+  }
+
+  return totalScheduledUnits === 0 ? 0 : Math.round((totalCompletedUnits / totalScheduledUnits) * 100);
+}
+
+function getMonthlyHabitCompletionRate(
+  logs: HabitLog[],
+  habit: Habit,
+  startDateStr: string,
+  endDateStr: string,
+): number {
+  const logMap: Record<string, HabitLog> = {};
+  for (const log of logs) {
+    if (log.date) logMap[log.date] = log;
+  }
+
+  const target = habit.type === "standard" ? (habit.frequency || 1) : (habit.metric?.targetValue ?? 1);
+  const todayStr = getToday();
+  const habitStart = getHabitStartDate(habit);
+  const habitEnd = getHabitEndDate(habit);
+  const upperCap = habitEnd && habitEnd < todayStr ? habitEnd : todayStr;
+  const effectiveStart = startDateStr > habitStart ? startDateStr : habitStart;
+  const effectiveEnd = endDateStr < upperCap ? endDateStr : upperCap;
+
+  if (effectiveStart > effectiveEnd) return 0;
+
+  const monthMap: Record<string, { completions: number; daysCount: number; daysInMonth: number }> = {};
+
+  let current = new Date(effectiveStart + "T12:00:00");
+  const end = new Date(effectiveEnd + "T12:00:00");
+
+  while (current <= end) {
+    const dStr = formatDate(current);
+    if (dStr > effectiveEnd) break;
+
+    const monthKey = dStr.slice(0, 7);
+    if (!monthMap[monthKey]) {
+      const daysInMonth = new Date(current.getFullYear(), current.getMonth() + 1, 0).getDate();
+      monthMap[monthKey] = { completions: 0, daysCount: 0, daysInMonth };
+    }
+    monthMap[monthKey].daysCount += 1;
+
+    const entry = logMap[dStr]?.habits?.[habit.id];
+    if (habit.type === "metric" || habit.type === "limiter") {
+      monthMap[monthKey].completions += entry?.value ?? 0;
+    } else if (isStandardEntryCompleted(entry)) {
+      monthMap[monthKey].completions += 1;
+    }
+
+    current.setDate(current.getDate() + 1);
+  }
+
+  let totalScheduledUnits = 0;
+  let totalCompletedUnits = 0;
+
+  for (const month of Object.values(monthMap)) {
+    if (habit.type === "limiter") {
+      const limitCap = habit.metric?.targetValue ?? 0;
+      totalScheduledUnits += 1;
+      totalCompletedUnits += month.completions <= limitCap ? 1 : 0;
+    } else {
+      const expected =
+        month.daysCount >= month.daysInMonth
+          ? target
+          : Math.max(1, Math.round((target * month.daysCount) / month.daysInMonth));
+      totalScheduledUnits += expected;
+      totalCompletedUnits += Math.min(month.completions, expected);
+    }
   }
 
   return totalScheduledUnits === 0 ? 0 : Math.round((totalCompletedUnits / totalScheduledUnits) * 100);
@@ -113,16 +278,43 @@ export function getIntervalHabitCompletionRate(
   const intervalDays = Math.max(1, habit.intervalDays || 1);
   const expectedCompletions = Math.max(1, Math.round(elapsedDays / intervalDays));
 
+  if (habit.type === "metric") {
+    let totalValue = 0;
+    const current = new Date(startD);
+    while (current <= endD) {
+      const dStr = formatDate(current);
+      totalValue += logMap[dStr]?.habits?.[habit.id]?.value ?? 0;
+      current.setDate(current.getDate() + 1);
+    }
+    const targetPerInterval = habit.metric?.targetValue ?? 1;
+    const expectedTotal = expectedCompletions * targetPerInterval;
+    return expectedTotal <= 0 ? 0 : Math.min(100, Math.round((totalValue / expectedTotal) * 100));
+  }
+
+  if (habit.type === "limiter") {
+    const anchorD = new Date(habitStart + "T12:00:00");
+    const limitCap = habit.metric?.targetValue ?? 0;
+    const segments: Record<number, number> = {};
+    const current = new Date(startD);
+    while (current <= endD) {
+      const dStr = formatDate(current);
+      const dayIdx = Math.round((current.getTime() - anchorD.getTime()) / (1000 * 60 * 60 * 24));
+      const segIdx = Math.floor(dayIdx / intervalDays);
+      segments[segIdx] = (segments[segIdx] ?? 0) + (logMap[dStr]?.habits?.[habit.id]?.value ?? 0);
+      current.setDate(current.getDate() + 1);
+    }
+    const segValues = Object.values(segments);
+    const respected = segValues.filter((v) => v <= limitCap).length;
+    return segValues.length === 0 ? 0 : Math.round((respected / segValues.length) * 100);
+  }
+
   let actualCompletions = 0;
   const current = new Date(startD);
   while (current <= endD) {
     const dStr = formatDate(current);
     const log = logMap[dStr];
     const entry = log?.habits?.[habit.id];
-    const hasActivity = Boolean(
-      entry && (entry.completed || (entry.completions?.length ?? 0) > 0 || (entry.value ?? 0) > 0)
-    );
-    if (hasActivity) {
+    if (isStandardEntryCompleted(entry)) {
       actualCompletions += 1;
     }
     current.setDate(current.getDate() + 1);
@@ -144,20 +336,29 @@ export function getCompletionRate(
     if (targetHabit?.period === "weekly") {
       return getWeeklyHabitCompletionRate(logs, targetHabit, startDateStr, endDateStr, weeklyResetDay);
     }
+    if (targetHabit?.period === "monthly") {
+      return getMonthlyHabitCompletionRate(logs, targetHabit, startDateStr, endDateStr);
+    }
     if (targetHabit?.period === "interval") {
       return getIntervalHabitCompletionRate(logs, targetHabit, startDateStr, endDateStr);
     }
   }
 
   const logMap: Record<string, HabitLog> = {};
-  for (const log of logs) logMap[log.date] = log;
+  for (const log of logs) {
+    if (log.date) logMap[log.date] = log;
+  }
 
   let scheduled = 0;
   let completed = 0;
 
-  const start = new Date(startDateStr + "T00:00:00");
-  const end = new Date(endDateStr + "T00:00:00");
+  const start = new Date(startDateStr + "T12:00:00");
+  const end = new Date(endDateStr + "T12:00:00");
   const todayStr = getToday();
+
+  const candidateHabits = habitId
+    ? habits.filter((h) => h.id === habitId)
+    : habits.filter((h) => h.type !== "limiter");
 
   let current = new Date(start);
   while (current <= end) {
@@ -166,32 +367,21 @@ export function getCompletionRate(
     // Stop counting if we pass today
     if (dStr > todayStr) break;
 
-    const scheduledHabits = habitId
-      ? habits.filter((h) => h.id === habitId && isHabitScheduledToday(h, dStr, weeklyResetDay))
-      : habits.filter((h) => isHabitScheduledToday(h, dStr, weeklyResetDay));
+    const scheduledHabits = candidateHabits.filter((h) =>
+      isHabitScheduledOnDate(h, dStr, weeklyResetDay, logMap),
+    );
 
     let dayScheduled = scheduledHabits.length;
     let dayCompleted = 0;
 
     const log = logMap[dStr];
-    if (log) {
-      if (habitId) {
-        const entry = log.habits?.[habitId];
-        const hasActivity = Boolean(
-          entry && (entry.completed || (entry.completions?.length ?? 0) > 0 || (entry.value ?? 0) > 0)
-        );
-        if (hasActivity) {
-          dayCompleted = 1;
-        }
-      } else {
-        dayCompleted = scheduledHabits.filter((h) => {
-          const entry = log.habits?.[h.id];
-          if (!entry) return false;
-          if (entry.completed) return true;
-          return (entry.value ?? 0) > 0 || ((entry.completions?.length ?? 0) > 0);
-        }).length;
+    dayCompleted = scheduledHabits.filter((h) => {
+      const entry = log?.habits?.[h.id];
+      if (h.type === "limiter") {
+        return !isLimiterViolated(h, entry);
       }
-    }
+      return isEntryCountedInPeriod(h, entry);
+    }).length;
 
     if (dayCompleted > dayScheduled) {
       dayScheduled = dayCompleted;
@@ -224,22 +414,64 @@ export function getBestWorstDays(
   const dayStats: Record<number, { scheduled: number; completed: number }> = {};
   for (let i = 0; i < 7; i++) dayStats[i] = { scheduled: 0, completed: 0 };
 
+  const logMap: Record<string, HabitLog> = {};
+  let minDate: string | null = null;
+  let maxLogDate: string | null = null;
   for (const log of logs) {
-    const day = getDayOfWeek(log.date);
-    const scheduledHabits = habits.filter((h) =>
-      isHabitScheduledToday(h, log.date, weeklyResetDay),
-    );
-    dayStats[day].scheduled += scheduledHabits.length;
+    if (!log.date) continue;
+    logMap[log.date] = log;
+    if (!minDate || log.date < minDate) minDate = log.date;
+    if (!maxLogDate || log.date > maxLogDate) maxLogDate = log.date;
+  }
 
-    for (const h of scheduledHabits) {
-      const entry = log.habits[h.id];
-      const isMulti = h.period === "weekly" || h.period === "monthly" || h.period === "interval";
-      const hasActivity = Boolean(
-        entry && ((entry.completions?.length ?? 0) > 0 || (entry.value ?? 0) > 0)
-      );
-      if (entry && (entry.completed || (isMulti && hasActivity))) {
-        dayStats[day].completed += 1;
+  const effectiveHabits =
+    habits.length === 1 && habits[0].type === "limiter"
+      ? habits
+      : habits.filter((h) => h.type !== "limiter");
+
+  if (effectiveHabits.length > 0 && minDate) {
+    const todayStr = getToday();
+    let maxDate = maxLogDate && maxLogDate > todayStr ? maxLogDate : todayStr;
+
+    const allEnded = effectiveHabits.every((h) => Boolean(getHabitEndDate(h)));
+    if (allEnded) {
+      const latestEnd = effectiveHabits
+        .map((h) => getHabitEndDate(h)!)
+        .reduce((a, b) => (a > b ? a : b));
+      if (latestEnd < maxDate) {
+        maxDate = latestEnd;
       }
+    }
+    if (maxLogDate && maxLogDate > maxDate) {
+      maxDate = maxLogDate;
+    }
+
+    const current = new Date(minDate + "T12:00:00");
+    const end = new Date(maxDate + "T12:00:00");
+    let maxIterations = 3650;
+
+    while (current <= end && maxIterations > 0) {
+      const dStr = formatDate(current);
+      const day = getDayOfWeek(dStr);
+      const scheduledHabits = effectiveHabits.filter((h) =>
+        isHabitScheduledOnDate(h, dStr, weeklyResetDay, logMap),
+      );
+      dayStats[day].scheduled += scheduledHabits.length;
+
+      const log = logMap[dStr];
+      for (const h of scheduledHabits) {
+        const entry = log?.habits?.[h.id];
+        if (h.type === "limiter") {
+          if (!isLimiterViolated(h, entry)) {
+            dayStats[day].completed += 1;
+          }
+        } else if (isEntryCountedInPeriod(h, entry)) {
+          dayStats[day].completed += 1;
+        }
+      }
+
+      current.setDate(current.getDate() + 1);
+      maxIterations--;
     }
   }
 
@@ -382,23 +614,15 @@ function processDayActivities(
       continue;
     }
 
-    const scheduledHabits = habits.filter((h) =>
-      isHabitScheduledToday(h, dStr, weeklyResetDay),
+    const scheduledHabits = habits.filter(
+      (h) => h.type !== "limiter" && isHabitScheduledOnDate(h, dStr, weeklyResetDay, logMap),
     );
     let scheduled = scheduledHabits.length;
     let completed = 0;
 
     const log = logMap[dStr];
     if (log) {
-      completed = scheduledHabits.filter((h) => {
-        const entry = log.habits[h.id];
-        if (!entry) return false;
-        if (entry.completed) return true;
-        if (h.period === "weekly" || h.period === "monthly" || h.period === "interval") {
-          return (entry.value ?? 0) > 0 || ((entry.completions?.length ?? 0) > 0);
-        }
-        return false;
-      }).length;
+      completed = scheduledHabits.filter((h) => isEntryCountedInPeriod(h, log.habits?.[h.id])).length;
     }
 
     if (completed > scheduled) {
@@ -513,8 +737,11 @@ export function generateHabitAnalytics(
     if (hasActivity) {
       for (const comp of (entry?.completions ?? [])) {
         const d = new Date(comp.timestamp);
+        if (Number.isNaN(d.getTime())) continue;
         const hour = d.getHours();
-        timeOfDayDistribution[hour] += 1;
+        if (hour >= 0 && hour < 24) {
+          timeOfDayDistribution[hour] += 1;
+        }
       }
     }
   }
@@ -538,7 +765,7 @@ export function generateHabitAnalytics(
   const monthStartStr = formatDate(monthStart);
 
   const prevMonthStart = new Date(monthStart);
-  prevMonthStart.setDate(prevMonthStart.getDate() - 29);
+  prevMonthStart.setDate(prevMonthStart.getDate() - 30);
   const prevMonthStartStr = formatDate(prevMonthStart);
 
   const prevMonthEnd = new Date(monthStart);
@@ -572,7 +799,7 @@ export function generateHabitAnalytics(
       weeklyResetDay,
     ),
     streakProximity: getStreakProximity(habit),
-    bestDayOfWeek: getBestWorstDays(logs, [habit], weeklyResetDay).best || 0,
+    bestDayOfWeek: getBestWorstDays(logs, [habit], weeklyResetDay).best ?? 0,
     timeOfDayDistribution,
   };
 }

@@ -1,13 +1,18 @@
-import { useState, type FormEvent } from "react";
+import { useState, useEffect, useRef, useId, type FormEvent } from "react";
 import { motion } from "framer-motion";
 import { BottomSheet } from "../BottomSheet/BottomSheet";
+import { CheckmarkDraw } from "../../../shared/components/CheckmarkDraw/CheckmarkDraw";
+import {
+  ProgressActionButton,
+  type ProgressActionState,
+} from "../../../shared/components/ProgressActionButton/ProgressActionButton";
 import { createHabit } from "../../../features/habits/services/habitService";
 import { createTodo } from "../../../features/todos/services/todoService";
-import { HabitPeriod, HabitType, type HabitDuration } from "../../../features/habits/types";
+import { type HabitPeriod, type HabitType, type HabitDuration } from "../../../features/habits/types";
 import { calculateEndDateFromDays } from "../../../features/habits/utils/scheduleEngine";
 import { getToday } from "../../../shared/utils/dateUtils";
 import { useUserStore } from "../../../shared/stores/userStore";
-import { SPRING_TACTILE } from "../../../shared/constants/motion";
+import { ELASTIC_PILL_TRANSITION } from "../../../shared/constants/motion";
 import { playMechanicalClick, playCompletionSound } from "../../../shared/services/tactileAudioService";
 import { useToast } from "../../../shared/components/Toast/Toast";
 import "./QuickAddSheet.css";
@@ -18,12 +23,39 @@ interface QuickAddSheetProps {
   onSuccess?: () => void;
 }
 
+const SWATCH_COLORS = [
+  "#5B8DEF", "#4ADE80", "#E8736C", "#F59E0B",
+  "#C084FC", "#2DD4BF", "#F472B6", "#6B7280",
+];
+
+const DAYS = [
+  { label: "M", full: "Monday", val: 1 },
+  { label: "T", full: "Tuesday", val: 2 },
+  { label: "W", full: "Wednesday", val: 3 },
+  { label: "T", full: "Thursday", val: 4 },
+  { label: "F", full: "Friday", val: 5 },
+  { label: "S", full: "Saturday", val: 6 },
+  { label: "S", full: "Sunday", val: 0 },
+];
+
 export function QuickAddSheet({ isOpen, onClose, onSuccess }: QuickAddSheetProps) {
   const { showToast } = useToast();
   const { userDoc } = useUserStore();
+
+  const formId = useId();
+  const titleInputId = useId();
+  const titleErrorId = useId();
+  const endDateInputId = useId();
+  const endDateErrorId = useId();
+  const submitHintId = useId();
+
+  const titleInputRef = useRef<HTMLInputElement>(null);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const [tab, setTab] = useState<"habit" | "todo">("habit");
   const [title, setTitle] = useState("");
-  const [submitting, setSubmitting] = useState(false);
+  const [titleTouched, setTitleTouched] = useState(false);
+  const [submitState, setSubmitState] = useState<ProgressActionState>("idle");
 
   // Habit specific states
   const [habitType, setHabitType] = useState<HabitType>("standard");
@@ -36,6 +68,46 @@ export function QuickAddSheet({ isOpen, onClose, onSuccess }: QuickAddSheetProps
   const [color, setColor] = useState<string>("#5B8DEF");
 
   const todayStr = getToday(undefined, userDoc?.settings?.dailyResetTime);
+
+  // Delay mobile autoFocus until BottomSheet spring settles
+  useEffect(() => {
+    if (!isOpen) {
+      setSubmitState("idle");
+      setTitleTouched(false);
+      if (closeTimerRef.current) {
+        clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+      return;
+    }
+    const timer = setTimeout(() => {
+      titleInputRef.current?.focus();
+    }, 260);
+    return () => clearTimeout(timer);
+  }, [isOpen]);
+
+  const trimmedTitle = title.trim();
+  const titleError =
+    titleTouched && !trimmedTitle
+      ? tab === "habit"
+        ? "Enter a habit designation to initialize."
+        : "Enter a directive title to add."
+      : null;
+
+  const isCustomDateInvalid =
+    tab === "habit" &&
+    durationPreset === "custom" &&
+    (!customEndDate || customEndDate < todayStr);
+  const endDateError = isCustomDateInvalid
+    ? `End date must be on or after ${todayStr}.`
+    : null;
+
+  const isSubmitDisabled = !trimmedTitle || isCustomDateInvalid || submitState === "busy";
+  const disabledReason = !trimmedTitle
+    ? `Enter a ${tab === "habit" ? "habit designation" : "directive title"} first.`
+    : isCustomDateInvalid
+    ? `Choose an end date on or after ${todayStr}.`
+    : undefined;
 
   const toggleDay = (day: number) => {
     playMechanicalClick();
@@ -50,9 +122,10 @@ export function QuickAddSheet({ isOpen, onClose, onSuccess }: QuickAddSheetProps
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || submitting) return;
+    setTitleTouched(true);
+    if (!trimmedTitle || isCustomDateInvalid || submitState === "busy") return;
 
-    setSubmitting(true);
+    setSubmitState("busy");
     playMechanicalClick();
 
     try {
@@ -63,7 +136,7 @@ export function QuickAddSheet({ isOpen, onClose, onSuccess }: QuickAddSheetProps
             type: "endpoint",
             endDate: calculateEndDateFromDays(todayStr, Number(durationPreset)),
           };
-        } else if (durationPreset === "custom" && customEndDate && customEndDate >= todayStr) {
+        } else if (durationPreset === "custom") {
           resolvedDuration = {
             type: "endpoint",
             endDate: customEndDate,
@@ -71,7 +144,7 @@ export function QuickAddSheet({ isOpen, onClose, onSuccess }: QuickAddSheetProps
         }
 
         await createHabit({
-          title: title.trim(),
+          title: trimmedTitle,
           type: habitType,
           period,
           order: Date.now(),
@@ -85,10 +158,10 @@ export function QuickAddSheet({ isOpen, onClose, onSuccess }: QuickAddSheetProps
           streak: 0,
         } as any);
         playCompletionSound();
-        showToast("[ HABIT PROTOCOL INITIALIZED ]");
+        showToast("[ HABIT PROTOCOL CREATED ]");
       } else {
         await createTodo({
-          title: title.trim(),
+          title: trimmedTitle,
           type: "standard",
           group: null,
           description: "",
@@ -98,157 +171,203 @@ export function QuickAddSheet({ isOpen, onClose, onSuccess }: QuickAddSheetProps
           color: color || "#5B8DEF",
         });
         playCompletionSound();
-        showToast("[ TODO DIRECTIVE LOGGED ]");
+        showToast("[ TODO DIRECTIVE CREATED ]");
       }
 
-      // Reset and trigger refresh
+      setSubmitState("success");
       setTitle("");
+      setTitleTouched(false);
       setDurationPreset("continuing");
       setCustomEndDate("");
+
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("w:data-synced"));
       }
       onSuccess?.();
-      onClose();
+
+      closeTimerRef.current = setTimeout(() => {
+        onClose();
+      }, 360);
     } catch (err) {
       console.error("[QuickAddSheet] Error creating item:", err);
+      setSubmitState("error");
       showToast("[ CREATION FAILED ]");
-    } finally {
-      setSubmitting(false);
     }
   };
 
-  const DAYS = [
-    { label: "M", val: 1 },
-    { label: "T", val: 2 },
-    { label: "W", val: 3 },
-    { label: "T", val: 4 },
-    { label: "F", val: 5 },
-    { label: "S", val: 6 },
-    { label: "S", val: 0 },
-  ];
+  const footerContent = (
+    <div className="quick-add__actions">
+      <button
+        type="submit"
+        form={formId}
+        style={{ display: "none" }}
+        tabIndex={-1}
+        aria-hidden="true"
+      />
+      <ProgressActionButton
+        type="button"
+        state={submitState}
+        disabled={isSubmitDisabled}
+        busyLabel="[ COMMITTING... ]"
+        successLabel={tab === "habit" ? "[ INITIALIZED ]" : "[ ADDED ]"}
+        errorLabel="[ RETRY ]"
+        title={disabledReason}
+        ariaDescribedBy={disabledReason ? submitHintId : undefined}
+        className="quick-add__submit-btn"
+        onClick={() => {
+          // Ensure form submission executes even though button sits in BottomSheet footer portal slot
+          const form = document.getElementById(formId) as HTMLFormElement | null;
+          form?.requestSubmit();
+        }}
+      >
+        {tab === "habit" ? "[ INITIALIZE PROTOCOL ]" : "[ ADD DIRECTIVE ]"}
+      </ProgressActionButton>
+      {disabledReason && (
+        <p id={submitHintId} className="quick-add__hint">
+          {disabledReason}
+        </p>
+      )}
+    </div>
+  );
 
   return (
-    <BottomSheet isOpen={isOpen} onClose={onClose} title={tab === "habit" ? "[ NEW HABIT ]" : "[ NEW DIRECTIVE ]"}>
+    <BottomSheet
+      isOpen={isOpen}
+      onClose={onClose}
+      title={tab === "habit" ? "[ NEW HABIT ]" : "[ NEW DIRECTIVE ]"}
+      footer={footerContent}
+    >
       <div className="quick-add-sheet">
-        {/* Tab Selector */}
-        <div className="quick-add__tabs" role="tablist">
-          <motion.button
-            type="button"
-            className={`quick-add__tab ${tab === "habit" ? "quick-add__tab--active" : ""}`}
-            whileTap={{ scale: 0.96 }}
-            transition={SPRING_TACTILE}
-            onClick={() => {
-              playMechanicalClick();
-              setTab("habit");
-            }}
-          >
-            [ + HABIT ]
-          </motion.button>
-          <motion.button
-            type="button"
-            className={`quick-add__tab ${tab === "todo" ? "quick-add__tab--active" : ""}`}
-            whileTap={{ scale: 0.96 }}
-            transition={SPRING_TACTILE}
-            onClick={() => {
-              playMechanicalClick();
-              setTab("todo");
-            }}
-          >
-            [ + TODO ]
-          </motion.button>
+        {/* Elastic Tab Selector */}
+        <div className="quick-add__tabs" role="tablist" aria-label="Item type">
+          {(["habit", "todo"] as const).map((t) => {
+            const isActive = tab === t;
+            return (
+              <button
+                key={t}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                className={`quick-add__tab ${isActive ? "quick-add__tab--active" : ""}`}
+                onClick={() => {
+                  playMechanicalClick();
+                  setTab(t);
+                  setSubmitState("idle");
+                }}
+              >
+                {isActive && (
+                  <motion.span
+                    layoutId="quick-add-tabs"
+                    className="quick-add__tab-pill"
+                    transition={ELASTIC_PILL_TRANSITION}
+                    aria-hidden="true"
+                  />
+                )}
+                <span className="quick-add__tab-label">
+                  {t === "habit" ? "[ + HABIT ]" : "[ + TODO ]"}
+                </span>
+              </button>
+            );
+          })}
         </div>
 
-        <form onSubmit={handleSubmit} className="quick-add__form">
+        <form id={formId} onSubmit={handleSubmit} className="quick-add__form" noValidate>
           <div className="quick-add__field">
-            <label className="quick-add__label t-label">
+            <label htmlFor={titleInputId} className="quick-add__label t-label">
               {tab === "habit" ? "HABIT DESIGNATION" : "DIRECTIVE TITLE"}
             </label>
             <input
+              ref={titleInputRef}
+              id={titleInputId}
               type="text"
-              autoFocus
-              className="quick-add__input"
-              placeholder={tab === "habit" ? "e.g., Cold Plunge, Read 20 Pages..." : "e.g., Deploy production build..."}
+              className={`quick-add__input ${titleError ? "quick-add__input--invalid" : ""}`}
+              placeholder={
+                tab === "habit"
+                  ? "e.g., Cold Plunge, Read 20 Pages..."
+                  : "e.g., Deploy production build..."
+              }
               value={title}
-              onChange={(e) => setTitle(e.target.value)}
+              onChange={(e) => {
+                setTitle(e.target.value);
+                if (submitState === "error") setSubmitState("idle");
+              }}
+              onBlur={() => setTitleTouched(true)}
+              aria-invalid={Boolean(titleError) || undefined}
+              aria-describedby={titleError ? titleErrorId : undefined}
               maxLength={100}
             />
+            {titleError && (
+              <p id={titleErrorId} className="quick-add__error" role="alert">
+                {titleError}
+              </p>
+            )}
           </div>
 
           {tab === "habit" ? (
             <>
               <div className="quick-add__field">
-                <label className="quick-add__label t-label">TRACKING TYPE</label>
-                <div className="quick-add__pill-row">
-                  <button
-                    type="button"
-                    className={`quick-add__pill ${habitType === "standard" ? "quick-add__pill--active" : ""}`}
-                    onClick={() => {
-                      playMechanicalClick();
-                      setHabitType("standard");
-                    }}
-                  >
-                    CHECKMARK
-                  </button>
-                  <button
-                    type="button"
-                    className={`quick-add__pill ${habitType === "metric" ? "quick-add__pill--active" : ""}`}
-                    onClick={() => {
-                      playMechanicalClick();
-                      setHabitType("metric");
-                    }}
-                  >
-                    COUNTER
-                  </button>
-                  <button
-                    type="button"
-                    className={`quick-add__pill ${habitType === "limiter" ? "quick-add__pill--active" : ""}`}
-                    onClick={() => {
-                      playMechanicalClick();
-                      setHabitType("limiter");
-                    }}
-                  >
-                    LIMITER
-                  </button>
+                <span className="quick-add__label t-label">TRACKING TYPE</span>
+                <div className="quick-add__pill-row" role="group" aria-label="Tracking type">
+                  {(
+                    [
+                      { id: "standard", label: "CHECKMARK" },
+                      { id: "metric", label: "COUNTER" },
+                      { id: "limiter", label: "LIMITER" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={habitType === opt.id}
+                      className={`quick-add__pill ${habitType === opt.id ? "quick-add__pill--active" : ""}`}
+                      onClick={() => {
+                        playMechanicalClick();
+                        setHabitType(opt.id);
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
                 </div>
               </div>
 
               <div className="quick-add__field">
-                <label className="quick-add__label t-label">CADENCE</label>
-                <div className="quick-add__pill-row">
-                  <button
-                    type="button"
-                    className={`quick-add__pill ${period === "daily" ? "quick-add__pill--active" : ""}`}
-                    onClick={() => {
-                      playMechanicalClick();
-                      setPeriod("daily");
-                    }}
-                  >
-                    DAILY
-                  </button>
-                  <button
-                    type="button"
-                    className={`quick-add__pill ${period === "specific_days" ? "quick-add__pill--active" : ""}`}
-                    onClick={() => {
-                      playMechanicalClick();
-                      setPeriod("specific_days");
-                    }}
-                  >
-                    SPECIFIC DAYS
-                  </button>
+                <span className="quick-add__label t-label">CADENCE</span>
+                <div className="quick-add__pill-row" role="group" aria-label="Habit cadence">
+                  {(
+                    [
+                      { id: "daily", label: "DAILY" },
+                      { id: "specific_days", label: "SPECIFIC DAYS" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={period === opt.id}
+                      className={`quick-add__pill ${period === opt.id ? "quick-add__pill--active" : ""}`}
+                      onClick={() => {
+                        playMechanicalClick();
+                        setPeriod(opt.id);
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
                 </div>
               </div>
 
               {period === "specific_days" && (
                 <div className="quick-add__field">
-                  <label className="quick-add__label t-label">ACTIVE DAYS</label>
-                  <div className="quick-add__days-grid">
+                  <span className="quick-add__label t-label">ACTIVE DAYS</span>
+                  <div className="quick-add__days-grid" role="group" aria-label="Active weekdays">
                     {DAYS.map((d) => {
                       const isSelected = daysOfWeek.includes(d.val);
                       return (
                         <button
                           key={d.val}
                           type="button"
+                          aria-label={d.full}
+                          aria-pressed={isSelected}
                           className={`quick-add__day-btn ${isSelected ? "quick-add__day-btn--selected" : ""}`}
                           onClick={() => toggleDay(d.val)}
                         >
@@ -261,18 +380,21 @@ export function QuickAddSheet({ isOpen, onClose, onSuccess }: QuickAddSheetProps
               )}
 
               <div className="quick-add__field">
-                <label className="quick-add__label t-label">DURATION</label>
-                <div className="quick-add__pill-row">
-                  {([
-                    { id: "continuing", label: "FOREVER" },
-                    { id: "7", label: "7D" },
-                    { id: "14", label: "14D" },
-                    { id: "30", label: "30D" },
-                    { id: "custom", label: "END DATE" },
-                  ] as const).map((opt) => (
+                <span className="quick-add__label t-label">DURATION</span>
+                <div className="quick-add__pill-row" role="group" aria-label="Habit duration">
+                  {(
+                    [
+                      { id: "continuing", label: "FOREVER" },
+                      { id: "7", label: "7D" },
+                      { id: "14", label: "14D" },
+                      { id: "30", label: "30D" },
+                      { id: "custom", label: "END DATE" },
+                    ] as const
+                  ).map((opt) => (
                     <button
                       key={opt.id}
                       type="button"
+                      aria-pressed={durationPreset === opt.id}
                       className={`quick-add__pill ${durationPreset === opt.id ? "quick-add__pill--active" : ""}`}
                       onClick={() => {
                         playMechanicalClick();
@@ -287,67 +409,74 @@ export function QuickAddSheet({ isOpen, onClose, onSuccess }: QuickAddSheetProps
                   ))}
                 </div>
                 {durationPreset === "custom" && (
-                  <input
-                    type="date"
-                    className="quick-add__input"
-                    min={todayStr}
-                    value={customEndDate || todayStr}
-                    onChange={(e) => setCustomEndDate(e.target.value)}
-                    style={{ marginTop: "8px" }}
-                  />
+                  <div className="quick-add__custom-date">
+                    <label htmlFor={endDateInputId} className="sr-only">
+                      Custom end date
+                    </label>
+                    <input
+                      id={endDateInputId}
+                      type="date"
+                      className={`quick-add__input ${endDateError ? "quick-add__input--invalid" : ""}`}
+                      min={todayStr}
+                      value={customEndDate}
+                      onChange={(e) => setCustomEndDate(e.target.value)}
+                      aria-invalid={Boolean(endDateError) || undefined}
+                      aria-describedby={endDateError ? endDateErrorId : undefined}
+                    />
+                    {endDateError && (
+                      <p id={endDateErrorId} className="quick-add__error" role="alert">
+                        {endDateError}
+                      </p>
+                    )}
+                  </div>
                 )}
               </div>
             </>
           ) : (
             <div className="quick-add__field">
-              <label className="quick-add__label t-label">STRIP COLOR</label>
-              <div className="quick-add__color-grid" style={{ display: "flex", gap: "10px", flexWrap: "wrap", marginTop: "8px" }}>
-                {["#5B8DEF", "#4ADE80", "#E8736C", "#F59E0B", "#C084FC", "#2DD4BF", "#F472B6", "#6B7280"].map((c) => {
+              <span className="quick-add__label t-label">STRIP COLOR</span>
+              <div
+                className="quick-add__color-grid"
+                role="radiogroup"
+                aria-label="Directive strip color"
+              >
+                {SWATCH_COLORS.map((c) => {
                   const isSelected = color.toLowerCase() === c.toLowerCase();
                   return (
                     <button
                       key={c}
                       type="button"
+                      role="radio"
+                      aria-checked={isSelected}
+                      aria-label={`Color ${c}`}
+                      className={`quick-add__color-swatch ${
+                        isSelected ? "quick-add__color-swatch--selected" : ""
+                      }`}
                       style={{
-                        width: "36px",
-                        height: "36px",
-                        borderRadius: "8px",
-                        background: isSelected ? "rgba(255, 255, 255, 0.12)" : "rgba(255, 255, 255, 0.03)",
-                        border: `1.5px solid ${isSelected ? c : "rgba(255, 255, 255, 0.12)"}`,
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        cursor: "pointer",
-                        transition: "all 0.15s ease",
+                        borderColor: isSelected ? c : "rgba(255, 255, 255, 0.12)",
                       }}
                       onClick={() => {
                         playMechanicalClick();
                         setColor(c);
                       }}
                     >
-                      <span style={{ width: "14px", height: "14px", borderRadius: "50%", background: c, boxShadow: isSelected ? `0 0 8px ${c}` : "none" }} />
+                      <span
+                        className="quick-add__color-dot"
+                        style={{
+                          background: c,
+                          boxShadow: isSelected ? `0 0 8px ${c}` : "none",
+                        }}
+                      >
+                        {isSelected && (
+                          <CheckmarkDraw size={11} strokeWidth={3} color="#0b0c0e" />
+                        )}
+                      </span>
                     </button>
                   );
                 })}
               </div>
             </div>
           )}
-
-          <div className="quick-add__actions">
-            <motion.button
-              type="submit"
-              disabled={!title.trim() || submitting}
-              className="quick-add__submit-btn"
-              whileTap={{ scale: 0.97 }}
-              transition={SPRING_TACTILE}
-            >
-              {submitting
-                ? "[ COMMITTING... ]"
-                : tab === "habit"
-                ? "[ INITIALIZE PROTOCOL ]"
-                : "[ ADD DIRECTIVE ]"}
-            </motion.button>
-          </div>
         </form>
       </div>
     </BottomSheet>

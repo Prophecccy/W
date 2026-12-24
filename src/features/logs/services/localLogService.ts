@@ -4,10 +4,13 @@ import { HabitLog } from "../../habits/types";
 import {
   initEncryptionKey,
   encryptNote,
-  decryptNote,
-  isEncryptedRecord,
-  type EncryptedPayload,
+  encryptDualNote,
+  decryptAnyNote,
+  isAnyEncryptedRecord,
+  getActiveVaultDek,
+  type AnyEncryptedPayload,
 } from "../../../shared/utils/noteCrypto";
+import { getEncryptionPolicy } from "../../../shared/utils/encryptionPolicy";
 import { sanitizeText, validateIsoDate } from "../../../shared/utils/security";
 import { isTauri, withTimeout } from "../../../shared/utils/tauri";
 
@@ -24,6 +27,14 @@ function getScopedNotePrefix(): string {
   return `note_record_${getSafeUid()}_`;
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function getScopedNoteKeyRegex(): RegExp {
+  return new RegExp(`^${escapeRegExp(getScopedNotePrefix())}(\\d{4}-\\d{2}-\\d{2})$`);
+}
+
 function getScopedNoteKey(date: string): string {
   return `${getScopedNotePrefix()}${date}`;
 }
@@ -38,8 +49,8 @@ function getNoteAadContext(date: string): string {
 
 // ─── Native Disk Helpers (Tauri $APPDATA/notes/<uid>/) ────────────
 
-async function saveNoteToDisk(date: string, record: LocalNoteRecord): Promise<void> {
-  if (!isTauri() || !validateIsoDate(date)) return;
+async function saveNoteToDisk(date: string, record: LocalNoteRecord): Promise<boolean> {
+  if (!isTauri() || !validateIsoDate(date)) return false;
   try {
     const { writeTextFile, mkdir, exists, BaseDirectory } = await import("@tauri-apps/plugin-fs");
     const scopedDir = getScopedDiskDir();
@@ -48,15 +59,17 @@ async function saveNoteToDisk(date: string, record: LocalNoteRecord): Promise<vo
     }
     const filePath = `${scopedDir}/${date}.json`;
     await writeTextFile(filePath, JSON.stringify(record), { baseDir: BaseDirectory.AppData });
+    return true;
   } catch (err) {
     console.warn(`[localLogService] Failed to mirror note ${date} to disk:`, err);
+    return false;
   }
 }
 
 async function readNoteFromDisk(date: string): Promise<LocalNoteRecord | null> {
   if (!isTauri() || !validateIsoDate(date)) return null;
   try {
-    const { readTextFile, exists, BaseDirectory } = await import("@tauri-apps/plugin-fs");
+    const { readTextFile, exists, remove, BaseDirectory } = await import("@tauri-apps/plugin-fs");
     const scopedPath = `${getScopedDiskDir()}/${date}.json`;
     if (await exists(scopedPath, { baseDir: BaseDirectory.AppData })) {
       const content = await readTextFile(scopedPath, { baseDir: BaseDirectory.AppData });
@@ -67,7 +80,12 @@ async function readNoteFromDisk(date: string): Promise<LocalNoteRecord | null> {
     if (await exists(legacyPath, { baseDir: BaseDirectory.AppData })) {
       const content = await readTextFile(legacyPath, { baseDir: BaseDirectory.AppData });
       const parsed = JSON.parse(content) as LocalNoteRecord;
-      await saveNoteToDisk(date, parsed);
+      const saved = await saveNoteToDisk(date, parsed);
+      if (saved) {
+        await remove(legacyPath, { baseDir: BaseDirectory.AppData }).catch((err) => {
+          console.warn(`[localLogService] Failed to delete migrated legacy disk note ${legacyPath}:`, err);
+        });
+      }
       return parsed;
     }
   } catch (err) {
@@ -79,7 +97,7 @@ async function readNoteFromDisk(date: string): Promise<LocalNoteRecord | null> {
 async function readAllNotesFromDisk(): Promise<LocalNoteRecord[]> {
   if (!isTauri()) return [];
   try {
-    const { readDir, readTextFile, exists, BaseDirectory } = await import("@tauri-apps/plugin-fs");
+    const { readDir, readTextFile, exists, remove, BaseDirectory } = await import("@tauri-apps/plugin-fs");
     const records: LocalNoteRecord[] = [];
     const seenDates = new Set<string>();
 
@@ -107,14 +125,24 @@ async function readAllNotesFromDisk(): Promise<LocalNoteRecord[]> {
       const legacyEntries = await readDir(NOTES_DIR, { baseDir: BaseDirectory.AppData });
       for (const entry of legacyEntries) {
         const match = entry.name?.match(/^(\d{4}-\d{2}-\d{2})\.json$/);
-        if (!match || !validateIsoDate(match[1]) || seenDates.has(match[1])) continue;
+        if (!match || !validateIsoDate(match[1])) continue;
+        const legacyPath = `${NOTES_DIR}/${entry.name}`;
+        if (seenDates.has(match[1])) {
+          await remove(legacyPath, { baseDir: BaseDirectory.AppData }).catch(() => {});
+          continue;
+        }
         try {
-          const content = await readTextFile(`${NOTES_DIR}/${entry.name}`, { baseDir: BaseDirectory.AppData });
+          const content = await readTextFile(legacyPath, { baseDir: BaseDirectory.AppData });
           const parsed = JSON.parse(content) as LocalNoteRecord;
           if (parsed && parsed.date && validateIsoDate(parsed.date)) {
+            const saved = await saveNoteToDisk(parsed.date, parsed);
             records.push(parsed);
             seenDates.add(parsed.date);
-            await saveNoteToDisk(parsed.date, parsed);
+            if (saved) {
+              await remove(legacyPath, { baseDir: BaseDirectory.AppData }).catch((err) => {
+                console.warn(`[localLogService] Failed to delete migrated legacy disk note ${legacyPath}:`, err);
+              });
+            }
           }
         } catch {
           /* ignore */
@@ -134,8 +162,8 @@ export interface LocalNoteRecord {
   notes: string;         // plaintext (empty string when encrypted)
   sync_pending: boolean; // Flag to indicate backup to GDrive is pending
   updatedAt: number;     // Millisecond timestamp
-  /** Layer 6: AES-256-GCM encrypted payload (present when encryption is active) */
-  encrypted?: EncryptedPayload;
+  /** Layer 6: AES-256-GCM (v2) or dual-layer AES-256-GCM + XChaCha20-Poly1305 (v3) encrypted payload */
+  encrypted?: AnyEncryptedPayload;
 }
 
 // ─── Internal Helpers ───────────────────────────────────────────
@@ -144,12 +172,29 @@ async function buildEncryptedRecord(
   date: string,
   content: string,
   syncPending: boolean,
-  updatedAtMs?: number
+  updatedAtMs?: number,
+  forceDualLayer?: boolean
 ): Promise<LocalNoteRecord> {
-  await initEncryptionKey().catch(() => {});
   const cleanContent = sanitizeText(content);
-  const payload = await encryptNote(cleanContent, getNoteAadContext(date));
   const timestamp = updatedAtMs || Date.now();
+  const uid = auth.currentUser?.uid || "local_user";
+  const policy = getEncryptionPolicy(uid);
+  const useDualLayer = forceDualLayer !== undefined ? forceDualLayer : policy.localNotesDualLayer;
+
+  if (useDualLayer) {
+    // Fail closed: never silently fall back to plaintext when v3 dual-layer is enabled
+    const payload = await encryptDualNote(cleanContent, getNoteAadContext(date), "notes");
+    return {
+      date,
+      notes: "",
+      sync_pending: syncPending,
+      updatedAt: timestamp,
+      encrypted: payload,
+    };
+  }
+
+  await initEncryptionKey().catch(() => {});
+  const payload = await encryptNote(cleanContent, getNoteAadContext(date));
 
   if (payload) {
     return {
@@ -159,6 +204,11 @@ async function buildEncryptedRecord(
       updatedAt: timestamp,
       encrypted: payload,
     };
+  }
+
+  // Fail closed when Vault Protection is active; preserve legacy fallback only in standard mode
+  if (policy.vaultEnabled || policy.localDbEncrypted) {
+    throw new Error("[localLogService] Encryption key unavailable; refusing plaintext note write while Vault is enabled.");
   }
 
   return {
@@ -204,8 +254,8 @@ async function readAndDecryptByDate(date: string): Promise<LocalNoteRecord | nul
 
   if (!raw) return null;
 
-  if (isEncryptedRecord(raw)) {
-    const plaintext = await decryptNote(raw.encrypted!, getNoteAadContext(date));
+  if (isAnyEncryptedRecord(raw)) {
+    const plaintext = await decryptAnyNote(raw.encrypted!, getNoteAadContext(date), "notes");
     if (plaintext !== null) {
       return { ...raw, notes: plaintext };
     }
@@ -227,11 +277,21 @@ async function reEncryptLegacyRecord(
   key: string,
   record: LocalNoteRecord
 ): Promise<void> {
-  const payload = await encryptNote(record.notes, getNoteAadContext(record.date));
+  const uid = auth.currentUser?.uid || "local_user";
+  const policy = getEncryptionPolicy(uid);
+  const payload = policy.localNotesDualLayer
+    ? await encryptDualNote(record.notes, getNoteAadContext(record.date), "notes").catch(() => null)
+    : await encryptNote(record.notes, getNoteAadContext(record.date));
   if (!payload) return;
 
+  // Ensure the record wasn't modified while encrypting asynchronously
+  const latest = await get<LocalNoteRecord>(key);
+  if (!latest || latest.updatedAt !== record.updatedAt || isAnyEncryptedRecord(latest)) {
+    return;
+  }
+
   const updated: LocalNoteRecord = {
-    ...record,
+    ...latest,
     notes: "",
     encrypted: payload,
   };
@@ -242,12 +302,16 @@ async function reEncryptLegacyRecord(
 
 // ─── Public API ──────────────────────────────────────────────────
 
-export async function saveLocalNote(date: string, content: string): Promise<void> {
+export async function saveLocalNote(
+  date: string,
+  content: string,
+  updatedAtMs?: number
+): Promise<void> {
   if (!validateIsoDate(date)) {
     throw new Error(`Invalid note date format: "${date}"`);
   }
   const key = getScopedNoteKey(date);
-  const record = await buildEncryptedRecord(date, content, true);
+  const record = await buildEncryptedRecord(date, content, true, updatedAtMs);
 
   await set(key, record);
   saveNoteToDisk(date, record).catch(() => {});
@@ -300,8 +364,8 @@ export async function getLocalNoteRecord(date: string): Promise<LocalNoteRecord 
 
 async function getScopedAndMigratedRawRecords(): Promise<LocalNoteRecord[]> {
   const allKeys = await keys();
-  const scopedPrefix = getScopedNotePrefix();
-  const scopedKeys = allKeys.filter((k): k is string => typeof k === "string" && k.startsWith(scopedPrefix));
+  const scopedRegex = getScopedNoteKeyRegex();
+  const scopedKeys = allKeys.filter((k): k is string => typeof k === "string" && scopedRegex.test(k));
   const rawRecords: LocalNoteRecord[] = scopedKeys.length > 0
     ? (await getMany<LocalNoteRecord>(scopedKeys)).filter((r): r is LocalNoteRecord => Boolean(r))
     : [];
@@ -337,10 +401,12 @@ export async function getPendingSyncNotes(): Promise<LocalNoteRecord[]> {
   for (const raw of rawRecords) {
     if (!raw || raw.sync_pending !== true) continue;
 
-    if (isEncryptedRecord(raw)) {
-      const plaintext = await decryptNote(raw.encrypted!, getNoteAadContext(raw.date));
+    if (isAnyEncryptedRecord(raw)) {
+      const plaintext = await decryptAnyNote(raw.encrypted!, getNoteAadContext(raw.date), "notes");
       if (plaintext !== null) {
         pending.push({ ...raw, notes: plaintext });
+      } else {
+        console.warn(`[localLogService] Skipping undecryptable pending note for ${raw.date} (uid: ${getSafeUid()}).`);
       }
     } else {
       pending.push(raw);
@@ -368,9 +434,13 @@ export async function clearSyncPending(
     await set(key, record);
     saveNoteToDisk(date, record).catch(() => {});
 
-    let plaintext = record.notes;
-    if (isEncryptedRecord(record)) {
-      plaintext = (await decryptNote(record.encrypted!, getNoteAadContext(date))) ?? "";
+    let plaintext: string | null = record.notes;
+    if (isAnyEncryptedRecord(record)) {
+      plaintext = await decryptAnyNote(record.encrypted!, getNoteAadContext(date), "notes");
+      if (plaintext === null) {
+        console.warn(`[localLogService] Decryption failed for ${key} during clearSyncPending; skipping w:note-saved dispatch.`);
+        return;
+      }
     }
 
     if (typeof window !== "undefined") {
@@ -393,9 +463,32 @@ function isSystemPlaceholder(notes: string): boolean {
   return SYSTEM_NOTE_PATTERNS.some((p) => p.test(notes.trim()));
 }
 
+async function resolveNotePlaintext(raw: LocalNoteRecord): Promise<{ readable: boolean; text: string }> {
+  if (isAnyEncryptedRecord(raw)) {
+    const plaintext = await decryptAnyNote(raw.encrypted!, getNoteAadContext(raw.date), "notes");
+    if (plaintext !== null) {
+      return { readable: true, text: plaintext };
+    }
+    if (raw.notes && raw.notes.trim() !== "") {
+      return { readable: true, text: raw.notes };
+    }
+    return { readable: false, text: "" };
+  }
+  return { readable: true, text: raw.notes ?? "" };
+}
+
 export async function getLocalNoteHistory(): Promise<HabitLog[]> {
   await initEncryptionKey().catch(() => {});
   const rawRecords = await getScopedAndMigratedRawRecords();
+
+  const recordsByDate = new Map<string, LocalNoteRecord>();
+  for (const r of rawRecords) {
+    if (!r || !r.date || !validateIsoDate(r.date)) continue;
+    const prev = recordsByDate.get(r.date);
+    if (!prev || (r.updatedAt ?? 0) > (prev.updatedAt ?? 0)) {
+      recordsByDate.set(r.date, r);
+    }
+  }
 
   if (isTauri()) {
     try {
@@ -408,15 +501,41 @@ export async function getLocalNoteHistory(): Promise<HabitLog[]> {
       for (const diskRecord of diskRecords) {
         if (!diskRecord || !diskRecord.date || !validateIsoDate(diskRecord.date)) continue;
         diskDates.add(diskRecord.date);
-        const existsInIdb = rawRecords.some((r) => r && r.date === diskRecord.date);
-        if (!existsInIdb) {
+        const idbRecord = recordsByDate.get(diskRecord.date);
+        if (!idbRecord) {
           await set(getScopedNoteKey(diskRecord.date), diskRecord).catch(() => {});
-          rawRecords.push(diskRecord);
+          recordsByDate.set(diskRecord.date, diskRecord);
+          continue;
+        }
+
+        const diskTime = diskRecord.updatedAt ?? 0;
+        const idbTime = idbRecord.updatedAt ?? 0;
+        const [diskRes, idbRes] = await Promise.all([
+          resolveNotePlaintext(diskRecord),
+          resolveNotePlaintext(idbRecord),
+        ]);
+        const diskNonEmpty = diskRes.readable && diskRes.text.trim() !== "";
+        const idbNonEmpty = idbRes.readable && idbRes.text.trim() !== "";
+
+        let pickDisk = false;
+        if (diskTime > idbTime) {
+          pickDisk = diskRes.readable || !idbRes.readable;
+        } else if (diskTime === idbTime) {
+          pickDisk = diskNonEmpty && !idbNonEmpty;
+        } else if (!idbRes.readable && diskRes.readable) {
+          pickDisk = true;
+        }
+
+        if (pickDisk) {
+          await set(getScopedNoteKey(diskRecord.date), diskRecord).catch(() => {});
+          recordsByDate.set(diskRecord.date, diskRecord);
+        } else if (idbTime > diskTime || (idbNonEmpty && !diskNonEmpty)) {
+          saveNoteToDisk(diskRecord.date, idbRecord).catch(() => {});
         }
       }
-      for (const r of rawRecords) {
-        if (r && r.date && validateIsoDate(r.date) && !diskDates.has(r.date)) {
-          saveNoteToDisk(r.date, r).catch(() => {});
+      for (const [date, r] of recordsByDate.entries()) {
+        if (!diskDates.has(date)) {
+          saveNoteToDisk(date, r).catch(() => {});
         }
       }
     } catch (err) {
@@ -425,18 +544,12 @@ export async function getLocalNoteHistory(): Promise<HabitLog[]> {
   }
 
   const decrypted: LocalNoteRecord[] = [];
-  for (const raw of rawRecords) {
+  for (const raw of recordsByDate.values()) {
     if (!raw || !validateIsoDate(raw.date)) continue;
 
-    if (isEncryptedRecord(raw)) {
-      const plaintext = await decryptNote(raw.encrypted!, getNoteAadContext(raw.date));
-      if (plaintext !== null && plaintext.trim() !== "" && !isSystemPlaceholder(plaintext)) {
-        decrypted.push({ ...raw, notes: plaintext });
-      } else if (raw.notes && raw.notes.trim() !== "" && !isSystemPlaceholder(raw.notes)) {
-        decrypted.push(raw);
-      }
-    } else if (raw.notes && raw.notes.trim() !== "" && !isSystemPlaceholder(raw.notes)) {
-      decrypted.push(raw);
+    const resolved = await resolveNotePlaintext(raw);
+    if (resolved.readable && resolved.text.trim() !== "" && !isSystemPlaceholder(resolved.text)) {
+      decrypted.push({ ...raw, notes: resolved.text });
     }
   }
 
@@ -444,7 +557,8 @@ export async function getLocalNoteHistory(): Promise<HabitLog[]> {
 
   try {
     const logsMap = await get<Record<string, any>>(`w_col_users/${userId}/logs`);
-    if (logsMap) {
+    // Skip encrypted localDb envelopes cleanly (legacy plaintext note extraction only)
+    if (logsMap && !(logsMap as any).__wEncryptedDb) {
       for (const [date, logEntry] of Object.entries(logsMap)) {
         if (
           validateIsoDate(date) &&
@@ -454,13 +568,17 @@ export async function getLocalNoteHistory(): Promise<HabitLog[]> {
           !isSystemPlaceholder(logEntry.notes)
         ) {
           if (!decrypted.some((d) => d.date === date)) {
+            const origUpdatedAt =
+              typeof logEntry.updatedAt === "number" && Number.isFinite(logEntry.updatedAt) && logEntry.updatedAt > 0
+                ? logEntry.updatedAt
+                : Date.now();
             decrypted.push({
               date,
               notes: logEntry.notes,
-              sync_pending: false,
-              updatedAt: logEntry.updatedAt || Date.now(),
+              sync_pending: true,
+              updatedAt: origUpdatedAt,
             });
-            saveDownloadedNote(date, logEntry.notes).catch(() => {});
+            saveLocalNote(date, logEntry.notes, origUpdatedAt).catch(() => {});
           }
         }
       }
@@ -493,4 +611,49 @@ export async function flushAllNotesToDisk(): Promise<void> {
   } catch (err) {
     console.error("[localLogService] Failed to flush notes to disk:", err);
   }
+}
+
+/**
+ * Migrates all local Daily Notes between v3 dual-layer cascade (AES-256-GCM + XChaCha20-Poly1305)
+ * and standard v2 AES-256-GCM while preserving timestamps and `sync_pending` flags.
+ */
+export async function migrateLocalNotesEncryption(
+  toDualLayer: boolean
+): Promise<{ migratedCount: number; skippedCount: number }> {
+  if (toDualLayer) {
+    const dek = await getActiveVaultDek();
+    if (!dek) {
+      throw new Error("[localLogService] Unlock or create a Vault before enabling dual-layer note encryption.");
+    }
+  } else {
+    await initEncryptionKey().catch(() => {});
+  }
+
+  const rawRecords = await getScopedAndMigratedRawRecords();
+  let migratedCount = 0;
+  let skippedCount = 0;
+
+  for (const raw of rawRecords) {
+    if (!raw || !validateIsoDate(raw.date)) {
+      skippedCount++;
+      continue;
+    }
+    const resolved = await resolveNotePlaintext(raw);
+    if (!resolved.readable) {
+      skippedCount++;
+      continue;
+    }
+    const updated = await buildEncryptedRecord(
+      raw.date,
+      resolved.text,
+      Boolean(raw.sync_pending),
+      raw.updatedAt,
+      toDualLayer
+    );
+    await set(getScopedNoteKey(raw.date), updated);
+    await saveNoteToDisk(raw.date, updated).catch(() => {});
+    migratedCount++;
+  }
+
+  return { migratedCount, skippedCount };
 }

@@ -1,5 +1,6 @@
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useMemo, useRef, type ComponentType } from "react";
 import { useLocation } from "react-router-dom";
+import { AnimatePresence, motion } from "framer-motion";
 import { useUserStore } from "../../../shared/stores/userStore";
 import { Settings, Aesthetics } from "../../../shared/types";
 import { AccountSection } from "./AccountSection";
@@ -9,23 +10,31 @@ import { ScheduleSection } from "./ScheduleSection";
 import { SleepTubeSection } from "./SleepTubeSection";
 import { NotificationsSection } from "./NotificationsSection";
 import { DataSection } from "./DataSection";
+import { SecuritySection } from "./SecuritySection";
 import { DisciplineSection } from "./DisciplineSection";
 import { UndoHistory } from "./UndoHistory/UndoHistory";
 import { WallpaperPicker } from "../../wallpaper/components/WallpaperPicker/WallpaperPicker";
-import { Save, RotateCcw, User, Palette, Monitor, Clock, Bell, HardDrive, LogOut, AlertTriangle } from "lucide-react";
+import { SkeletonCard } from "../../../shared/components/Skeleton/Skeleton";
+import { ProgressActionButton, type ProgressActionState } from "../../../shared/components/ProgressActionButton/ProgressActionButton";
+import { HoldToConfirmButton } from "../../../shared/components/HoldToConfirmButton/HoldToConfirmButton";
+import { useToast } from "../../../shared/components/Toast/Toast";
+import { useScrollMemory } from "../../../shared/hooks/useScrollMemory";
+import { ELASTIC_PILL_TRANSITION, SPRING_MODAL, SPRING_TACTILE } from "../../../shared/constants/motion";
+import { playMechanicalClick, playSubtleThud } from "../../../shared/services/tactileAudioService";
+import { Save, RotateCcw, User, Palette, Monitor, Clock, Bell, HardDrive, LogOut, AlertTriangle, ShieldCheck } from "lucide-react";
 import { useDeviceContext } from "../../../shared/hooks/useDeviceContext";
 
 import { useAuthContext } from "../../auth/context";
 
 import "./SettingsPage.css";
 
-type TabId = "account" | "appearance" | "desktop" | "sleep-tube" | "schedule" | "discipline" | "notifications" | "data";
+type TabId = "account" | "appearance" | "desktop" | "sleep-tube" | "schedule" | "discipline" | "notifications" | "security" | "data";
 
 interface TabConfig {
   id: TabId;
   label: string;
   shortLabel: string;
-  icon: React.ComponentType<{ size?: number; className?: string }>;
+  icon: ComponentType<{ size?: number; className?: string }>;
 }
 
 const TABS: TabConfig[] = [
@@ -36,6 +45,7 @@ const TABS: TabConfig[] = [
   { id: "schedule", label: "SCHEDULE & TIME", shortLabel: "TIME", icon: Clock },
   { id: "discipline", label: "DISCIPLINE", shortLabel: "STRIKES", icon: AlertTriangle },
   { id: "notifications", label: "NOTIFICATIONS", shortLabel: "NOTIF", icon: Bell },
+  { id: "security", label: "SECURITY", shortLabel: "VAULT", icon: ShieldCheck },
   { id: "data", label: "DATA & SYSTEM", shortLabel: "DATA", icon: HardDrive }
 ];
 
@@ -72,10 +82,16 @@ export function SettingsPage() {
   const { userDoc, loading } = useUserStore();
   const { signOut } = useAuthContext();
   const { isMobile } = useDeviceContext();
+  const { showToast } = useToast();
   const location = useLocation();
   const [activeTab, setActiveTab] = useState<TabId>("account");
   const [draftSettings, setDraftSettings] = useState<Settings | null>(null);
   const [draftAesthetics, setDraftAesthetics] = useState<Aesthetics | null>(null);
+  const [saveState, setSaveState] = useState<ProgressActionState>("idle");
+  const [pendingTab, setPendingTab] = useState<TabId | null>(null);
+  const [confirmingSignOut, setConfirmingSignOut] = useState(false);
+  const saveResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scrollMem = useScrollMemory<HTMLDivElement>(`settings:${activeTab}`);
 
   const visibleTabs = useMemo(() => {
     if (isMobile) {
@@ -88,7 +104,7 @@ export function SettingsPage() {
   useEffect(() => {
     const searchParams = new URLSearchParams(location.search);
     const tabParam = searchParams.get("tab") as TabId;
-    if (tabParam && ["account", "appearance", "desktop", "sleep-tube", "schedule", "discipline", "notifications", "data"].includes(tabParam)) {
+    if (tabParam && ["account", "appearance", "desktop", "sleep-tube", "schedule", "discipline", "notifications", "security", "data"].includes(tabParam)) {
       if (isMobile && tabParam === "desktop") {
         setActiveTab("account");
       } else {
@@ -214,21 +230,29 @@ export function SettingsPage() {
     });
   };
 
+  useEffect(() => {
+    return () => {
+      if (saveResetTimerRef.current) clearTimeout(saveResetTimerRef.current);
+    };
+  }, []);
+
   const handleSave = async () => {
     if (!draftSettings || !draftAesthetics || !userDoc || !baseSettings || !baseAesthetics) return;
+    if (saveResetTimerRef.current) clearTimeout(saveResetTimerRef.current);
+    setSaveState("busy");
     try {
-      const updates: any = {};
+      const updates: Record<string, unknown> = {};
       
       // Patch settings
       Object.entries(draftSettings).forEach(([key, val]) => {
-        if (val !== (baseSettings as any)[key]) {
+        if (val !== (baseSettings as unknown as Record<string, unknown>)[key]) {
           updates[`settings.${key}`] = val;
         }
       });
 
       // Patch aesthetics
       Object.entries(draftAesthetics).forEach(([key, val]) => {
-        if (JSON.stringify(val) !== JSON.stringify((baseAesthetics as any)[key])) {
+        if (JSON.stringify(val) !== JSON.stringify((baseAesthetics as unknown as Record<string, unknown>)[key])) {
           updates[`aesthetics.${key}`] = val;
         }
       });
@@ -241,7 +265,10 @@ export function SettingsPage() {
           try {
             const { resetStrikes } = await import("../../strikes/services/strikeService");
             await resetStrikes();
-          } catch {}
+          } catch (strikeErr) {
+            console.error("Failed to reset strikes after disabling:", strikeErr);
+            showToast("[ WARNING: STRIKE RESET FAILED — RETRY IN DISCIPLINE ]");
+          }
         }
       }
 
@@ -249,8 +276,15 @@ export function SettingsPage() {
       const channel = new BroadcastChannel('w_channel');
       channel.postMessage({ type: 'CLEAR_AESTHETICS_PREVIEW' });
       channel.close();
+
+      setSaveState("success");
+      showToast("[ SETTINGS SAVED ]");
+      saveResetTimerRef.current = setTimeout(() => setSaveState("idle"), 1400);
     } catch (err) {
       console.error("Failed to save settings:", err);
+      setSaveState("error");
+      showToast("[ SAVE FAILED — CHECK CONNECTION & RETRY ]");
+      saveResetTimerRef.current = setTimeout(() => setSaveState("idle"), 2000);
     }
   };
 
@@ -275,6 +309,7 @@ export function SettingsPage() {
 
       setDraftSettings(JSON.parse(JSON.stringify(baseSettings)));
       setDraftAesthetics(JSON.parse(JSON.stringify(baseAesthetics)));
+      setPendingTab(null);
 
       // Notify widget to clear preview and revert to base
       const channel = new BroadcastChannel('w_channel');
@@ -283,8 +318,35 @@ export function SettingsPage() {
     }
   };
 
+  const handleSelectTab = (id: TabId) => {
+    if (id === activeTab) return;
+    if (isDirty) {
+      playSubtleThud();
+      setPendingTab(id);
+      return;
+    }
+    playMechanicalClick();
+    scrollMem.save();
+    setConfirmingSignOut(false);
+    setActiveTab(id);
+  };
+
   if (loading || !draftSettings || !draftAesthetics) {
-    return <div className="settings-page--loading t-meta">[ INITIALIZING DATA... ]</div>;
+    return (
+      <div className="settings-page settings-page--loading">
+        <div className="settings-page__layout">
+          <div className="settings-sidebar">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <div key={i} className="settings-tab settings-tab--skeleton" aria-hidden="true" />
+            ))}
+          </div>
+          <div className="settings-content">
+            <SkeletonCard rows={3} height={150} />
+            <SkeletonCard rows={2} height={130} />
+          </div>
+        </div>
+      </div>
+    );
   }
 
   const renderContent = () => {
@@ -322,6 +384,8 @@ export function SettingsPage() {
         return <DisciplineSection settings={draftSettings} onUpdate={handleUpdateDraft} />;
       case "notifications":
         return <NotificationsSection settings={draftSettings} onUpdate={handleUpdateDraft} />;
+      case "security":
+        return <SecuritySection />;
       case "data":
         return (
           <>
@@ -337,71 +401,198 @@ export function SettingsPage() {
   };
 
   return (
-    <div className="settings-page">
+    <div className="settings-page" ref={scrollMem.ref} onScroll={scrollMem.save}>
       <div className="settings-page__layout">
-        <div className="settings-sidebar">
-          {visibleTabs.map(({ id, label, shortLabel, icon: Icon }) => (
-            <button
-              key={id}
-              className={`settings-tab ${activeTab === id ? "active" : ""}`}
-              onClick={() => {
-                if (isDirty) {
-                  if (!confirm("You have unsaved changes. Change tabs anyway? Your unsaved changes will be discarded.")) {
-                    return;
-                  }
-                  handleDiscard();
-                }
-                setActiveTab(id);
-              }}
-            >
-              <Icon size={16} className="settings-tab__icon" />
-              <span className="settings-tab__label settings-tab__label--desktop">{label}</span>
-              <span className="settings-tab__label settings-tab__label--mobile">{shortLabel}</span>
-            </button>
-          ))}
+        <nav className="settings-sidebar scroll-fade-x" aria-label="Settings sections">
+          {visibleTabs.map(({ id, label, shortLabel, icon: Icon }) => {
+            const isActive = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                aria-current={isActive ? "page" : undefined}
+                className={`settings-tab ${isActive ? "active" : ""}`}
+                onClick={() => handleSelectTab(id)}
+              >
+                {isActive && (
+                  <motion.span
+                    layoutId="settings-tab-pill"
+                    className="settings-tab__pill"
+                    aria-hidden="true"
+                    transition={ELASTIC_PILL_TRANSITION}
+                  />
+                )}
+                <Icon size={16} className="settings-tab__icon" />
+                <span className="settings-tab__label settings-tab__label--desktop">{label}</span>
+                <span className="settings-tab__label settings-tab__label--mobile">{shortLabel}</span>
+              </button>
+            );
+          })}
+
+          <div className="settings-sidebar__separator" aria-hidden="true" />
           
           <button
+            type="button"
             className="settings-tab settings-tab--logout t-label"
-            onClick={async () => {
-              if (isDirty) {
-                if (!confirm("You have unsaved changes. Sign out anyway?")) {
-                  return;
-                }
-              }
-              if (confirm("Are you sure you want to sign out?")) {
-                await signOut();
-              }
+            onClick={() => {
+              playSubtleThud();
+              setPendingTab(null);
+              setConfirmingSignOut((prev) => !prev);
             }}
           >
             <LogOut size={16} className="settings-tab__icon" style={{ color: "var(--strike-red)" }} />
             <span className="settings-tab__label settings-tab__label--desktop">[ LOG OUT ]</span>
             <span className="settings-tab__label settings-tab__label--mobile">EXIT</span>
           </button>
-        </div>
+        </nav>
 
-        <div className="settings-content">
-          {renderContent()}
+        <div className="settings-main">
+          <AnimatePresence initial={false}>
+            {pendingTab && (
+              <motion.div
+                key="dirty-confirm"
+                className="settings-inline-confirm"
+                role="alertdialog"
+                aria-label="Unsaved changes confirmation"
+                initial={{ opacity: 0, y: -8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={SPRING_MODAL}
+              >
+                <span className="t-meta settings-inline-confirm__text">
+                  <AlertTriangle size={14} aria-hidden="true" />
+                  <span>
+                    Unsaved changes will be lost if you switch to{" "}
+                    {visibleTabs.find((t) => t.id === pendingTab)?.label ?? "that tab"}.
+                  </span>
+                </span>
+                <div className="settings-inline-confirm__actions">
+                  <button
+                    type="button"
+                    className="btn-action btn-action--secondary"
+                    onClick={() => setPendingTab(null)}
+                  >
+                    KEEP EDITING
+                  </button>
+                  <button
+                    type="button"
+                    className="settings-btn settings-btn--danger"
+                    onClick={() => {
+                      const next = pendingTab;
+                      handleDiscard();
+                      scrollMem.save();
+                      setActiveTab(next);
+                      setPendingTab(null);
+                    }}
+                  >
+                    [ DISCARD &amp; SWITCH ]
+                  </button>
+                </div>
+              </motion.div>
+            )}
+
+            {confirmingSignOut && (
+              <motion.div
+                key="signout-confirm"
+                className="settings-inline-confirm settings-inline-confirm--danger"
+                role="alertdialog"
+                aria-label="Sign out confirmation"
+                initial={{ opacity: 0, y: -8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={SPRING_MODAL}
+              >
+                <span className="t-meta settings-inline-confirm__text">
+                  <LogOut size={14} aria-hidden="true" />
+                  <span>
+                    {isDirty
+                      ? "Unsaved changes will be discarded. Hold to disconnect Google Drive and sign out."
+                      : "Hold to disconnect Google Drive sync, clear local session cache, and sign out."}
+                  </span>
+                </span>
+                <div className="settings-inline-confirm__actions">
+                  <button
+                    type="button"
+                    className="btn-action btn-action--secondary"
+                    onClick={() => setConfirmingSignOut(false)}
+                  >
+                    CANCEL
+                  </button>
+                  <HoldToConfirmButton
+                    variant="danger"
+                    holdingLabel="HOLD TO SIGN OUT..."
+                    onConfirm={async () => {
+                      setConfirmingSignOut(false);
+                      await signOut();
+                    }}
+                  >
+                    [ HOLD: LOG OUT ]
+                  </HoldToConfirmButton>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div
+              key={activeTab}
+              className="settings-content"
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={SPRING_TACTILE}
+            >
+              {renderContent()}
+            </motion.div>
+          </AnimatePresence>
         </div>
       </div>
 
       {/* Floating Action Bar */}
-      {isDirty && (
-        <div className="settings-action-bar">
-          <div className="settings-action-bar__info">
-            <span className="t-meta">[ UNSAVED CHANGES DETECTED ]</span>
-          </div>
-          <div className="settings-action-bar__actions">
-            <button className="btn-action btn-action--secondary" onClick={handleDiscard}>
-              <RotateCcw size={14} />
-              DISCARD
-            </button>
-            <button className="btn-action btn-action--primary" onClick={handleSave}>
-              <Save size={16} />
-              SAVE CHANGES
-            </button>
-          </div>
-        </div>
-      )}
+      <AnimatePresence>
+        {(isDirty || saveState === "success") && (
+          <motion.div
+            key="settings-action-bar"
+            className={`settings-action-bar ${saveState === "success" ? "settings-action-bar--saved" : ""}`}
+            initial={{ opacity: 0, y: 18, x: "-50%" }}
+            animate={{ opacity: 1, y: 0, x: "-50%" }}
+            exit={{ opacity: 0, y: 18, x: "-50%" }}
+            transition={SPRING_MODAL}
+          >
+            <div className="settings-action-bar__info">
+              <span className="t-meta">
+                {saveState === "success"
+                  ? "[ CHANGES APPLIED ]"
+                  : saveState === "error"
+                    ? "[ SAVE FAILED — RETRY ]"
+                    : "[ UNSAVED CHANGES DETECTED ]"}
+              </span>
+            </div>
+            <div className="settings-action-bar__actions">
+              <button
+                type="button"
+                className="btn-action btn-action--secondary"
+                onClick={handleDiscard}
+                disabled={saveState === "busy"}
+              >
+                <RotateCcw size={14} />
+                DISCARD
+              </button>
+              <ProgressActionButton
+                className="btn-action btn-action--primary"
+                state={saveState}
+                busyLabel="SAVING..."
+                successLabel="SAVED"
+                errorLabel="RETRY SAVE"
+                onClick={handleSave}
+              >
+                <Save size={16} />
+                <span>SAVE CHANGES</span>
+              </ProgressActionButton>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
