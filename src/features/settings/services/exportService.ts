@@ -115,9 +115,14 @@ export async function exportCSV(): Promise<boolean> {
       }
     });
 
+    const logByDate = new Map<string, Record<string, any>>();
     const allDates = new Set<string>();
     logs.forEach(l => {
-      if (l.date) allDates.add(String(l.date));
+      if (l.date) {
+        const d = String(l.date);
+        allDates.add(d);
+        logByDate.set(d, l);
+      }
     });
     Object.keys(dateToNotes).forEach(d => allDates.add(d));
 
@@ -125,7 +130,7 @@ export async function exportCSV(): Promise<boolean> {
 
     sortedDates.forEach((date) => {
       const notes = dateToNotes[date] || "";
-      const matchedLog = logs.find(l => String(l.date) === date);
+      const matchedLog = logByDate.get(date);
       const habitsMap = (matchedLog?.habits as Record<string, any>) ?? {};
       const habitKeys = Object.keys(habitsMap);
 

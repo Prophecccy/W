@@ -20,6 +20,7 @@ import { useScrollMemory } from '../../../shared/hooks/useScrollMemory';
 import { SkeletonCard } from '../../../shared/components/Skeleton/Skeleton';
 import { EmptyState } from '../../../shared/components/EmptyState/EmptyState';
 import { OdometerNumber } from '../../../shared/components/OdometerNumber/OdometerNumber';
+import { useToast } from '../../../shared/components/Toast/Toast';
 import { ELASTIC_PILL_TRANSITION } from '../../../shared/constants/motion';
 import { User } from '../../../shared/types';
 import { SleepTube } from './SleepTube';
@@ -48,6 +49,7 @@ export function DashboardPage() {
 
 function DesktopDashboard({ userDoc }: { userDoc: User }) {
   const navigate = useNavigate();
+  const { showToast } = useToast();
   const [loading, setLoading] = useState(true);
   const [habits, setHabits] = useState<Habit[]>([]);
   const [log, setLog] = useState<HabitLog | null>(null);
@@ -170,7 +172,7 @@ function DesktopDashboard({ userDoc }: { userDoc: User }) {
     return () => {
       active = false;
     };
-  }, [today, userDoc?.settings?.weeklyResetDay, refreshTrigger]);
+  }, [today, userDoc?.settings?.weeklyResetDay, userDoc?.settings?.dailyResetTime, refreshTrigger]);
 
   useEffect(() => {
     const handleSaved = (e: Event) => {
@@ -349,60 +351,50 @@ function DesktopDashboard({ userDoc }: { userDoc: User }) {
     const originalLog = log ? JSON.parse(JSON.stringify(log)) : null;
     const originalPeriodLogs = periodLogs ? JSON.parse(JSON.stringify(periodLogs)) : [];
     try {
-      setLog(prev => {
-        if (!prev) return prev;
-        const newHabits = { ...prev.habits };
-        const existing = newHabits[habitId];
-        if (!existing || !existing.completions?.length) {
+      const existing = log?.habits?.[habitId];
+      if (!existing || !existing.completions?.length) {
+        if (log) {
+          const newHabits = { ...log.habits };
           delete newHabits[habitId];
-
-          setPeriodLogs(prevPeriod => {
-            const index = prevPeriod.findIndex(l => l.date === today);
-            if (index !== -1) {
-              const updated = [...prevPeriod];
-              const logHabits = { ...updated[index].habits };
-              delete logHabits[habitId];
-              updated[index] = { ...updated[index], habits: logHabits };
-              return updated;
-            }
-            return prevPeriod;
-          });
-
-          return { ...prev, habits: newHabits };
+          setLog({ ...log, habits: newHabits });
         }
-
+        setPeriodLogs(prevPeriod => {
+          const index = prevPeriod.findIndex(l => l.date === today);
+          if (index === -1) return prevPeriod;
+          const updated = [...prevPeriod];
+          const logHabits = { ...updated[index].habits };
+          delete logHabits[habitId];
+          updated[index] = { ...updated[index], habits: logHabits };
+          return updated;
+        });
+      } else {
         const newCompletions = existing.completions.slice(0, -1);
         const lastValue = existing.completions[existing.completions.length - 1].value;
         const newValue = Math.max(0, (existing.value ?? 0) - lastValue);
-        
         const habit = habits.find(h => h.id === habitId);
         const isCompleted = habit?.type === "metric"
           ? newValue >= (existing.target ?? 1)
           : habit?.type === "limiter"
             ? false
-            : true;
-
+            : newCompletions.length > 0;
         const updatedHabitEntry = { ...existing, completions: newCompletions, value: newValue, completed: isCompleted, updatedAt: Date.now() };
-
+        if (log) {
+          setLog({ ...log, habits: { ...log.habits, [habitId]: updatedHabitEntry } });
+        }
         setPeriodLogs(prevPeriod => {
           const index = prevPeriod.findIndex(l => l.date === today);
-          if (index !== -1) {
-            const updated = [...prevPeriod];
-            updated[index] = {
-              ...updated[index],
-              habits: {
-                ...updated[index].habits,
-                [habitId]: updatedHabitEntry
-              }
-            };
-            return updated;
-          }
-          return prevPeriod;
+          if (index === -1) return prevPeriod;
+          const updated = [...prevPeriod];
+          updated[index] = {
+            ...updated[index],
+            habits: {
+              ...updated[index].habits,
+              [habitId]: updatedHabitEntry
+            }
+          };
+          return updated;
         });
-
-        newHabits[habitId] = updatedHabitEntry;
-        return { ...prev, habits: newHabits };
-      });
+      }
       await uncompleteHabit(habitId, userDoc?.settings?.dailyResetTime);
       // Notify other windows (HabitsPage, widget) about the change
       if (isTauri()) {
@@ -445,6 +437,7 @@ function DesktopDashboard({ userDoc }: { userDoc: User }) {
     const todo = todos.find(t => t.id === todoId);
     if (!todo) return;
 
+    const prevSubtodos = todo.subtodos || [];
     const preview = applySubTodoToggle(todo, subtodoId);
     if (!preview.ok) return;
 
@@ -463,10 +456,30 @@ function DesktopDashboard({ userDoc }: { userDoc: User }) {
     try {
       const res = await toggleSubTodo(todoId, subtodoId);
       if (!res.ok) {
+        showToast("[ SUB-TODO UPDATE FAILED — REVERTED ]");
         setRefreshTrigger(prev => prev + 1);
+      } else if (preview.shouldCompleteParent) {
+        showToast(`[ TODO COMPLETED ] - ${todo.title}`, {
+          actionLabel: "UNDO",
+          onAction: async () => {
+            try {
+              const { updateTodo } = await import('../../todos/services/todoService');
+              await updateTodo(todoId, {
+                status: "active",
+                completedAt: null,
+                subtodos: prevSubtodos,
+              });
+              setRefreshTrigger(prev => prev + 1);
+            } catch {
+              showToast("[ UNDO FAILED — RETRY ]");
+              setRefreshTrigger(prev => prev + 1);
+            }
+          },
+        });
       }
     } catch (e) {
       console.error("Failed to toggle sub-todo:", e);
+      showToast("[ SUB-TODO UPDATE FAILED — REVERTED ]");
       setRefreshTrigger(prev => prev + 1);
     }
   };
@@ -503,6 +516,7 @@ function DesktopDashboard({ userDoc }: { userDoc: User }) {
       await deleteTodo(todoId);
     } catch (e) {
       console.error(e);
+      window.dispatchEvent(new CustomEvent("w:toast", { detail: "[ DELETE FAILED — RETRY ]" }));
       setRefreshTrigger(prev => prev + 1); // trigger reload to revert optimistic UI
     }
   };
@@ -760,7 +774,7 @@ function DesktopDashboard({ userDoc }: { userDoc: User }) {
               />
             ) : (
               <div className="dashboard-list">
-                <AnimatePresence mode="popLayout" initial={false}>
+                <AnimatePresence initial={false}>
                   {currentTodos.map(todo => (
                     <TodoCard 
                       key={todo.id} 

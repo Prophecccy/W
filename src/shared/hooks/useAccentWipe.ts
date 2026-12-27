@@ -2,6 +2,8 @@ import { useCallback } from "react";
 
 interface ViewTransitionLike {
   ready: Promise<void>;
+  updateCallbackDone?: Promise<void>;
+  finished?: Promise<void>;
 }
 
 type DocumentWithVT = Document & {
@@ -30,15 +32,26 @@ export function useAccentWipe() {
         return;
       }
 
-      const x = origin?.x ?? window.innerWidth / 2;
-      const y = origin?.y ?? window.innerHeight / 2;
+      const rawX = origin?.x;
+      const rawY = origin?.y;
+      const x = typeof rawX === "number" && Number.isFinite(rawX) ? rawX : window.innerWidth / 2;
+      const y = typeof rawY === "number" && Number.isFinite(rawY) ? rawY : window.innerHeight / 2;
       const maxRadius = Math.hypot(
         Math.max(x, window.innerWidth - x),
         Math.max(y, window.innerHeight - y)
       );
 
+      let applied = false;
+      const applyOnce = () => {
+        if (applied) return;
+        applied = true;
+        apply();
+      };
+
       try {
-        const vt = doc.startViewTransition(apply);
+        const vt = doc.startViewTransition(applyOnce);
+        vt.updateCallbackDone?.catch(() => {});
+        vt.finished?.catch(() => {});
         vt.ready
           .then(() => {
             document.documentElement.animate(
@@ -57,7 +70,7 @@ export function useAccentWipe() {
           })
           .catch(() => {});
       } catch {
-        apply();
+        applyOnce();
       }
     },
     []

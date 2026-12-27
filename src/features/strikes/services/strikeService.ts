@@ -154,7 +154,8 @@ export async function addStrike(
   habitId: string,
   habitTitle: string,
   reason: "missed" | "manual" | "lockdown_violation" | "snoozed_high_stakes" | "limiter_exceeded" = "missed",
-  strikeDate?: string
+  strikeDate?: string,
+  resetTimeOverride?: string
 ): Promise<StrikeState & { added: boolean }> {
   const userId = uid();
   const ref = userRef(userId);
@@ -180,12 +181,21 @@ export async function addStrike(
         return { ...current, added: false };
       }
 
-      const resetTime = userData.settings?.dailyResetTime;
+      const resetTime = resetTimeOverride || userData.settings?.dailyResetTime;
       const today = getToday(undefined, resetTime);
       const dateToRecord = strikeDate || today;
 
       // Don't exceed max — they're already locked
       if (current.current >= MAX_STRIKES) return { ...current, added: false };
+
+      const history = Array.isArray(current.history) ? current.history : [];
+      // Deduplicate retries/concurrent triggers for the same habit, day, and reason (except explicit manual strikes).
+      if (
+        reason !== "manual" &&
+        history.some((h) => h && h.habitId === habitId && h.date === dateToRecord && h.reason === reason)
+      ) {
+        return { ...current, added: false };
+      }
 
       const entry: StrikeHistoryEntry = {
         habitId,
@@ -196,7 +206,7 @@ export async function addStrike(
       };
 
       const newCurrent = Math.min(current.current + 1, MAX_STRIKES);
-      const updatedHistory = [...(Array.isArray(current.history) ? current.history : []), entry];
+      const updatedHistory = [...history, entry];
 
       transaction.update(ref, {
         "strikes.current": newCurrent,
@@ -241,7 +251,7 @@ export async function addStrike(
   } catch (err: any) {
     console.error("[strikeService] addStrike transaction failed, checking offline status:", err);
     if ((typeof navigator !== "undefined" && !navigator.onLine) || err?.code === "unavailable" || err?.message?.includes("offline")) {
-      const today = getToday();
+      const today = getToday(undefined, resetTimeOverride);
       queueOfflineStrike({ habitId, habitTitle, reason, date: strikeDate || today });
     }
     throw err;

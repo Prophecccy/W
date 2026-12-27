@@ -25,6 +25,7 @@
   margin-top: 8px;
   background: rgba(12, 13, 15, 0.95);
   backdrop-filter: blur(12px) saturate(120%);
+  -webkit-backdrop-filter: blur(12px) saturate(120%);
   border: 1px solid rgba(255, 255, 255, 0.08);
   box-shadow: 0 8px 30px rgba(0,0,0,0.7);
   border-radius: 8px;
@@ -34,6 +35,18 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.color-picker-popover--upward {
+  top: auto;
+  bottom: 100%;
+  margin-top: 0;
+  margin-bottom: 8px;
+}
+
+body.low-graphics .color-picker-popover {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .color-picker-header {

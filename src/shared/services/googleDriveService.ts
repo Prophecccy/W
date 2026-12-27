@@ -3,6 +3,7 @@ import {
   clearSyncPending,
   getLocalNoteRecord,
   getLocalNoteHistory,
+  getAllLocalNoteDates,
   saveDownloadedNote
 } from "../../features/logs/services/localLogService";
 import { getToday } from "../utils/dateUtils";
@@ -1480,6 +1481,18 @@ export async function pullNotesFromDrive(accessToken: string, skipDate?: string)
             }
             continue;
           }
+          const localVaultEnv = uid ? getStoredVaultEnvelope(uid) : null;
+          if (localVaultEnv && encryptedEnvelope.vaultId !== localVaultEnv.vaultId) {
+            console.warn(`[GDrive Service] SECURITY SKIP: Encrypted Drive note vaultId mismatch for ${dateStr}.`);
+            if (uid && typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+              window.dispatchEvent(
+                new CustomEvent("w:vault-decrypt-failed", {
+                  detail: { uid, source: "drive-notes", date: dateStr, reason: "vault-mismatch" },
+                })
+              );
+            }
+            continue;
+          }
           try {
             noteContent = await decryptDualString(
               encryptedEnvelope.encrypted,
@@ -1489,6 +1502,13 @@ export async function pullNotesFromDrive(accessToken: string, skipDate?: string)
             );
           } catch (err) {
             console.error(`[GDrive Service] Failed to decrypt Drive note ${dateStr}:`, err);
+            if (uid && typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+              window.dispatchEvent(
+                new CustomEvent("w:vault-decrypt-failed", {
+                  detail: { uid, source: "drive-notes", date: dateStr, reason: "decrypt-failed" },
+                })
+              );
+            }
             continue;
           }
           if (sessionGeneration !== myGen) return;
@@ -1566,29 +1586,48 @@ export async function reuploadAllNotesForDriveMode(options: {
   }
 
   const notes = await getLocalNoteHistory();
+  const noteMap = new Map<string, string>();
+  for (const n of notes) {
+    if (n.date && validateIsoDate(n.date)) {
+      noteMap.set(n.date, n.notes ?? "");
+    }
+  }
+  // When encrypting, also re-upload locally emptied dates so old plaintext copies on Drive are replaced
+  if (options.encrypt) {
+    const allDates = await getAllLocalNoteDates();
+    for (const d of allDates) {
+      if (!noteMap.has(d)) {
+        const rec = await getLocalNoteRecord(d);
+        if (rec) {
+          noteMap.set(d, rec.notes ?? "");
+        }
+      }
+    }
+  }
+
+  const entries = Array.from(noteMap.entries());
   let uploaded = 0;
   let failed = 0;
 
-  for (let i = 0; i < notes.length; i++) {
-    const note = notes[i];
-    if (!note.date || !validateIsoDate(note.date)) continue;
+  for (let i = 0; i < entries.length; i++) {
+    const [noteDate, noteText] = entries[i];
     try {
-      const localRecord = await getLocalNoteRecord(note.date);
-      const modifiedStr = await syncNoteToDrive(accessToken, note.date, note.notes ?? "", {
+      const localRecord = await getLocalNoteRecord(noteDate);
+      const modifiedStr = await syncNoteToDrive(accessToken, noteDate, noteText, {
         forceEncrypt: options.encrypt,
         purgeRevisions: options.purgeRevisions,
       });
       const parsedMs = modifiedStr ? new Date(modifiedStr).getTime() : Date.now();
       const serverMs = Number.isFinite(parsedMs) ? parsedMs : Date.now();
       if (localRecord) {
-        await clearSyncPending(note.date, localRecord.updatedAt, serverMs);
+        await clearSyncPending(noteDate, localRecord.updatedAt, serverMs);
       }
       uploaded++;
     } catch (err) {
       failed++;
-      console.error(`[GDrive Service] Failed to migrate Drive note ${note.date}:`, err);
+      console.error(`[GDrive Service] Failed to migrate Drive note ${noteDate}:`, err);
     }
-    options.onProgress?.(i + 1, notes.length);
+    options.onProgress?.(i + 1, entries.length);
   }
 
   return { uploaded, failed };

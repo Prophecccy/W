@@ -112,8 +112,13 @@ export function PunishmentModal({ onConfirm, onCancel, userResetTime }: Punishme
       e.target.closest("input") ||
       e.target.closest("textarea") ||
       e.target.closest("select") ||
+      e.target.closest("label") ||
       e.target.closest("a") ||
-      e.target.closest(".punishment-card")
+      e.target.closest("[role='button']") ||
+      e.target.closest(".punishment-card") ||
+      e.target.closest(".punishment-modal--form") ||
+      e.target.closest(".todo-form") ||
+      e.target.closest(".habit-form")
     )) return;
 
     if (isTauri()) {
@@ -122,6 +127,23 @@ export function PunishmentModal({ onConfirm, onCancel, userResetTime }: Punishme
       }).catch(() => {});
     }
   };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setErrorMsg(null);
+        if (step === "select_penance") {
+          onCancel();
+        } else {
+          setStep("select_penance");
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [step, onCancel]);
 
   // Difficulty Increase Selection
   const [habits, setHabits] = useState<Habit[]>([]);
@@ -132,37 +154,48 @@ export function PunishmentModal({ onConfirm, onCancel, userResetTime }: Punishme
   const [groups, setGroups] = useState<HabitGroup[]>([]);
 
   useEffect(() => {
-    if (step === "select_habit") {
-      setLoadingHabits(true);
-      setErrorMsg(null);
-      getHabits()
-        .then((data) => {
-          const eligible = data.filter(
-            (h) => (h.type === "metric" || h.type === "limiter") && h.isActive && h.metric
-          );
-          setHabits(eligible);
-          if (eligible.length > 0) {
-            setSelectedHabitId(eligible[0].id);
-          }
-        })
-        .catch((err) => {
-          console.error("Error loading habits for penance:", err);
-          setErrorMsg("Failed to load eligible habits. Go back and retry, or choose a different penance.");
-        })
-        .finally(() => setLoadingHabits(false));
-    }
+    if (step !== "select_habit") return;
+    let active = true;
+    setLoadingHabits(true);
+    setErrorMsg(null);
+    getHabits()
+      .then((data) => {
+        if (!active) return;
+        const eligible = data.filter(
+          (h) =>
+            (h.type === "metric" || h.type === "limiter") &&
+            h.isActive &&
+            h.metric &&
+            (h.type !== "limiter" || h.metric.targetValue > 1)
+        );
+        setHabits(eligible);
+        setSelectedHabitId(eligible.length > 0 ? eligible[0].id : null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        console.error("Error loading habits for penance:", err);
+        setErrorMsg("Failed to load eligible habits. Go back and retry, or choose a different penance.");
+      })
+      .finally(() => {
+        if (active) setLoadingHabits(false);
+      });
+    return () => { active = false; };
   }, [step]);
 
   useEffect(() => {
-    if (step === "habit_form" || step === "todo_form") {
-      setErrorMsg(null);
-      getGroups()
-        .then(setGroups)
-        .catch((err) => {
-          console.error("Error loading groups for penance:", err);
-          setErrorMsg("Could not load habit groups. You can still submit without a group.");
-        });
-    }
+    if (step !== "habit_form" && step !== "todo_form") return;
+    let active = true;
+    setErrorMsg(null);
+    getGroups()
+      .then((data) => {
+        if (active) setGroups(data);
+      })
+      .catch((err) => {
+        if (!active) return;
+        console.error("Error loading groups for penance:", err);
+        setErrorMsg("Could not load habit groups. You can still submit without a group.");
+      });
+    return () => { active = false; };
   }, [step]);
 
   const handleConfirm = () => {
@@ -238,6 +271,8 @@ export function PunishmentModal({ onConfirm, onCancel, userResetTime }: Punishme
       console.error("Failed to resolve strikes for penance todo:", e);
       setErrorMsg(`${msg}. Your todo was saved — retry resolving lockout.`);
       setConfirming(false);
+      // Rethrow so TodoForm keeps the modal open with the retry error visible
+      throw e;
     }
   };
 
@@ -252,8 +287,14 @@ export function PunishmentModal({ onConfirm, onCancel, userResetTime }: Punishme
   // ── Render: Habit Form Step ─────────────────────────────────────
   if (step === "habit_form") {
     return (
-      <div className="punishment-overlay" onPointerDown={handleDrag} data-tauri-drag-region>
-        <div className="punishment-modal punishment-modal--form" onClick={(e) => e.stopPropagation()}>
+      <div className="punishment-overlay" onPointerDown={handleDrag}>
+        <div
+          className="punishment-modal punishment-modal--form"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Create penance habit"
+          onClick={(e) => e.stopPropagation()}
+        >
           <div className="punishment-modal__step-banner t-meta">STEP 2 OF 2 · CREATE PENANCE HABIT</div>
           {errorMsg && (
             <div role="alert" className="punishment-modal__error t-meta">{errorMsg}</div>
@@ -275,8 +316,14 @@ export function PunishmentModal({ onConfirm, onCancel, userResetTime }: Punishme
   // ── Render: Todo Form Step ──────────────────────────────────────
   if (step === "todo_form") {
     return (
-      <div className="punishment-overlay" onPointerDown={handleDrag} data-tauri-drag-region>
-        <div className="punishment-modal punishment-modal--form" onClick={(e) => e.stopPropagation()}>
+      <div className="punishment-overlay" onPointerDown={handleDrag}>
+        <div
+          className="punishment-modal punishment-modal--form"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Create penance todo"
+          onClick={(e) => e.stopPropagation()}
+        >
           <div className="punishment-modal__step-banner t-meta">STEP 2 OF 2 · CREATE PENANCE TODO</div>
           {errorMsg && (
             <div role="alert" className="punishment-modal__error t-meta">{errorMsg}</div>
@@ -302,14 +349,17 @@ export function PunishmentModal({ onConfirm, onCancel, userResetTime }: Punishme
 
   // ── Render: Selection Step ──────────────────────────────────────
   return (
-    <div className="punishment-overlay" onClick={() => { playSubtleThud(); onCancel(); }} onPointerDown={handleDrag} data-tauri-drag-region>
+    <div className="punishment-overlay" onClick={() => { playSubtleThud(); onCancel(); }} onPointerDown={handleDrag}>
       <motion.div
         layout
         transition={SPRING_MODAL}
         className="punishment-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={isStepTwo ? "Select target habit" : "Choose your penance"}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="punishment-modal__header" onPointerDown={handleDrag} data-tauri-drag-region style={{ cursor: "grab" }}>
+        <div className="punishment-modal__header" onPointerDown={handleDrag} style={{ cursor: "grab" }}>
           <div className="punishment-modal__step-cue t-meta">
             {isStepTwo ? "STEP 2 OF 2" : "STEP 1 OF 2"}
           </div>

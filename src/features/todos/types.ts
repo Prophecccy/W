@@ -1,6 +1,5 @@
 export type TodoType = "standard" | "numbered" | "goal";
 export type TodoStatus = "active" | "done";
-export type TodoPriority = "p1" | "p2" | "p3" | "p4";
 export type SubTodoMode = "sequential" | "random";
 export type SequentialUncheckMode = "cascade" | "strict";
 
@@ -10,6 +9,7 @@ export interface SubTodo {
   completed: boolean;
   completedAt: number | null;
   order: number;
+  updatedAt?: number; // epoch ms for per-subtodo LWW sync conflict resolution
 }
 
 export interface SubTodoConfig {
@@ -24,45 +24,6 @@ export const DEFAULT_SUBTODO_CONFIG: SubTodoConfig = {
   autoCompleteParent: true,
   allowEarlyParentCompletion: false,
   sequentialUncheckMode: "cascade",
-};
-
-export interface PriorityTierInfo {
-  id: TodoPriority;
-  label: string;
-  shortLabel: string;
-  color: string;
-  description: string;
-}
-
-export const PRIORITY_CONFIG: Record<TodoPriority, PriorityTierInfo> = {
-  p1: {
-    id: "p1",
-    label: "P1 CRITICAL",
-    shortLabel: "P1",
-    color: "#EF4444",
-    description: "Non-negotiable priorities for today. If not done, your day was a failure.",
-  },
-  p2: {
-    id: "p2",
-    label: "P2 HIGH",
-    shortLabel: "P2",
-    color: "#F59E0B",
-    description: "Important strategic initiatives that move the needle.",
-  },
-  p3: {
-    id: "p3",
-    label: "P3 MEDIUM",
-    shortLabel: "P3",
-    color: "#5B8DEF",
-    description: "Routine daily operations and tasks.",
-  },
-  p4: {
-    id: "p4",
-    label: "P4 LOW",
-    shortLabel: "P4",
-    color: "#6B7280",
-    description: "Nice-to-have backlog items or casual ideas.",
-  },
 };
 
 export interface NumberedTodoConfig {
@@ -83,7 +44,6 @@ export interface Todo {
   type: TodoType;
   status: TodoStatus;
   color: string;
-  priority?: TodoPriority;
 
   // Numbered logic
   numbered?: NumberedTodoConfig;
@@ -106,7 +66,7 @@ export interface Todo {
   order: number;
 
   // Post-deadline configuration
-  postDeadlineAction?: "keep" | "disappear";
+  postDeadlineAction?: "keep" | "disappear" | null;
   strikeIssued?: boolean;
 
   // Lifecycle

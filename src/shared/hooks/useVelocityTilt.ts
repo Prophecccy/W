@@ -10,6 +10,10 @@ export function useVelocityTilt<T extends HTMLElement>(maxDeg = 10) {
   const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const reset = useCallback(() => {
+    if (settleTimerRef.current) {
+      clearTimeout(settleTimerRef.current);
+      settleTimerRef.current = null;
+    }
     const el = ref.current;
     if (el) el.style.transform = "rotate(0deg)";
     lastRef.current = null;
@@ -17,6 +21,7 @@ export function useVelocityTilt<T extends HTMLElement>(maxDeg = 10) {
 
   const notifyValue = useCallback(
     (value: number) => {
+      if (!Number.isFinite(value)) return;
       const el = ref.current;
       if (!el) return;
       if (
@@ -40,7 +45,9 @@ export function useVelocityTilt<T extends HTMLElement>(maxDeg = 10) {
         const dt = Math.max(8, now - prev.time);
         const velocity = ((value - prev.val) / dt) * 100;
         const angle = Math.max(-maxDeg, Math.min(maxDeg, -velocity * 0.45));
-        el.style.transform = `rotate(${angle.toFixed(2)}deg)`;
+        if (Number.isFinite(angle)) {
+          el.style.transform = `rotate(${angle.toFixed(2)}deg)`;
+        }
       }
 
       if (settleTimerRef.current) clearTimeout(settleTimerRef.current);

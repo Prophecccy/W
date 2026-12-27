@@ -21,7 +21,8 @@
   transition: border-color 0.15s ease, color 0.15s ease, transform 0.1s ease;
 }
 
-.hold-confirm-btn:hover:not(:disabled) {
+button.hold-confirm-btn:hover:not(:disabled),
+button.hold-confirm-btn:active:not(:disabled) {
   transform: none;
   filter: none;
 }
@@ -41,7 +42,8 @@
   color: var(--accent);
 }
 
-.hold-confirm-btn.is-holding {
+button.hold-confirm-btn.is-holding:active:not(:disabled),
+button.hold-confirm-btn.is-holding {
   transform: scale(0.985);
 }
 

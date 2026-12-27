@@ -130,18 +130,21 @@ export async function deleteUserAccountAndData(): Promise<void> {
   if (!user) throw new Error("No authenticated user found.");
 
   const uid = user.uid;
+  const isDriveLinked =
+    typeof localStorage !== "undefined" && localStorage.getItem("driveLinked") === "true";
 
-  // Pre-flight check: Firebase deleteUser requires a recent login (< 5 mins ago).
-  // We force an ID token refresh to verify the session is active/valid, and enforce
-  // a strict 3-minute threshold to prevent any clock drift from causing data orphanage.
-  await user.getIdToken(true);
-  const lastSignInTime = user.metadata.lastSignInTime;
-  if (lastSignInTime) {
-    const ageMs = Date.now() - new Date(lastSignInTime).getTime();
-    if (ageMs > 3 * 60 * 1000) {
-      const error = new Error("This operation is sensitive and requires recent authentication. Please log out and log back in, then try again.") as any;
-      error.code = "auth/requires-recent-login";
-      throw error;
+  // Pre-flight check only applies when backed by a live Google Drive session;
+  // local-only accounts have no remote token to refresh.
+  if (isDriveLinked) {
+    await user.getIdToken(true);
+    const lastSignInTime = user.metadata.lastSignInTime;
+    if (lastSignInTime) {
+      const ageMs = Date.now() - new Date(lastSignInTime).getTime();
+      if (ageMs > 3 * 60 * 1000) {
+        const error = new Error("This operation is sensitive and requires recent authentication. Please log out and log back in, then try again.") as any;
+        error.code = "auth/requires-recent-login";
+        throw error;
+      }
     }
   }
 

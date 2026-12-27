@@ -78,7 +78,8 @@ export function AnalyticsPage() {
         if (!isMounted) return;
         setHabits(h);
 
-        const today = new Date(getToday() + "T00:00:00");
+        const dailyResetTime = userDoc?.settings?.dailyResetTime;
+        const today = new Date(getToday(undefined, dailyResetTime) + "T00:00:00");
         const weeklyResetDay = userDoc?.settings?.weeklyResetDay ?? 1;
 
         const weekEnd = new Date(today);
@@ -106,7 +107,8 @@ export function AnalyticsPage() {
             formatDate(pWeekStart),
             formatDate(pWeekEnd),
             h,
-            weeklyResetDay
+            weeklyResetDay,
+            dailyResetTime
           ),
           generateMonthlySummary(
             formatDate(monthStart),
@@ -114,7 +116,8 @@ export function AnalyticsPage() {
             formatDate(pMonthStart),
             formatDate(pMonthEnd),
             h,
-            weeklyResetDay
+            weeklyResetDay,
+            dailyResetTime
           ),
         ]);
 

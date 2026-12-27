@@ -27,6 +27,9 @@ export function HabitDeepDive({ habit, onClose }: Props) {
   const { userDoc } = useUserStore();
   const weeklyResetDay = userDoc?.settings?.weeklyResetDay ?? 1;
   const closeBtnRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     const previousFocus = document.activeElement as HTMLElement | null;
@@ -35,8 +38,25 @@ export function HabitDeepDive({ habit, onClose }: Props) {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
+        e.stopPropagation();
         playSubtleThud();
-        onClose();
+        onCloseRef.current();
+      } else if (e.key === "Tab" && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter((el) => el.offsetParent !== null);
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -44,7 +64,7 @@ export function HabitDeepDive({ habit, onClose }: Props) {
       window.removeEventListener("keydown", onKeyDown);
       previousFocus?.focus?.();
     };
-  }, [onClose]);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -225,6 +245,7 @@ export function HabitDeepDive({ habit, onClose }: Props) {
 
   return (
     <div
+      ref={dialogRef}
       className="habit-deep-dive"
       role="dialog"
       aria-modal="true"

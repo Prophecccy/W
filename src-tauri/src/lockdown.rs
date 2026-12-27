@@ -701,6 +701,13 @@ fn start_polling(app_handle: tauri::AppHandle) -> Result<(), String> {
                             let _ = app_handle.emit("lockdown-unblock", UnblockPayload {});
                         }
                     }
+                } else if currently_blocking.is_some() {
+                    // Workstation lock or transient desktop with no foreground window — lift overlay
+                    eprintln!("[lockdown] UNBLOCK: no foreground window");
+                    currently_blocking = None;
+                    last_emitted = None;
+                    hide_block_overlay_window(&app_handle);
+                    let _ = app_handle.emit("lockdown-unblock", UnblockPayload {});
                 }
 
                 // Poll every 500ms (interruptible immediately on stop/update)
@@ -1237,6 +1244,9 @@ pub async fn close_blocked_tab(
                         };
                         if !still_blocked {
                             eprintln!("[lockdown] Tab closed successfully, new foreground title: \"{}\"", info.title);
+                            if let Ok(mut guard) = TAB_CLOSE_SUPPRESSION_UNTIL.lock() {
+                                *guard = None;
+                            }
                             break;
                         }
                     }
@@ -1261,6 +1271,7 @@ pub async fn close_blocked_tab(
 pub fn kill_blocked_process(
     window: tauri::WebviewWindow,
     pid: u32,
+    hwnd: Option<isize>,
 ) -> Result<(), String> {
     crate::require_window_label(&window, &["block-overlay"])?;
     if !LOCKDOWN_RUNNING.load(Ordering::SeqCst) {
@@ -1328,14 +1339,14 @@ pub fn kill_blocked_process(
             return Err("Matched blocklist rule is no longer active".to_string());
         }
 
-        // Browser safeguard: If this process is a browser, ensure the user explicitly blocked the browser executable
-        if is_browser_process(&exe_lower) {
+        // Browser / PWA proxy safeguard: require an explicit executable rule before killing the host process
+        if is_browser_process(&exe_lower) || is_pwa_proxy_process(&exe_lower) {
             let has_explicit_exe_rule = blocklist
                 .iter()
                 .any(|rule| rule.ends_with(".exe") && rule == &exe_lower);
             if !has_explicit_exe_rule {
                 eprintln!(
-                    "[lockdown] Refusing to kill browser process {} (PID {}) because only website/tab rule matched",
+                    "[lockdown] Refusing to kill browser/PWA process {} (PID {}) because only website/tab rule matched",
                     exe_name, pid
                 );
                 return Err("Cannot terminate entire browser process for website block. Use close_blocked_tab.".to_string());
@@ -1356,12 +1367,18 @@ pub fn kill_blocked_process(
         use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
 
         // For Windows UWP host (e.g. Microsoft Store Instagram app), close ONLY the blocked window
-        // instead of terminating ApplicationFrameHost.exe and taking down every open Store app.
+        // matching the exact hwnd when supplied instead of terminating ApplicationFrameHost.exe.
         if exe_lower == "applicationframehost.exe" {
-            let target_hwnd_raw = BLOCKED_HWNDS
-                .lock()
-                .ok()
-                .and_then(|hwnds| hwnds.iter().find(|e| e.pid == pid).map(|e| e.hwnd));
+            let target_hwnd_raw = BLOCKED_HWNDS.lock().ok().and_then(|hwnds| {
+                if let Some(requested_hwnd) = hwnd {
+                    hwnds
+                        .iter()
+                        .find(|e| e.pid == pid && e.hwnd == requested_hwnd)
+                        .map(|e| e.hwnd)
+                } else {
+                    hwnds.iter().find(|e| e.pid == pid).map(|e| e.hwnd)
+                }
+            });
             if let Some(raw) = target_hwnd_raw {
                 unsafe {
                     let _ = PostMessageW(HWND(raw as *mut _), WM_CLOSE, WPARAM(0), LPARAM(0));

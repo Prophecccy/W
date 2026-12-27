@@ -25,13 +25,13 @@ export function TactileToggle({
   sound = true,
 }: TactileToggleProps) {
   const knobRef = useRef<HTMLSpanElement>(null);
-  const firstRenderRef = useRef(true);
+  const prevCheckedRef = useRef<boolean>(checked);
 
   useEffect(() => {
-    if (firstRenderRef.current) {
-      firstRenderRef.current = false;
+    if (prevCheckedRef.current === checked) {
       return;
     }
+    prevCheckedRef.current = checked;
     const el = knobRef.current;
     if (!el) return;
     el.classList.remove("tactile-toggle__knob--squash");
@@ -59,7 +59,11 @@ export function TactileToggle({
       onClick={handleClick}
       className={`tactile-toggle ${checked ? "tactile-toggle--on" : ""} ${className}`}
     >
-      <span ref={knobRef} className="tactile-toggle__knob" />
+      <span
+        ref={knobRef}
+        className="tactile-toggle__knob"
+        onAnimationEnd={(e) => e.currentTarget.classList.remove("tactile-toggle__knob--squash")}
+      />
     </button>
   );
 }

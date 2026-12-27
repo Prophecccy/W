@@ -35,6 +35,7 @@ export function MobileLayout({
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const location = useLocation();
   const isDashboard = location.pathname === "/";
+  const isLowGraphics = Boolean(userDoc?.settings?.lowGraphicsMode);
 
   const { ref: scrollRef } = useScrollMemory<HTMLElement>(`mobile-route:${location.pathname}`);
 
@@ -103,7 +104,11 @@ export function MobileLayout({
       </header>
 
       {/* ─── Main Touch Viewport Scroll Container ─── */}
-      <main ref={scrollRef} className="mobile-shell__content" id="mobile-main-scroll">
+      <main
+        ref={scrollRef}
+        className={`mobile-shell__content${isDashboard && !isLocked ? " mobile-shell__content--has-fab" : ""}`}
+        id="mobile-main-scroll"
+      >
         {children}
       </main>
 
@@ -126,7 +131,7 @@ export function MobileLayout({
               <motion.span
                 key="close"
                 className="mobile-shell__fab-icon"
-                variants={ICON_BLUR_SWAP_VARIANTS}
+                variants={isLowGraphics ? { initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 } } : ICON_BLUR_SWAP_VARIANTS}
                 initial="initial"
                 animate="animate"
                 exit="exit"
@@ -137,7 +142,7 @@ export function MobileLayout({
               <motion.span
                 key="plus"
                 className="mobile-shell__fab-icon"
-                variants={ICON_BLUR_SWAP_VARIANTS}
+                variants={isLowGraphics ? { initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 } } : ICON_BLUR_SWAP_VARIANTS}
                 initial="initial"
                 animate="animate"
                 exit="exit"

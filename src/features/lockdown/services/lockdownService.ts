@@ -21,7 +21,11 @@ export function isScheduleCurrentlyActive(
   if (!schedule.enabled) return false;
   const [startH, startM] = schedule.startTime.split(":").map(Number);
   const [endH, endM] = schedule.endTime.split(":").map(Number);
-  if (Number.isNaN(startH) || Number.isNaN(startM) || Number.isNaN(endH) || Number.isNaN(endM)) {
+  if (
+    Number.isNaN(startH) || Number.isNaN(startM) || Number.isNaN(endH) || Number.isNaN(endM) ||
+    startH < 0 || startH > 23 || endH < 0 || endH > 23 ||
+    startM < 0 || startM > 59 || endM < 0 || endM > 59
+  ) {
     return false;
   }
 
@@ -31,7 +35,11 @@ export function isScheduleCurrentlyActive(
   const startMin = startH * 60 + startM;
   const endMin = endH * 60 + endM;
 
-  if (startMin <= endMin) {
+  if (startMin === endMin) {
+    return false;
+  }
+
+  if (startMin < endMin) {
     return schedule.days.includes(currentDay) && currentMinutes >= startMin && currentMinutes < endMin;
   }
   return (

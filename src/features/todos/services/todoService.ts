@@ -4,6 +4,8 @@ import { SubTodo, Todo } from "../types";
 import {
   applySubTodoToggle,
   canCompleteParentTodo,
+  createSubTodoItem,
+  MAX_SUBTODOS,
   resolveSubTodoConfig,
   SubTodoToggleRejectionReason,
 } from "../utils/subtodoUtils";
@@ -35,15 +37,51 @@ async function notifyTodoUpdated() {
 }
 
 function sanitizeSubTodos(subtodos: SubTodo[]): SubTodo[] {
-  return subtodos
-    .map((item, idx) => ({
-      id: typeof item.id === "string" && item.id.trim() ? item.id : `st_${Date.now()}_${idx}`,
-      title: sanitizeText(item.title || "", 200),
-      completed: Boolean(item.completed),
-      completedAt: item.completed ? item.completedAt ?? Date.now() : null,
-      order: typeof item.order === "number" ? item.order : idx,
-    }))
-    .filter((item) => item.title.length > 0);
+  const seenIds = new Set<string>();
+  const clean: SubTodo[] = [];
+  for (let idx = 0; idx < subtodos.length && clean.length < MAX_SUBTODOS; idx++) {
+    const item = subtodos[idx];
+    if (!item || typeof item !== "object") continue;
+    const title = sanitizeText(typeof item.title === "string" ? item.title : "", 200);
+    if (!title) continue;
+    let id =
+      typeof item.id === "string" && item.id.trim().length > 0 && item.id.trim().length <= 128
+        ? item.id.trim()
+        : createSubTodoItem(title, clean.length).id;
+    if (seenIds.has(id)) {
+      id = createSubTodoItem(title, clean.length).id;
+    }
+    seenIds.add(id);
+    const completed = Boolean(item.completed);
+    const completedAt = completed
+      ? typeof item.completedAt === "number" && Number.isFinite(item.completedAt)
+        ? item.completedAt
+        : Date.now()
+      : null;
+    const order =
+      typeof item.order === "number" && Number.isFinite(item.order) ? item.order : clean.length;
+    const sanitized: SubTodo = {
+      id,
+      title,
+      completed,
+      completedAt,
+      order,
+      ...(typeof item.updatedAt === "number" && Number.isFinite(item.updatedAt)
+        ? { updatedAt: item.updatedAt }
+        : {}),
+    };
+    clean.push(sanitized);
+  }
+  return clean;
+}
+
+function sanitizeNumberedConfig(raw: any): { current: number; target: number } | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const rawTarget = Number(raw.target);
+  const target = Number.isFinite(rawTarget) ? Math.max(2, Math.min(999, Math.round(rawTarget))) : 5;
+  const rawCurrent = Number(raw.current);
+  const current = Number.isFinite(rawCurrent) ? Math.max(0, Math.min(target, Math.round(rawCurrent))) : 0;
+  return { current, target };
 }
 
 // ─── CRUD ────────────────────────────────────────────────────────
@@ -57,10 +95,15 @@ export async function createTodo(
   const sanitizedSubTodos = Array.isArray(todoData.subtodos)
     ? sanitizeSubTodos(todoData.subtodos)
     : undefined;
+  const sanitizedNumbered =
+    todoData.type === "numbered" && todoData.numbered
+      ? sanitizeNumberedConfig(todoData.numbered)
+      : undefined;
   const todo: Todo = {
     ...todoData,
     title: sanitizedTitle,
     description: sanitizedDescription,
+    ...(sanitizedNumbered ? { numbered: sanitizedNumbered } : {}),
     ...(sanitizedSubTodos !== undefined ? { subtodos: sanitizedSubTodos } : {}),
     ...(todoData.type === "goal" || (sanitizedSubTodos && sanitizedSubTodos.length > 0)
       ? { subtodoConfig: resolveSubTodoConfig(todoData.subtodoConfig) }
@@ -139,6 +182,9 @@ export async function updateTodo(todoId: string, updates: Partial<Todo>): Promis
   }
   if (typeof safeUpdates.description === "string") {
     safeUpdates.description = sanitizeText(safeUpdates.description, 2000);
+  }
+  if (safeUpdates.numbered !== undefined && safeUpdates.numbered !== null) {
+    safeUpdates.numbered = sanitizeNumberedConfig(safeUpdates.numbered);
   }
   if (Array.isArray(safeUpdates.subtodos)) {
     safeUpdates.subtodos = sanitizeSubTodos(safeUpdates.subtodos);
@@ -247,7 +293,11 @@ const subTodoLocks = new Map<string, Promise<unknown>>();
 function withSubTodoLock<T>(todoId: string, fn: () => Promise<T>): Promise<T> {
   const prev = subTodoLocks.get(todoId) ?? Promise.resolve();
   const next = prev.then(fn, fn);
-  const cleanup = next.finally(() => {
+  // Swallow rejection on the internal cleanup chain so rejected operations never trigger UnhandledPromiseRejection.
+  const cleanup = next.then(
+    () => undefined,
+    () => undefined
+  ).then(() => {
     if (subTodoLocks.get(todoId) === cleanup) {
       subTodoLocks.delete(todoId);
     }
@@ -312,6 +362,10 @@ export async function toggleSubTodo(
         `[ ${label} ] - ${currentTodo.title}${targetStep ? `: ${targetStep.title}` : ""}`,
         {
           todoId,
+          subtodoId,
+          changedStepIds: result.changedStepIds,
+          prevCompleted: result.prevCompleted,
+          prevCompletedAtStep: result.prevCompletedAtStep,
           prevSubtodos,
           prevStatus,
           prevCompletedAt,
@@ -347,28 +401,129 @@ export async function incrementNumberedTodo(todoId: string, currentTodo: Todo): 
     throw new Error("Target todo is not a numbered todo");
   }
 
-  await updateDoc(todoDoc(todoId), {
-    "numbered.current": currentTodo.numbered.current,
-    updatedAt: Date.now(),
-  });
+  return withSubTodoLock(todoId, async () => {
+    const snap = await getDoc(todoDoc(todoId));
+    const freshData = snap.exists() ? ({ id: snap.id, ...snap.data() } as Todo) : null;
+    const prevValue =
+      freshData?.numbered && typeof freshData.numbered.current === "number"
+        ? freshData.numbered.current
+        : Math.max(0, currentTodo.numbered!.current - 1);
+    const target =
+      freshData?.numbered && typeof freshData.numbered.target === "number"
+        ? freshData.numbered.target
+        : currentTodo.numbered!.target;
+    const nextCurrent = Math.max(0, Math.min(target, Math.round(currentTodo.numbered!.current)));
 
-  // Log to undo history
-  try {
-    const { logAction } = await import("../../settings/services/undoService");
-    await logAction("todo_increment", `[ TODO INCREMENTED ] - ${currentTodo.title}`, {
-      todoId,
-      prevValue: Math.max(0, currentTodo.numbered.current - 1),
+    await updateDoc(todoDoc(todoId), {
+      "numbered.current": nextCurrent,
+      updatedAt: Date.now(),
     });
-  } catch (err) {
-    console.error("Failed to log todo_increment:", err);
-  }
 
-  try {
-    const { updateInteractionDate } = await import("../../freeze/services/freezeService");
-    updateInteractionDate().catch(() => {});
-  } catch {}
+    // Log to undo history
+    try {
+      const { logAction } = await import("../../settings/services/undoService");
+      await logAction("todo_increment", `[ TODO INCREMENTED ] - ${currentTodo.title}`, {
+        todoId,
+        prevValue,
+      });
+    } catch (err) {
+      console.error("Failed to log todo_increment:", err);
+    }
 
-  await notifyTodoUpdated();
+    try {
+      const { updateInteractionDate } = await import("../../freeze/services/freezeService");
+      updateInteractionDate().catch(() => {});
+    } catch {}
+
+    await notifyTodoUpdated();
+  });
+}
+
+/**
+ * Serialized atomic increment (+1) reading fresh DB state under the per-todo lock.
+ * Prevents double-click races on sticky notes and cards from dropping counts.
+ */
+export async function stepIncrementNumberedTodo(
+  todoId: string
+): Promise<{ todo: Todo; completed: boolean } | null> {
+  return withSubTodoLock(todoId, async () => {
+    const snap = await getDoc(todoDoc(todoId));
+    if (!snap.exists()) return null;
+    const currentTodo = { id: snap.id, ...snap.data() } as Todo;
+    if (currentTodo.status === "done" || currentTodo.type !== "numbered" || !currentTodo.numbered) {
+      return null;
+    }
+
+    const prevNumbered = { ...currentTodo.numbered };
+    const nextCurrent = prevNumbered.current + 1;
+    const now = Date.now();
+
+    if (nextCurrent >= prevNumbered.target) {
+      await updateDoc(todoDoc(todoId), {
+        "numbered.current": prevNumbered.target,
+        status: "done",
+        completedAt: now,
+        updatedAt: now,
+      });
+
+      try {
+        const { logAction } = await import("../../settings/services/undoService");
+        await logAction("todo_complete", `[ TODO COMPLETED ] - ${currentTodo.title}`, {
+          todoId,
+          prevNumbered,
+        });
+      } catch (err) {
+        console.error("Failed to log todo_complete:", err);
+      }
+
+      await purgeOldCompletedTodos();
+      try {
+        const { updateInteractionDate } = await import("../../freeze/services/freezeService");
+        updateInteractionDate().catch(() => {});
+      } catch {}
+      await notifyTodoUpdated();
+      return {
+        todo: {
+          ...currentTodo,
+          numbered: { ...prevNumbered, current: prevNumbered.target },
+          status: "done",
+          completedAt: now,
+          updatedAt: now,
+        },
+        completed: true,
+      };
+    }
+
+    await updateDoc(todoDoc(todoId), {
+      "numbered.current": nextCurrent,
+      updatedAt: now,
+    });
+
+    try {
+      const { logAction } = await import("../../settings/services/undoService");
+      await logAction("todo_increment", `[ TODO INCREMENTED ] - ${currentTodo.title}`, {
+        todoId,
+        prevValue: prevNumbered.current,
+      });
+    } catch (err) {
+      console.error("Failed to log todo_increment:", err);
+    }
+
+    try {
+      const { updateInteractionDate } = await import("../../freeze/services/freezeService");
+      updateInteractionDate().catch(() => {});
+    } catch {}
+    await notifyTodoUpdated();
+
+    return {
+      todo: {
+        ...currentTodo,
+        numbered: { ...prevNumbered, current: nextCurrent },
+        updatedAt: now,
+      },
+      completed: false,
+    };
+  });
 }
 
 export async function completeNumberedTodoFull(todoId: string, currentTodo: Todo): Promise<void> {
@@ -438,6 +593,10 @@ export function addPendingCompletion(todoId: string, numbered?: any) {
 
 export function removePendingCompletion(todoId: string) {
   pendingCompletions = pendingCompletions.filter(c => c.todoId !== todoId);
+}
+
+export function clearPendingCompletions() {
+  pendingCompletions = [];
 }
 
 export async function flushPendingCompletions() {

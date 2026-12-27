@@ -136,4 +136,25 @@ describe("Interval Habit Analytics", () => {
     const rate = getIntervalHabitCompletionRate(logs, endedHabit, "2026-08-01", "2026-08-31");
     expect(rate).toBe(100);
   });
+
+  it("buckets weekly standard habits in overall getCompletionRate instead of failing uncompleted days", () => {
+    const weeklyHabit = makeHabit({
+      id: "weekly-1",
+      title: "Run 3x/week",
+      period: "weekly",
+      frequency: 3,
+      startDate: "2026-08-03", // Monday
+      createdAt: new Date("2026-08-03T00:00:00Z").getTime(),
+    });
+    const weekLogs: HabitLog[] = ["2026-08-07", "2026-08-08", "2026-08-09"].map((date) => ({
+      date,
+      uid: "u1",
+      habits: {
+        "weekly-1": { completed: true, value: 1, target: 1, completions: [] },
+      },
+    }));
+
+    const rate = getCompletionRate(weekLogs, [weeklyHabit], "2026-08-03", "2026-08-09", undefined, 1);
+    expect(rate).toBe(100);
+  });
 });

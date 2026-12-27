@@ -32,6 +32,7 @@ import {
 } from "../../../shared/components/ProgressActionButton/ProgressActionButton";
 import { EmptyState } from "../../../shared/components/EmptyState/EmptyState";
 import { useScrollMemory } from "../../../shared/hooks/useScrollMemory";
+import { useDeviceContext } from "../../../shared/hooks/useDeviceContext";
 import { ELASTIC_PILL_TRANSITION } from "../../../shared/constants/motion";
 import { playMechanicalClick } from "../../../shared/services/tactileAudioService";
 import "./ManualPage.css";
@@ -56,6 +57,7 @@ const FOCUSABLE_SELECTOR =
 
 export function ManualPage() {
   const { showToast } = useToast();
+  const { isMobile } = useDeviceContext();
   const [activeChapterId, setActiveChapterId] = useState<string>("system-basics");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [isSearchExpanded, setIsSearchExpanded] = useState<boolean>(false);
@@ -338,6 +340,8 @@ export function ManualPage() {
         ref={sidebarRef}
         className={`manual-page__sidebar ${isMobileNavOpen ? "manual-page__sidebar--open" : ""}`}
         aria-label="Field Manual chapters"
+        inert={isMobile && !isMobileNavOpen ? true : undefined}
+        aria-hidden={isMobile && !isMobileNavOpen ? true : undefined}
         onTouchStart={handleDrawerTouchStart}
         onTouchEnd={handleDrawerTouchEnd}
       >

@@ -25,7 +25,7 @@ interface CachedJwks {
 }
 
 let jwksCache: CachedJwks | null = null;
-let lastJwksRefreshAt = 0;
+let lastUnknownKidRefreshAt = 0;
 
 export function assertSessionSecretConfigured(): void {
   const secret = process.env.BFF_SESSION_SECRET;
@@ -243,7 +243,6 @@ async function fetchGoogleJwks(forceRefresh = false): Promise<crypto.JsonWebKey[
     return jwksCache.keys;
   }
 
-  lastJwksRefreshAt = Date.now();
   const res = await fetch(GOOGLE_JWKS_URL, {
     signal: AbortSignal.timeout(10_000),
   });
@@ -296,10 +295,11 @@ export async function verifyGoogleIdToken(
   const keys = await fetchGoogleJwks();
   const jwk = keys.find((k) => (k as { kid?: string }).kid === header.kid);
   if (!jwk) {
-    // Enforce cooldown before forcing a JWKS cache refresh on unknown kid
-    if (Date.now() - lastJwksRefreshAt < JWKS_REFRESH_COOLDOWN_MS) {
+    // Enforce cooldown strictly on unknown-kid forced refreshes so expired caches still refresh freely.
+    if (Date.now() - lastUnknownKidRefreshAt < JWKS_REFRESH_COOLDOWN_MS) {
       throw new Error("unknown_id_token_kid");
     }
+    lastUnknownKidRefreshAt = Date.now();
     const freshKeys = await fetchGoogleJwks(true);
     const freshJwk = freshKeys.find((k) => (k as { kid?: string }).kid === header.kid);
     if (!freshJwk) {

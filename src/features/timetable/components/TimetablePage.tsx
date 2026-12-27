@@ -330,8 +330,30 @@ export function TimetablePage() {
     const el = lastModalTriggerRef.current;
     lastModalTriggerRef.current = null;
     if (el && typeof el.focus === "function") {
-      window.setTimeout(() => el.focus(), 0);
+      if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
+      focusTimerRef.current = window.setTimeout(() => {
+        focusTimerRef.current = null;
+        el.focus();
+      }, 0);
     }
+  }, []);
+
+  const focusTimerRef = useRef<number | null>(null);
+  const syncCloseTimerRef = useRef<number | null>(null);
+  const copyCloseTimerRef = useRef<number | null>(null);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
+      if (syncCloseTimerRef.current) clearTimeout(syncCloseTimerRef.current);
+      if (copyCloseTimerRef.current) clearTimeout(copyCloseTimerRef.current);
+      resizeCleanupRef.current?.();
+      resizeCleanupRef.current = null;
+    };
   }, []);
 
   const closeFloorModal = useCallback(() => {
@@ -1075,7 +1097,10 @@ export function TimetablePage() {
       setSyncActionState("success");
       const labels = targets.map(formatDayLabel).filter(Boolean).join(", ");
       const syncedTitle = syncFloorBlock.title;
-      window.setTimeout(() => {
+      if (syncCloseTimerRef.current) clearTimeout(syncCloseTimerRef.current);
+      syncCloseTimerRef.current = window.setTimeout(() => {
+        syncCloseTimerRef.current = null;
+        if (!mountedRef.current) return;
         closeSyncModal();
         showToast(`[ SYNCED "${syncedTitle}" TO ${labels} ]`, {
           actionLabel: "UNDO",
@@ -1130,7 +1155,10 @@ export function TimetablePage() {
       await loadData();
       setCopyActionState("success");
       const labels = targets.map(formatDayLabel).filter(Boolean).join(", ");
-      window.setTimeout(() => {
+      if (copyCloseTimerRef.current) clearTimeout(copyCloseTimerRef.current);
+      copyCloseTimerRef.current = window.setTimeout(() => {
+        copyCloseTimerRef.current = null;
+        if (!mountedRef.current) return;
         closeCopyModal();
         showToast(`[ COPIED TO ${labels} ]`, {
           actionLabel: "UNDO",
@@ -1730,6 +1758,8 @@ export function TimetablePage() {
                                 window.removeEventListener("pointermove", onMove);
                                 window.removeEventListener("pointerup", onUp);
                                 window.removeEventListener("pointercancel", onUp);
+                                resizeCleanupRef.current = null;
+                                if (!mountedRef.current) return;
                                 setResizingBlockId(null);
                                 if (latestEnd === origEnd) return;
                                 const freshBlocks = schedulesRef.current[day] || [];
@@ -1749,6 +1779,12 @@ export function TimetablePage() {
                                     }
                                   );
                                 });
+                              };
+                              resizeCleanupRef.current?.();
+                              resizeCleanupRef.current = () => {
+                                window.removeEventListener("pointermove", onMove);
+                                window.removeEventListener("pointerup", onUp);
+                                window.removeEventListener("pointercancel", onUp);
                               };
                               window.addEventListener("pointermove", onMove);
                               window.addEventListener("pointerup", onUp);
@@ -2267,8 +2303,9 @@ export function TimetablePage() {
                 {editingBlockId ? "[ EDIT BUILDING FLOOR ]" : "[ ADD BUILDING FLOOR ]"}
               </h3>
               <div className="timetable-field">
-                <label className="t-meta">FLOOR ACTIVITY</label>
+                <label className="t-meta" htmlFor="timetable-floor-title">FLOOR ACTIVITY</label>
                 <input
+                  id="timetable-floor-title"
                   autoFocus
                   required
                   value={fTitle}

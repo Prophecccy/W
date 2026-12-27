@@ -69,8 +69,13 @@
   flex-direction: column;
   gap: 2px;
   min-width: 150px;
-  z-index: 1000;
+  z-index: var(--z-topbar-menu, 950);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.9);
+}
+
+body.low-graphics .topbar__nav-dropdown {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .topbar__nav-dropdown-item {
@@ -264,6 +269,8 @@
 
   .topbar__drawer-toggle-btn {
     display: inline-flex;
+    width: 44px;
+    height: 44px;
   }
 
   .topbar__left {

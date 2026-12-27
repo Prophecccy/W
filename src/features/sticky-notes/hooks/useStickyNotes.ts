@@ -106,6 +106,7 @@ export function useStickyNotes(): StickyNotesReturn {
         const freshCachedPositions = loadPositions();
         const activeTodos: Todo[] = [];
         const resolvedPositions: Record<string, { x: number; y: number }> = {};
+        const retainedPositionIds = new Set<string>();
 
         snapshot.docs.forEach((doc: any) => {
           const todo = { id: doc.id, ...doc.data() } as Todo;
@@ -115,9 +116,14 @@ export function useStickyNotes(): StickyNotesReturn {
           // Hide todo if it has expired and is configured to disappear
           const isExpiredAndDisappeared =
             todo.postDeadlineAction === "disappear" && todo.deadline && todo.deadline < todayStr;
+          // Hide future-scheduled reminders/todos from desktop until their start date arrives
+          const isFuture = Boolean(todo.future && todo.future > todayStr);
 
-          // Include todo if it has a Firestore position OR if we have a cached local position
-          if (!isExpiredAndDisappeared && (todo.stickyPosition || localPos)) {
+          if (!isExpiredAndDisappeared && todo.stickyPosition) {
+            retainedPositionIds.add(todo.id);
+            if (isFuture) {
+              return;
+            }
             // While drag suppression is active, keep the in-memory/local position instead of stale DB coords
             const finalPos =
               (isSuppressed ? positionsRef.current[todo.id] : undefined) ||
@@ -138,11 +144,10 @@ export function useStickyNotes(): StickyNotesReturn {
           }
         });
 
-        // Prune completed/deleted/unpinned positions from both local caches
-        const activeIds = new Set(activeTodos.map((t) => t.id));
+        // Prune completed/deleted/unpinned positions from both local caches (preserve future scheduled notes)
         try {
           Object.keys(freshCachedPositions).forEach((id) => {
-            if (!activeIds.has(id)) {
+            if (!retainedPositionIds.has(id)) {
               removePositionLocal(id);
             }
           });

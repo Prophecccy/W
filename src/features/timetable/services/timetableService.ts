@@ -51,7 +51,7 @@ function sanitizeBlocks(blocks: TimeBlock[]): TimeBlock[] {
           startMin,
           endMin,
           note: b.note ? sanitizeText(b.note, 400) : "",
-          color: typeof b.color === "string" && b.color.startsWith("#") ? b.color : "#5B8DEF",
+          color: typeof b.color === "string" && /^#[0-9a-fA-F]{6}$/.test(b.color) ? b.color : "#5B8DEF",
         };
       })
       .filter((b) => b.title.length > 0 && getBlockDurationMinutes(b) > 0)

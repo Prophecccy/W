@@ -120,6 +120,9 @@ export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTi
           if (intervalDays.trim() === "" || isNaN(days) || days < 2) {
             return "Interval must be at least 2 days.";
           }
+          if (days > 365) {
+            return "Interval cannot exceed 365 days.";
+          }
         }
         if (data.period === "specific_days") {
           if (!data.daysOfWeek || data.daysOfWeek.length === 0) {
@@ -133,6 +136,9 @@ export function HabitForm({ initialData, groups, onSubmit, onCancel, userResetTi
           const minTarget = data.type === "limiter" ? 1 : 2;
           if (isNaN(targetVal) || targetVal < minTarget) {
             return `Target must be at least ${minTarget}.`;
+          }
+          if (targetVal > 1_000_000) {
+            return "Target cannot exceed 1,000,000.";
           }
           if (unit === "") {
             return "Enter a metric label (e.g. pages, ml, sessions).";

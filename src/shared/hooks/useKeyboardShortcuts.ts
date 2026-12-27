@@ -92,11 +92,16 @@ export function useKeyboardShortcuts(
         case " ": { // Space key
           const active = document.activeElement;
           const activeTag = active?.tagName.toLowerCase();
+          const role = active?.getAttribute("role");
           if (
             activeTag === "button" ||
             activeTag === "a" ||
-            active?.getAttribute("role") === "button" ||
-            active?.closest?.('button, a, [role="button"]')
+            activeTag === "summary" ||
+            role === "button" ||
+            role === "checkbox" ||
+            role === "switch" ||
+            role === "menuitemcheckbox" ||
+            active?.closest?.('button, a, summary, [role="button"], [role="checkbox"], [role="switch"], [role="menuitemcheckbox"]')
           ) {
             return;
           }

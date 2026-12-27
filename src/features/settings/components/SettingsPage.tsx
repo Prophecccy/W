@@ -11,6 +11,7 @@ import { SleepTubeSection } from "./SleepTubeSection";
 import { NotificationsSection } from "./NotificationsSection";
 import { DataSection } from "./DataSection";
 import { SecuritySection } from "./SecuritySection";
+import { GeminiSection } from "./GeminiSection";
 import { DisciplineSection } from "./DisciplineSection";
 import { UndoHistory } from "./UndoHistory/UndoHistory";
 import { WallpaperPicker } from "../../wallpaper/components/WallpaperPicker/WallpaperPicker";
@@ -21,14 +22,14 @@ import { useToast } from "../../../shared/components/Toast/Toast";
 import { useScrollMemory } from "../../../shared/hooks/useScrollMemory";
 import { ELASTIC_PILL_TRANSITION, SPRING_MODAL, SPRING_TACTILE } from "../../../shared/constants/motion";
 import { playMechanicalClick, playSubtleThud } from "../../../shared/services/tactileAudioService";
-import { Save, RotateCcw, User, Palette, Monitor, Clock, Bell, HardDrive, LogOut, AlertTriangle, ShieldCheck } from "lucide-react";
+import { Save, RotateCcw, User, Palette, Monitor, Clock, Bell, HardDrive, LogOut, AlertTriangle, ShieldCheck, Sparkles } from "lucide-react";
 import { useDeviceContext } from "../../../shared/hooks/useDeviceContext";
 
 import { useAuthContext } from "../../auth/context";
 
 import "./SettingsPage.css";
 
-type TabId = "account" | "appearance" | "desktop" | "sleep-tube" | "schedule" | "discipline" | "notifications" | "security" | "data";
+type TabId = "account" | "appearance" | "desktop" | "sleep-tube" | "schedule" | "discipline" | "notifications" | "gemini" | "security" | "data";
 
 interface TabConfig {
   id: TabId;
@@ -45,6 +46,7 @@ const TABS: TabConfig[] = [
   { id: "schedule", label: "SCHEDULE & TIME", shortLabel: "TIME", icon: Clock },
   { id: "discipline", label: "DISCIPLINE", shortLabel: "STRIKES", icon: AlertTriangle },
   { id: "notifications", label: "NOTIFICATIONS", shortLabel: "NOTIF", icon: Bell },
+  { id: "gemini", label: "GEMINI", shortLabel: "GEMINI", icon: Sparkles },
   { id: "security", label: "SECURITY", shortLabel: "VAULT", icon: ShieldCheck },
   { id: "data", label: "DATA & SYSTEM", shortLabel: "DATA", icon: HardDrive }
 ];
@@ -70,6 +72,7 @@ const DEFAULT_SETTINGS: Settings = {
   voiceTranscriptionMode: "local",
   localWhisperModel: "base",
   groqApiKey: "",
+  googleTasksInboxEnabled: false,
 };
 
 const DEFAULT_AESTHETICS: Aesthetics = {
@@ -104,7 +107,7 @@ export function SettingsPage() {
   useEffect(() => {
     const searchParams = new URLSearchParams(location.search);
     const tabParam = searchParams.get("tab") as TabId;
-    if (tabParam && ["account", "appearance", "desktop", "sleep-tube", "schedule", "discipline", "notifications", "security", "data"].includes(tabParam)) {
+    if (tabParam && ["account", "appearance", "desktop", "sleep-tube", "schedule", "discipline", "notifications", "gemini", "security", "data"].includes(tabParam)) {
       if (isMobile && tabParam === "desktop") {
         setActiveTab("account");
       } else {
@@ -122,6 +125,10 @@ export function SettingsPage() {
 
   const lastBaseSettings = useRef<Settings | null>(null);
   const lastBaseAesthetics = useRef<Aesthetics | null>(null);
+  const draftSettingsRef = useRef<Settings | null>(null);
+  const draftAestheticsRef = useRef<Aesthetics | null>(null);
+  draftSettingsRef.current = draftSettings;
+  draftAestheticsRef.current = draftAesthetics;
 
 
 
@@ -152,8 +159,10 @@ export function SettingsPage() {
         const baseSettingsChanged = JSON.stringify(baseSettings) !== JSON.stringify(lastBaseSettings.current);
         const baseAestheticsChanged = JSON.stringify(baseAesthetics) !== JSON.stringify(lastBaseAesthetics.current);
         
-        const settingsClean = JSON.stringify(draftSettings) === JSON.stringify(lastBaseSettings.current);
-        const aestheticsClean = JSON.stringify(draftAesthetics) === JSON.stringify(lastBaseAesthetics.current);
+        const settingsClean =
+          JSON.stringify(draftSettingsRef.current) === JSON.stringify(lastBaseSettings.current);
+        const aestheticsClean =
+          JSON.stringify(draftAestheticsRef.current) === JSON.stringify(lastBaseAesthetics.current);
 
         if (baseSettingsChanged && settingsClean) {
           setDraftSettings(JSON.parse(JSON.stringify(baseSettings)));
@@ -176,33 +185,57 @@ export function SettingsPage() {
     return settingsChanged || aestheticsChanged;
   }, [baseSettings, baseAesthetics, draftSettings, draftAesthetics]);
 
-  // Revert color preview on unmount if changes were discarded/unsaved
+  // Revert previews strictly on unmount (not on every baseSettings/baseAesthetics snapshot tick)
+  const revertPreviewToSaved = (savedSettings: Settings, savedAesthetics: Aesthetics) => {
+    const savedColor = savedAesthetics.desktop.accentColor;
+    document.documentElement.style.setProperty("--accent", savedColor);
+    const clean = savedColor.replace("#", "").trim();
+    const full = clean.length === 3 ? clean.split("").map((c) => c + c).join("") : clean;
+    if (/^[0-9a-fA-F]{6}$/.test(full)) {
+      const rgb = `${parseInt(full.slice(0, 2), 16)}, ${parseInt(full.slice(2, 4), 16)}, ${parseInt(full.slice(4, 6), 16)}`;
+      document.documentElement.style.setProperty("--accent-rgb", rgb);
+    }
+    document.documentElement.style.setProperty(
+      "--app-wallpaper-dim",
+      String(savedAesthetics.desktop.dimIntensity ?? 0.2)
+    );
+    document.documentElement.style.setProperty(
+      "--app-wallpaper-blur",
+      `${savedAesthetics.desktop.blurIntensity ?? 0}px`
+    );
+
+    if (savedSettings.lowGraphicsMode) {
+      document.body.classList.add("low-graphics");
+    } else {
+      document.body.classList.remove("low-graphics");
+    }
+
+    try {
+      import("@tauri-apps/api/event").then(({ emit }) => {
+        emit("color-preview", savedColor).catch(() => {});
+      }).catch(() => {});
+    } catch {}
+
+    try {
+      const channel = new BroadcastChannel("w_channel");
+      channel.postMessage({ type: "CLEAR_AESTHETICS_PREVIEW" });
+      channel.close();
+    } catch {}
+  };
+
   useEffect(() => {
     return () => {
-      // Clear real-time aesthetics previews in widget window on unmount
-      const channel = new BroadcastChannel('w_channel');
-      channel.postMessage({ type: 'CLEAR_AESTHETICS_PREVIEW' });
-      channel.close();
-
-      if (baseSettings && baseAesthetics) {
-        const savedColor = baseAesthetics.desktop.accentColor;
-        document.documentElement.style.setProperty("--accent", savedColor);
-        
-        const savedLowGraphics = baseSettings.lowGraphicsMode;
-        if (savedLowGraphics) {
-          document.body.classList.add("low-graphics");
-        } else {
-          document.body.classList.remove("low-graphics");
-        }
-
+      if (lastBaseSettings.current && lastBaseAesthetics.current) {
+        revertPreviewToSaved(lastBaseSettings.current, lastBaseAesthetics.current);
+      } else {
         try {
-          import("@tauri-apps/api/event").then(({ emit }) => {
-            emit("color-preview", savedColor).catch(() => {});
-          }).catch(() => {});
+          const channel = new BroadcastChannel("w_channel");
+          channel.postMessage({ type: "CLEAR_AESTHETICS_PREVIEW" });
+          channel.close();
         } catch {}
       }
     };
-  }, [baseSettings, baseAesthetics]);
+  }, []);
 
   // Prevent accidental unload if changes are unsaved
   useEffect(() => {
@@ -244,11 +277,17 @@ export function SettingsPage() {
       const updates: Record<string, unknown> = {};
       
       // Patch settings
+      let settingsMutated = false;
       Object.entries(draftSettings).forEach(([key, val]) => {
+        if (key === "updatedAt") return;
         if (val !== (baseSettings as unknown as Record<string, unknown>)[key]) {
           updates[`settings.${key}`] = val;
+          settingsMutated = true;
         }
       });
+      if (settingsMutated) {
+        updates["settings.updatedAt"] = Date.now();
+      }
 
       // Patch aesthetics
       Object.entries(draftAesthetics).forEach(([key, val]) => {
@@ -290,31 +329,10 @@ export function SettingsPage() {
 
   const handleDiscard = () => {
     if (baseSettings && baseAesthetics) {
-      // Revert accent color previews instantly
-      const savedColor = baseAesthetics.desktop.accentColor;
-      document.documentElement.style.setProperty("--accent", savedColor);
-
-      const savedLowGraphics = baseSettings.lowGraphicsMode;
-      if (savedLowGraphics) {
-        document.body.classList.add("low-graphics");
-      } else {
-        document.body.classList.remove("low-graphics");
-      }
-
-      try {
-        import("@tauri-apps/api/event").then(({ emit }) => {
-          emit("color-preview", savedColor).catch(() => {});
-        }).catch(() => {});
-      } catch {}
-
+      revertPreviewToSaved(baseSettings, baseAesthetics);
       setDraftSettings(JSON.parse(JSON.stringify(baseSettings)));
       setDraftAesthetics(JSON.parse(JSON.stringify(baseAesthetics)));
       setPendingTab(null);
-
-      // Notify widget to clear preview and revert to base
-      const channel = new BroadcastChannel('w_channel');
-      channel.postMessage({ type: 'CLEAR_AESTHETICS_PREVIEW' });
-      channel.close();
     }
   };
 
@@ -384,6 +402,8 @@ export function SettingsPage() {
         return <DisciplineSection settings={draftSettings} onUpdate={handleUpdateDraft} />;
       case "notifications":
         return <NotificationsSection settings={draftSettings} onUpdate={handleUpdateDraft} />;
+      case "gemini":
+        return <GeminiSection settings={draftSettings} onUpdate={handleUpdateDraft} />;
       case "security":
         return <SecuritySection />;
       case "data":

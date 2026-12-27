@@ -73,6 +73,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const timeoutsRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const remainingRef = useRef<Map<string, number>>(new Map());
   const startedAtRef = useRef<Map<string, number>>(new Map());
+  const toastsRef = useRef<Toast[]>([]);
+  toastsRef.current = toasts;
 
   const hideToast = useCallback((id: string) => {
     playSubtleThud();
@@ -87,36 +89,35 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const showToast = useCallback((message: string, options?: ToastOptions) => {
-    setToasts((prev) => {
-      if (prev.some((t) => t.message === message)) {
-        return prev;
+    const current = toastsRef.current;
+    if (current.some((t) => t.message === message)) {
+      return;
+    }
+    playMechanicalClick();
+    const id = Math.random().toString(36).substring(2, 9);
+    const duration = options?.duration ?? DEFAULT_DURATION;
+    remainingRef.current.set(id, duration);
+    const newToast: Toast = {
+      id,
+      message,
+      actionLabel: options?.actionLabel,
+      onAction: options?.onAction,
+      duration,
+      createdAt: Date.now(),
+    };
+    const next = [newToast, ...current].slice(0, MAX_STACK);
+    const activeIds = new Set(next.map((n) => n.id));
+    for (const existing of current) {
+      if (!activeIds.has(existing.id)) {
+        const oldTimer = timeoutsRef.current.get(existing.id);
+        if (oldTimer) clearTimeout(oldTimer);
+        timeoutsRef.current.delete(existing.id);
+        remainingRef.current.delete(existing.id);
+        startedAtRef.current.delete(existing.id);
       }
-      playMechanicalClick();
-      const id = Math.random().toString(36).substring(2, 9);
-      const duration = options?.duration ?? DEFAULT_DURATION;
-      remainingRef.current.set(id, duration);
-      const newToast: Toast = {
-        id,
-        message,
-        actionLabel: options?.actionLabel,
-        onAction: options?.onAction,
-        duration,
-        createdAt: Date.now(),
-      };
-      const next = [newToast, ...prev].slice(0, MAX_STACK);
-      // Clean up refs for evicted toasts
-      const activeIds = new Set(next.map((n) => n.id));
-      for (const existing of prev) {
-        if (!activeIds.has(existing.id)) {
-          const oldTimer = timeoutsRef.current.get(existing.id);
-          if (oldTimer) clearTimeout(oldTimer);
-          timeoutsRef.current.delete(existing.id);
-          remainingRef.current.delete(existing.id);
-          startedAtRef.current.delete(existing.id);
-        }
-      }
-      return next;
-    });
+    }
+    toastsRef.current = next;
+    setToasts(next);
   }, []);
 
   useEffect(() => {

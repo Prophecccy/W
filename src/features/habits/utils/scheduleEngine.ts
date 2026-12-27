@@ -237,15 +237,17 @@ export function getNextDueDate(habit: Habit, userResetTime?: string): string | n
 export function getScheduledDaysInRange(
   habit: Habit,
   startDate: string,
-  endDate: string
+  endDate: string,
+  weeklyResetDay: number = 1
 ): string[] {
   const result: string[] = [];
   const current = new Date(startDate + "T12:00:00");
   const end = new Date(endDate + "T12:00:00");
+  const statelessHabit: Habit = { ...habit, lastCompletedDate: null };
 
   while (current <= end) {
     const dateStr = formatDate(current);
-    if (isHabitScheduledToday(habit, dateStr)) {
+    if (isHabitScheduledToday(statelessHabit, dateStr, weeklyResetDay)) {
       result.push(dateStr);
     }
     current.setDate(current.getDate() + 1);

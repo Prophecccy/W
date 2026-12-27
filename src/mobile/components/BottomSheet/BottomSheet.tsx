@@ -34,29 +34,61 @@ export function BottomSheet({
   const dragY = useMotionValue(0);
   const backdropOpacity = useTransform(dragY, [0, 320], [1, 0]);
   const prevFocusRef = useRef<HTMLElement | null>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
-    if (isOpen) {
-      dragY.set(0);
-      prevFocusRef.current = document.activeElement as HTMLElement | null;
-      playSubtleThud();
-      const handleKeyDown = (e: KeyboardEvent) => {
-        if (e.key === "Escape") {
+    if (!isOpen) return;
+    dragY.set(0);
+    prevFocusRef.current = document.activeElement as HTMLElement | null;
+    playSubtleThud();
+
+    const focusTimer = requestAnimationFrame(() => {
+      const card = cardRef.current;
+      if (card && !card.contains(document.activeElement)) {
+        const focusables = card.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        );
+        focusables[0]?.focus();
+      }
+    });
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        playMechanicalClick();
+        onCloseRef.current();
+      } else if (e.key === "Tab" && cardRef.current) {
+        const focusables = Array.from(
+          cardRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter((el) => el.offsetParent !== null);
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
           e.preventDefault();
-          playMechanicalClick();
-          onClose();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
         }
-      };
-      window.addEventListener("keydown", handleKeyDown);
-      return () => {
-        window.removeEventListener("keydown", handleKeyDown);
-        const prev = prevFocusRef.current;
-        if (prev && typeof prev.focus === "function" && document.contains(prev)) {
-          requestAnimationFrame(() => prev.focus());
-        }
-      };
-    }
-  }, [isOpen, onClose, dragY]);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      cancelAnimationFrame(focusTimer);
+      window.removeEventListener("keydown", handleKeyDown);
+      const prev = prevFocusRef.current;
+      if (prev && typeof prev.focus === "function" && document.contains(prev)) {
+        requestAnimationFrame(() => prev.focus());
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
 
   const handleDragEnd = (_: any, info: PanInfo) => {
     if (info.offset.y > 90 || info.velocity.y > 400) {
@@ -93,6 +125,7 @@ export function BottomSheet({
             }}
           />
           <motion.div
+            ref={cardRef}
             className="bottom-sheet__card"
             style={{ maxHeight, y: dragY }}
             initial={{ y: "100%" }}

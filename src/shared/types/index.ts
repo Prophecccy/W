@@ -19,6 +19,8 @@ export interface Settings {
   voiceTranscriptionMode?: "local" | "groq";
   localWhisperModel?: LocalWhisperModelTier;
   groqApiKey?: string;
+  googleTasksInboxEnabled?: boolean;
+  updatedAt?: number;
 }
 
 export type LocalWhisperModelTier = "tiny" | "base" | "distil-small" | "small" | "turbo";

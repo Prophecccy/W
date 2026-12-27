@@ -401,8 +401,8 @@ export const MANUAL_CHAPTERS: ManualChapter[] = [
     title: "Todos Matrix & Tactical Tasks",
     shortTitle: "Todos Architecture",
     iconName: "CheckSquare",
-    summary: "Master normal todos, numbered multi-step incremental tasks, priority tiers (P1-P4), and the floating quick todo creator.",
-    keywords: ["todos", "tasks", "numbered", "incremental", "priority", "p1", "quick todo", "todo-creator"],
+    summary: "Master normal todos, numbered multi-step incremental tasks, start/deadline scheduling, custom accent colors, and the floating quick todo creator.",
+    keywords: ["todos", "tasks", "numbered", "incremental", "deadline", "start date", "color", "quick todo", "todo-creator"],
     sections: [
       {
         id: "todo-types",
@@ -428,15 +428,14 @@ export const MANUAL_CHAPTERS: ManualChapter[] = [
         ]
       },
       {
-        id: "priority-tiers",
-        title: "Priority Hierarchy (P1 to P4)",
-        tag: "PRIORITIZATION",
+        id: "todo-scheduling-color",
+        title: "Start Dates, Deadlines & Custom Colors",
+        tag: "SCHEDULING",
         content: [
-          "Every todo can be assigned a military-style priority tier:",
-          "• [ P1 CRITICAL ] (Crimson): Non-negotiable priorities for today. If not done, your day was a failure.",
-          "• [ P2 HIGH ] (Amber): Important strategic initiatives that move the needle.",
-          "• [ P3 MEDIUM ] (Blue/Accent): Routine daily operations and tasks.",
-          "• [ P4 LOW ] (Muted Gray): Nice-to-have backlog items or casual ideas."
+          "Todos focus strictly on clear scheduling and visual customization — no priority tiers:",
+          "• Start Date: Keep future tasks hidden until their activation date arrives.",
+          "• Deadline: Assign a target date (and choose whether expired tasks keep showing or disappear).",
+          "• Custom Accent Color: Pick any color you like for each todo card and desktop Sticky Note."
         ]
       },
       {
@@ -445,13 +444,13 @@ export const MANUAL_CHAPTERS: ManualChapter[] = [
         tag: "FAST CAPTURE",
         content: [
           "You never need to interrupt your focus or switch app windows to capture a fleeting thought or sudden assignment.",
-          "Press Ctrl+N (or click the '[ + TODO ]' button on the Desktop Widget) from anywhere on your PC. A lightweight, floating, centered quick-creator dialog spawns instantly. Type your task, select priority, hit Enter, and the task immediately syncs to your database while the window auto-closes."
+          "Press Ctrl+N (or click the '[ + TODO ]' button on the Desktop Widget) from anywhere on your PC. A lightweight, floating, centered quick-creator dialog spawns instantly. Type your task, hit Enter, and the task immediately syncs to your database while the window auto-closes."
         ],
         callouts: [
           {
             type: "tip",
             title: "NATURAL LANGUAGE CAPTURE (CTRL + K)",
-            text: "You can also type 'new todo [task] [date] [priority]' directly in the Command Palette (Ctrl+K) to create tasks with dates and priorities without opening any dialogs."
+            text: "You can also type 'new todo [task] [date]' directly in the Command Palette (Ctrl+K) to create tasks with deadlines without opening any dialogs."
           }
         ]
       }
@@ -650,11 +649,11 @@ export const MANUAL_CHAPTERS: ManualChapter[] = [
         subsections: [
           {
             title: "1. Creating Tasks (Todos) on the Fly",
-            description: "Quickly schedule tasks with natural language dates and priority tags. The engine automatically extracts titles, relative deadlines, and urgency levels:",
+            description: "Quickly schedule tasks with natural language dates. The engine automatically extracts titles and relative deadlines:",
             bulletPoints: [
-              "'new todo Buy groceries tomorrow urgent' → Schedules task for tomorrow with high priority (crimson #ff4d4d accent)",
+              "'new todo Buy groceries tomorrow' → Schedules task for tomorrow",
               "'add task Submit quarterly taxes by friday' → Automatically resolves the date to the upcoming Friday",
-              "'todo Review pull request in 3 days p1' → Schedules task 3 days out with priority 1",
+              "'todo Review pull request in 3 days' → Schedules task 3 days out",
               "'remind me to Call bank' → Creates a standard task with no deadline"
             ]
           },
@@ -681,7 +680,6 @@ export const MANUAL_CHAPTERS: ManualChapter[] = [
             description: "Natural English modifiers recognized across all commands:",
             bulletPoints: [
               "Relative Dates: today, tonight, tomorrow, in X days, by [monday-sunday], on [day]",
-              "Priorities: urgent, critical, high priority, p1 (tags with crimson #ff4d4d accent)",
               "Recurrences: daily, weekly, every day, each week, every week"
             ]
           }

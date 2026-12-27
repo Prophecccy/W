@@ -42,6 +42,7 @@ interface TodoCardProps {
   onToggleExpand?: () => void;
   expanded?: boolean;
   dailyResetTime?: string;
+  disableSwipe?: boolean;
 }
 
 const DEADZONE_PX = 12;
@@ -56,6 +57,7 @@ export function TodoCard({
   onToggleExpand,
   expanded,
   dailyResetTime,
+  disableSwipe = false,
 }: TodoCardProps) {
   const { isMobile } = useDeviceContext();
   const isGoal = hasSubTodos(todo);
@@ -387,6 +389,8 @@ export function TodoCard({
                       <button
                         key={step.id}
                         type="button"
+                        aria-pressed={step.completed}
+                        aria-disabled={isSeqLocked || isStrictUncheckLocked || undefined}
                         disabled={isCompleted || !onToggleSubTodo}
                         onClick={() => handleSubTodoClick(step)}
                         className={[
@@ -490,7 +494,7 @@ export function TodoCard({
     </motion.div>
   );
 
-  if (isMobile) {
+  if (isMobile && !disableSwipe) {
     return (
       <SwipeActionRow
         leftAction={

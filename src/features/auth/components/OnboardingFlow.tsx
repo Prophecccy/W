@@ -64,8 +64,9 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
     ) {
       return;
     }
+    if (!isTauri || !appWindow) return;
     try {
-      getCurrentWindow().startDragging();
+      appWindow.startDragging();
     } catch {
       // Ignore if not in desktop Tauri
     }

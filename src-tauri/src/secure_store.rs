@@ -247,6 +247,11 @@ pub async fn secure_store_get(
     }
     let label = window.label().to_string();
     tauri::async_runtime::spawn_blocking(move || {
+        // Hold VAULT_WRITE_LOCK while reading so concurrent atomic rename writes
+        // cannot trigger Windows SharingViolation (EACCES).
+        let _guard = VAULT_WRITE_LOCK
+            .lock()
+            .map_err(|_| "Vault write lock is poisoned".to_string())?;
         let path = vault_file_path(&app, &key)?;
         if !path.exists() {
             return Ok(None);
@@ -618,6 +623,10 @@ pub async fn groq_get_key_status(
 ) -> Result<GroqKeyStatus, String> {
     require_main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
+        // Hold VAULT_WRITE_LOCK while reading so concurrent atomic rename writes cannot EACCES on Windows.
+        let _guard = VAULT_WRITE_LOCK
+            .lock()
+            .map_err(|_| "Vault write lock is poisoned".to_string())?;
         let safe_uid = sanitize_uid(&uid);
         let mut map = read_groq_map_internal(&app)?;
         let status = if let Some(key) = map.get(&safe_uid) {
@@ -669,6 +678,9 @@ pub async fn groq_test_key(
             let safe_uid = sanitize_uid(&uid);
             let app_clone = app.clone();
             tauri::async_runtime::spawn_blocking(move || {
+                let _guard = VAULT_WRITE_LOCK
+                    .lock()
+                    .map_err(|_| "Vault write lock is poisoned".to_string())?;
                 let mut map = read_groq_map_internal(&app_clone)?;
                 let found = map.remove(&safe_uid);
                 for val in map.values_mut() {
@@ -749,6 +761,9 @@ pub async fn groq_transcribe_audio(
     let safe_uid = sanitize_uid(&uid);
     let app_clone = app.clone();
     let mut api_key = tauri::async_runtime::spawn_blocking(move || {
+        let _guard = VAULT_WRITE_LOCK
+            .lock()
+            .map_err(|_| "Vault write lock is poisoned".to_string())?;
         let mut map = read_groq_map_internal(&app_clone)?;
         let found = map.remove(&safe_uid).unwrap_or_default();
         for val in map.values_mut() {

@@ -63,7 +63,7 @@ export function MobileNav({
           to={isLocked ? "#" : item.to}
           end={item.to === "/"}
           aria-disabled={isLocked || undefined}
-          aria-current={isLocked ? undefined : "page"}
+          {...(isLocked ? { "aria-current": undefined } : {})}
           title={isLocked ? `${item.label} (locked: 5/5 strikes reached)` : item.label}
           whileTap={isLocked ? undefined : { scale: 0.94 }}
           transition={SPRING_TACTILE}

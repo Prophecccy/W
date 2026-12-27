@@ -200,11 +200,16 @@ function schedulePipelineIdleDisposal(): void {
   }
 }
 
+const MAX_AUDIO_BLOB_BYTES = 100 * 1024 * 1024;
+
 /**
  * Resamples and converts an audio Blob to a 16kHz mono Float32Array.
  */
 export async function decodeAudioBlob(blob: Blob, signal?: AbortSignal): Promise<Float32Array> {
   throwIfAborted(signal);
+  if (blob.size > MAX_AUDIO_BLOB_BYTES) {
+    throw new Error("Audio recording exceeds the maximum allowed size (100 MB).");
+  }
   const arrayBuffer = await raceWithAbort(blob.arrayBuffer(), signal);
   throwIfAborted(signal);
   const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;

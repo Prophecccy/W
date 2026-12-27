@@ -82,9 +82,14 @@
   background: rgba(0, 0, 0, 0.75);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
-  z-index: 999;
+  z-index: calc(var(--z-sidebar, 900) - 1);
   animation: drawerBackdropFadeIn 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
   cursor: pointer;
+}
+
+body.low-graphics .sidebar-drawer-backdrop {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 @keyframes drawerBackdropFadeIn {

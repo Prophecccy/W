@@ -3,7 +3,3 @@
   flex-shrink: 0;
   overflow: visible;
 }
-
-.checkmark-draw--pulse {
-  will-change: transform;
-}

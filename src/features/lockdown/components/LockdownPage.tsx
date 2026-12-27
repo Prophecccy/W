@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Shield, ShieldOff, Check, X, Gamepad2, MessageCircle, MessageSquare, Tv, Globe, Lock, ShoppingBag, Newspaper, Cpu, Plus, Minus, ChevronDown
@@ -254,6 +254,13 @@ function getComplementaryColor(hex: string) {
   const rVal = parseInt(color.substring(0, 2), 16);
   const gVal = parseInt(color.substring(2, 4), 16);
   const bVal = parseInt(color.substring(4, 6), 16);
+
+  if (Number.isNaN(rVal) || Number.isNaN(gVal) || Number.isNaN(bVal)) {
+    return {
+      hsl: "var(--strike-red)",
+      rgb: "232, 115, 108"
+    };
+  }
 
   const r = rVal / 255;
   const g = gVal / 255;
@@ -568,12 +575,35 @@ export function LockdownPage() {
     );
   };
 
+  const saveScheduleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (saveScheduleTimerRef.current) clearTimeout(saveScheduleTimerRef.current);
+      if (activateTimerRef.current) clearTimeout(activateTimerRef.current);
+    };
+  }, []);
+
   const handleSaveSchedule = async () => {
     const cleanName = sanitizeText(scheduleName, 100);
-    if (!cleanName) return;
+    if (!cleanName || scheduleDays.length === 0 || scheduleStartTime === scheduleEndTime) {
+      if (scheduleDays.length === 0) emitLockdownToast("[ SELECT AT LEAST ONE DAY ]");
+      else if (scheduleStartTime === scheduleEndTime) emitLockdownToast("[ START AND END TIME MUST DIFFER ]");
+      return;
+    }
 
     // Combine preset items and custom items, sanitizing each item
-    const blocklist = Array.from(new Set([...scheduleApps, ...scheduleCustoms])).map((item) => sanitizeText(item, 100));
+    const blocklist = Array.from(new Set([...scheduleApps, ...scheduleCustoms]))
+      .map((item) => sanitizeText(item, 100))
+      .filter(Boolean);
+    if (blocklist.length === 0) {
+      emitLockdownToast("[ SELECT AT LEAST ONE APP OR PRESET ]");
+      return;
+    }
 
     const newSchedule = {
       id: typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -591,6 +621,7 @@ export function LockdownPage() {
     setSaveScheduleState("busy");
     try {
       await saveSchedules(nextSchedules);
+      if (!mountedRef.current) return;
       setSaveScheduleState("success");
       emitLockdownToast(`[ SCHEDULE SAVED: ${cleanName.toUpperCase()} ]`);
       // Reset form
@@ -601,13 +632,23 @@ export function LockdownPage() {
       setScheduleDays([1, 2, 3, 4, 5]);
       setScheduleApps([]);
       setScheduleCustoms([]);
+      setScheduleCustomInput("");
       setExpandedSchedulePresets(new Set());
-      setTimeout(() => setSaveScheduleState("idle"), 1200);
+      if (saveScheduleTimerRef.current) clearTimeout(saveScheduleTimerRef.current);
+      saveScheduleTimerRef.current = setTimeout(() => {
+        saveScheduleTimerRef.current = null;
+        if (mountedRef.current) setSaveScheduleState("idle");
+      }, 1200);
     } catch (err) {
       console.error("[LockdownPage] Failed to save schedule:", err);
+      if (!mountedRef.current) return;
       setSaveScheduleState("error");
       emitLockdownToast("[ ERROR: FAILED TO SAVE SCHEDULE ]");
-      setTimeout(() => setSaveScheduleState("idle"), 2000);
+      if (saveScheduleTimerRef.current) clearTimeout(saveScheduleTimerRef.current);
+      saveScheduleTimerRef.current = setTimeout(() => {
+        saveScheduleTimerRef.current = null;
+        if (mountedRef.current) setSaveScheduleState("idle");
+      }, 2000);
     }
   };
 
@@ -682,13 +723,23 @@ export function LockdownPage() {
     setActivateState("busy");
     try {
       await activate(blocklist, selectedDuration);
+      if (!mountedRef.current) return;
       setActivateState("success");
-      setTimeout(() => setActivateState("idle"), 1200);
+      if (activateTimerRef.current) clearTimeout(activateTimerRef.current);
+      activateTimerRef.current = setTimeout(() => {
+        activateTimerRef.current = null;
+        if (mountedRef.current) setActivateState("idle");
+      }, 1200);
     } catch (err) {
       console.error("[LockdownPage] Failed to activate lockdown:", err);
+      if (!mountedRef.current) return;
       setActivateState("error");
       emitLockdownToast("[ ERROR: FAILED TO ACTIVATE LOCKDOWN ]");
-      setTimeout(() => setActivateState("idle"), 2000);
+      if (activateTimerRef.current) clearTimeout(activateTimerRef.current);
+      activateTimerRef.current = setTimeout(() => {
+        activateTimerRef.current = null;
+        if (mountedRef.current) setActivateState("idle");
+      }, 2000);
     } finally {
       setIsSubmittingLockdown(false);
     }
@@ -1051,11 +1102,15 @@ export function LockdownPage() {
                       </div>
                     )}
 
-                    {(!scheduleName.trim() || (scheduleApps.length === 0 && scheduleCustoms.length === 0)) && (
+                    {(!sanitizeText(scheduleName, 100) || scheduleDays.length === 0 || scheduleStartTime === scheduleEndTime || (scheduleApps.length === 0 && scheduleCustoms.length === 0)) && (
                       <p className="t-meta lockdown-disabled-hint" style={{ marginBottom: "10px" }}>
-                        {!scheduleName.trim()
+                        {!sanitizeText(scheduleName, 100)
                           ? "Enter a schedule name to enable saving."
-                          : "Select at least one preset or add a custom app to enable saving."}
+                          : scheduleDays.length === 0
+                            ? "Select at least one repeat day."
+                            : scheduleStartTime === scheduleEndTime
+                              ? "Start and end time must be different."
+                              : "Select at least one preset or add a custom app to enable saving."}
                       </p>
                     )}
 
@@ -1067,7 +1122,12 @@ export function LockdownPage() {
                         successLabel="SAVED"
                         errorLabel="RETRY"
                         onClick={handleSaveSchedule}
-                        disabled={!scheduleName.trim() || (scheduleApps.length === 0 && scheduleCustoms.length === 0)}
+                        disabled={
+                          !sanitizeText(scheduleName, 100) ||
+                          scheduleDays.length === 0 ||
+                          scheduleStartTime === scheduleEndTime ||
+                          (scheduleApps.length === 0 && scheduleCustoms.length === 0)
+                        }
                       >
                         SAVE SCHEDULE
                       </ProgressActionButton>

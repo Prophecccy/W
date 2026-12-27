@@ -1,4 +1,4 @@
-import { useRef, useCallback } from "react";
+import { useRef, useCallback, useEffect } from "react";
 
 /**
  * Tactical Cursor-Tracking Spotlight Hook.
@@ -8,6 +8,15 @@ import { useRef, useCallback } from "react";
 export function useSpotlightBorder<T extends HTMLElement = HTMLDivElement>() {
   const rectRef = useRef<DOMRect | null>(null);
   const rafIdRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+    };
+  }, []);
 
   const handlePointerEnter = useCallback((e: React.PointerEvent<T>) => {
     rectRef.current = e.currentTarget.getBoundingClientRect();

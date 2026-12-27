@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Snowflake, Play, Pause } from "lucide-react";
 import {
@@ -24,9 +24,16 @@ export function ManualFreezeToggle() {
   const [toggling, setToggling] = useState(false);
   const [actionState, setActionState] = useState<ProgressActionState>("idle");
   const { showToast } = useToast();
+  const mountedRef = useRef(true);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
+    mountedRef.current = true;
     loadFreezeState();
+    return () => {
+      mountedRef.current = false;
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
   }, []);
 
   async function loadFreezeState() {
@@ -53,15 +60,25 @@ export function ManualFreezeToggle() {
         showToast("[ HABIT FREEZE ACTIVATED ]");
       }
       await loadFreezeState();
+      if (!mountedRef.current) return;
       setActionState("success");
-      window.setTimeout(() => setActionState("idle"), 900);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        if (mountedRef.current) setActionState("idle");
+      }, 900);
     } catch (err) {
       console.error("Failed to toggle freeze:", err);
+      if (!mountedRef.current) return;
       setActionState("error");
       showToast("[ FAILED TO UPDATE FREEZE STATE ]");
-      window.setTimeout(() => setActionState("idle"), 1600);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        if (mountedRef.current) setActionState("idle");
+      }, 1600);
     } finally {
-      setToggling(false);
+      if (mountedRef.current) setToggling(false);
     }
   }
 

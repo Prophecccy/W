@@ -146,6 +146,9 @@ static REGIONS: Mutex<Vec<StickyRect>> = Mutex::new(Vec::new());
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static POLLING_GENERATION: AtomicU64 = AtomicU64::new(0);
 static POLLING_THREAD: Mutex<Option<thread::JoinHandle<()>>> = Mutex::new(None);
+/// Monotonic sequence bumped on explicit interactive/drag transitions so the polling
+/// thread never overwrites a newer command after releasing INTERACTION_STATE.
+static STYLE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Single lock guarding drag_mode, is_ignoring, and click-through style transitions.
 static INTERACTION_STATE: Mutex<InteractionState> = Mutex::new(InteractionState {
@@ -301,16 +304,25 @@ fn start_polling(app_handle: tauri::AppHandle) -> Result<(), String> {
                         }
                     }
 
-                    if let Ok(mut state) = INTERACTION_STATE.lock() {
+                    let (should_ignore, seq) = if let Ok(mut state) = INTERACTION_STATE.lock() {
                         in_drag = state.drag_mode;
-                        let should_ignore = !over_note && !state.drag_mode;
+                        let ignore = !over_note && !state.drag_mode;
+                        state.is_ignoring = ignore;
+                        (ignore, STYLE_SEQ.load(Ordering::Acquire))
+                    } else {
+                        (!over_note && !in_drag, STYLE_SEQ.load(Ordering::Acquire))
+                    };
+
+                    // Never hold INTERACTION_STATE across Win32 calls (prevents cross-thread deadlocks).
+                    if STYLE_SEQ.load(Ordering::Acquire) == seq {
                         if let Ok(hwnd) = win.hwnd() {
                             let h = hwnd.0 as isize;
                             let currently_transparent = is_hwnd_click_through(h);
-                            if should_ignore != currently_transparent {
+                            if should_ignore != currently_transparent
+                                && STYLE_SEQ.load(Ordering::Acquire) == seq
+                            {
                                 set_click_through(h, should_ignore);
                             }
-                            state.is_ignoring = should_ignore;
                         }
                     }
                 }
@@ -386,26 +398,29 @@ pub fn start_sticky_hit_test(
 
     stop_polling();
 
-    // Configure WebView2 compositor styles once and initialize click-through under INTERACTION_STATE lock
-    if let Ok(mut state) = INTERACTION_STATE.lock() {
-        #[cfg(target_os = "windows")]
-        {
-            if let Ok(hwnd) = overlay.hwnd() {
-                let h = hwnd.0 as isize;
-                configure_sticky_styles(h);
-                set_click_through(h, true);
-            }
+    // Update shared state before issuing Win32 style calls so INTERACTION_STATE is never held across Win32.
+    {
+        if let Ok(mut state) = INTERACTION_STATE.lock() {
+            state.is_ignoring = true;
+            state.drag_mode = false;
+            state.drag_started_at = None;
+            state.drag_saw_button_down = false;
+            STYLE_SEQ.fetch_add(1, Ordering::Release);
         }
-        #[cfg(not(target_os = "windows"))]
-        overlay
-            .set_ignore_cursor_events(true)
-            .map_err(|e| format!("set_ignore_cursor_events failed: {e}"))?;
-
-        state.is_ignoring = true;
-        state.drag_mode = false;
-        state.drag_started_at = None;
-        state.drag_saw_button_down = false;
     }
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(hwnd) = overlay.hwnd() {
+            let h = hwnd.0 as isize;
+            configure_sticky_styles(h);
+            set_click_through(h, true);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    overlay
+        .set_ignore_cursor_events(true)
+        .map_err(|e| format!("set_ignore_cursor_events failed: {e}"))?;
 
     if let Ok(mut guard) = REGIONS.lock() {
         guard.clear();
@@ -473,12 +488,19 @@ pub fn force_sticky_interactive(
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     crate::require_window_label(&window, &["main", "sticky-overlay"])?;
-    let mut state = INTERACTION_STATE
-        .lock()
-        .map_err(|_| "INTERACTION_STATE mutex is poisoned".to_string())?;
+    let was_ignoring = {
+        let mut state = INTERACTION_STATE
+            .lock()
+            .map_err(|_| "INTERACTION_STATE mutex is poisoned".to_string())?;
+        let prev = state.is_ignoring;
+        state.is_ignoring = false;
+        STYLE_SEQ.fetch_add(1, Ordering::Release);
+        prev
+    };
     if let Some(overlay) = app.get_webview_window("sticky-overlay") {
         #[cfg(target_os = "windows")]
         {
+            let _ = was_ignoring;
             if let Ok(hwnd) = overlay.hwnd() {
                 let h = hwnd.0 as isize;
                 if is_hwnd_click_through(h) {
@@ -487,12 +509,11 @@ pub fn force_sticky_interactive(
             }
         }
         #[cfg(not(target_os = "windows"))]
-        if state.is_ignoring {
+        if was_ignoring {
             overlay
                 .set_ignore_cursor_events(false)
                 .map_err(|e| format!("force interactive failed: {e}"))?;
         }
-        state.is_ignoring = false;
     }
     Ok(())
 }
@@ -506,23 +527,32 @@ pub fn set_sticky_drag_mode(
     dragging: bool,
 ) -> Result<(), String> {
     crate::require_window_label(&window, &["main", "sticky-overlay"])?;
-    let mut state = INTERACTION_STATE
-        .lock()
-        .map_err(|_| "INTERACTION_STATE mutex is poisoned".to_string())?;
+    {
+        let mut state = INTERACTION_STATE
+            .lock()
+            .map_err(|_| "INTERACTION_STATE mutex is poisoned".to_string())?;
 
-    state.drag_mode = dragging;
-    if dragging {
-        state.drag_started_at = Some(Instant::now());
-        #[cfg(target_os = "windows")]
-        {
-            use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
-            state.drag_saw_button_down = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 };
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
+        state.drag_mode = dragging;
+        if dragging {
+            state.drag_started_at = Some(Instant::now());
+            #[cfg(target_os = "windows")]
+            {
+                use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+                state.drag_saw_button_down = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 };
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                state.drag_saw_button_down = false;
+            }
+            state.is_ignoring = false;
+        } else {
+            state.drag_started_at = None;
             state.drag_saw_button_down = false;
         }
+        STYLE_SEQ.fetch_add(1, Ordering::Release);
+    }
 
+    if dragging {
         if let Some(overlay) = app.get_webview_window("sticky-overlay") {
             #[cfg(target_os = "windows")]
             {
@@ -535,11 +565,7 @@ pub fn set_sticky_drag_mode(
             }
             #[cfg(not(target_os = "windows"))]
             let _ = overlay.set_ignore_cursor_events(false);
-            state.is_ignoring = false;
         }
-    } else {
-        state.drag_started_at = None;
-        state.drag_saw_button_down = false;
     }
 
     Ok(())

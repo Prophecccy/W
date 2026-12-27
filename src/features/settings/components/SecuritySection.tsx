@@ -279,19 +279,32 @@ export function SecuritySection() {
         setVaultEnvelope(pendingCreds.envelope);
         setIsUnlocked(true);
         if (driveLinked) {
-          reuploadDriveStateNow().catch(() => {});
+          try {
+            await reuploadDriveStateNow({ throwOnError: true });
+          } catch (syncErr) {
+            console.warn("[SecuritySection] Vault envelope upload failed after setup:", syncErr);
+            showToast("[ VAULT ENABLED LOCALLY — DRIVE SYNC PENDING ]");
+          }
         }
         showToast("[ VAULT PROTECTION ENABLED ]");
       } else {
         saveStoredVaultEnvelope(uid, pendingCreds.envelope);
         setVaultEnvelope(pendingCreds.envelope);
+        let syncOk = true;
         if (driveLinked) {
-          reuploadDriveStateNow().catch(() => {});
+          try {
+            await reuploadDriveStateNow({ throwOnError: true });
+          } catch (syncErr) {
+            syncOk = false;
+            console.warn("[SecuritySection] Rotated vault envelope upload failed:", syncErr);
+          }
         }
         showToast(
-          pendingCreds.purpose === "rotate-passphrase"
-            ? "[ PASSPHRASE ROTATED ]"
-            : "[ RECOVERY KEY ROTATED ]"
+          syncOk
+            ? pendingCreds.purpose === "rotate-passphrase"
+              ? "[ PASSPHRASE ROTATED ]"
+              : "[ RECOVERY KEY ROTATED ]"
+            : "[ ROTATED LOCALLY — DRIVE SYNC FAILED, RETRY SYNC ]"
         );
       }
 
@@ -355,7 +368,12 @@ export function SecuritySection() {
       await clearPersistedVaultDek();
       resetEncryptionPolicy(uid, true);
       if (driveLinked) {
-        reuploadDriveStateNow().catch(() => {});
+        try {
+          await reuploadDriveStateNow({ throwOnError: true });
+        } catch (syncErr) {
+          console.warn("[SecuritySection] Failed to sync disabled vault policy to Drive:", syncErr);
+          showToast("[ VAULT DISABLED LOCALLY — DRIVE SYNC PENDING ]");
+        }
       }
       setPolicy(getEncryptionPolicy(uid));
       setVaultEnvelope(null);
@@ -401,12 +419,19 @@ export function SecuritySection() {
             : "Downgrading local Daily Notes to AES-256-GCM v2..."
         );
         const res = await migrateLocalNotesEncryption(nextValue);
+        if (res.skippedCount > 0) {
+          setSurfaceError(
+            `${res.skippedCount} unreadable note(s) could not be migrated and were left unchanged.`
+          );
+          showToast(`[ NOTES MIGRATED (${res.migratedCount}), ${res.skippedCount} SKIPPED ]`);
+        } else {
+          showToast(
+            nextValue
+              ? `[ LOCAL NOTES UPGRADED (${res.migratedCount}) ]`
+              : `[ LOCAL NOTES SET TO V2 (${res.migratedCount}) ]`
+          );
+        }
         updateEncryptionPolicy(uid, { localNotesDualLayer: nextValue });
-        showToast(
-          nextValue
-            ? `[ LOCAL NOTES UPGRADED (${res.migratedCount}) ]`
-            : `[ LOCAL NOTES SET TO V2 (${res.migratedCount}) ]`
-        );
       } else if (key === "driveStateEncrypted") {
         if (!driveLinked) {
           throw new Error("Connect Google Drive first before changing Drive State encryption.");
@@ -421,6 +446,7 @@ export function SecuritySection() {
         try {
           await reuploadDriveStateNow({
             purgeRevisions: nextValue ? policy.purgePlaintextDriveRevisions : false,
+            throwOnError: true,
           });
         } catch (err) {
           updateEncryptionPolicy(uid, { driveStateEncrypted: prev });
@@ -454,7 +480,10 @@ export function SecuritySection() {
         }
         updateEncryptionPolicy(uid, { driveNotesEncrypted: nextValue });
         if (driveLinked) {
-          await reuploadDriveStateNow().catch(() => {});
+          await reuploadDriveStateNow({ throwOnError: true }).catch((syncErr) => {
+            console.warn("[SecuritySection] Policy metadata sync after Drive notes toggle failed:", syncErr);
+            showToast("[ DRIVE NOTES MIGRATED — STATE SYNC PENDING ]");
+          });
         }
         showToast(
           nextValue

@@ -2,6 +2,8 @@ import { useState, useEffect, type ReactNode } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { getHistory, undoAction, purgeOldEntries } from "../../services/undoService";
 import { UndoAction } from "../../services/undoTypes";
+import { getToday } from "../../../../shared/utils/dateUtils";
+import { useUserStore } from "../../../../shared/stores/userStore";
 import { useToast } from "../../../../shared/components/Toast/Toast";
 import { useAuthContext } from "../../../auth/context";
 import { SkeletonCard } from "../../../../shared/components/Skeleton/Skeleton";
@@ -37,6 +39,8 @@ const NON_UNDOABLE = new Set(["strike_added"]);
 export function UndoHistory() {
   const { showToast } = useToast();
   const { user } = useAuthContext();
+  const { userDoc } = useUserStore();
+  const todayStr = getToday(undefined, userDoc?.settings?.dailyResetTime);
   const [actions, setActions] = useState<UndoAction[]>([]);
   const [loading, setLoading] = useState(true);
   const [undoing, setUndoing] = useState<string | null>(null);
@@ -114,6 +118,14 @@ export function UndoHistory() {
                   <AnimatePresence mode="popLayout" initial={false}>
                     {dayActions.map((action) => {
                       const isLockedStrike = NON_UNDOABLE.has(action.type);
+                      const actionDate =
+                        typeof action.reverseData?.date === "string"
+                          ? action.reverseData.date
+                          : undefined;
+                      const isPastHabitAction =
+                        (action.type === "habit_complete" || action.type === "habit_uncomplete") &&
+                        Boolean(actionDate && actionDate !== todayStr);
+                      const isNonUndoable = isLockedStrike || isPastHabitAction;
                       const rowContent = (
                         <div className="undo-entry">
                           <div className="undo-entry__icon">
@@ -123,13 +135,17 @@ export function UndoHistory() {
                             <span className="t-body">{action.description}</span>
                             <span className="t-meta">{formatTime(action.timestamp)}</span>
                           </div>
-                          {isLockedStrike ? (
+                          {isNonUndoable ? (
                             <span
                               className="undo-entry__locked t-meta"
-                              title="Strikes are enforced by Discipline rules and cannot be undone here. Resolve them via Discipline or Freeze Protocol."
+                              title={
+                                isPastHabitAction
+                                  ? `Completed on ${actionDate}; past-day habit completions cannot be undone safely here.`
+                                  : "Strikes are enforced by Discipline rules and cannot be undone here. Resolve them via Discipline or Freeze Protocol."
+                              }
                             >
                               <Lock size={10} aria-hidden="true" />
-                              <span>LOCKED</span>
+                              <span>{isPastHabitAction ? "PAST DAY" : "LOCKED"}</span>
                             </span>
                           ) : (
                             <ProgressActionButton
@@ -155,7 +171,7 @@ export function UndoHistory() {
                           animate="animate"
                           exit="exit"
                         >
-                          {isLockedStrike ? (
+                          {isNonUndoable ? (
                             rowContent
                           ) : (
                             <SwipeActionRow

@@ -12,7 +12,7 @@ import {
 } from "../services/positionStore";
 import {
   completeTodo,
-  incrementNumberedTodo,
+  stepIncrementNumberedTodo,
   completeNumberedTodoFull,
   toggleSubTodo,
 } from "../../todos/services/todoService";
@@ -269,11 +269,17 @@ export function StickyCanvas() {
         } else {
           // Target monitor disconnected: provide safe fallback on primary monitor without overwriting disk
           newFallbacks.add(todo.id);
-          const primLogicalWidth = Math.round(primary.size.width / (primary.scaleFactor || 1));
-          const primLogicalHeight = Math.round(primary.size.height / (primary.scaleFactor || 1));
+          const primOriginX = Math.round((primary.position.x - winPos.x) / dpr);
+          const primOriginY = Math.round((primary.position.y - winPos.y) / dpr);
+          const primLogicalWidth = Math.round(primary.size.width / dpr);
+          const primLogicalHeight = Math.round(primary.size.height / dpr);
 
-          const fallbackX = Math.max(30, Math.min(p.relativeX ?? p.x, primLogicalWidth - 320));
-          const fallbackY = Math.max(30, Math.min(p.relativeY ?? p.y, primLogicalHeight - 220));
+          const maxFallbackX = primOriginX + Math.max(30, primLogicalWidth - 320);
+          const maxFallbackY = primOriginY + Math.max(30, primLogicalHeight - 220);
+          const rawX = p.relativeX ?? p.x;
+          const rawY = p.relativeY ?? p.y;
+          const fallbackX = Math.max(primOriginX + 30, Math.min(primOriginX + rawX, maxFallbackX));
+          const fallbackY = Math.max(primOriginY + 30, Math.min(primOriginY + rawY, maxFallbackY));
 
           newEff[todo.id] = { x: fallbackX, y: fallbackY };
           console.log(`[StickyCanvas] Displaying fallback on primary for note ${todo.title} (${todo.id}): (${fallbackX}, ${fallbackY})`);
@@ -291,29 +297,37 @@ export function StickyCanvas() {
     computeEffectivePositions();
   }, [computeEffectivePositions]);
 
+  const computeEffectivePositionsRef = useRef(computeEffectivePositions);
+  computeEffectivePositionsRef.current = computeEffectivePositions;
+
   // Listen for monitor hardware topology changes (connect/disconnect)
   useEffect(() => {
     if (!isTauri()) return;
     let unlisten: (() => void) | null = null;
+    let monitorTimer: ReturnType<typeof setTimeout> | null = null;
     let active = true;
 
     import("@tauri-apps/api/event").then(({ listen }) => {
       listen("w://monitors-changed", () => {
         if (!active) return;
         console.log("[StickyCanvas] Received w://monitors-changed. Re-evaluating note placements...");
-        setTimeout(() => {
-          if (active) computeEffectivePositions();
+        if (monitorTimer) clearTimeout(monitorTimer);
+        monitorTimer = setTimeout(() => {
+          monitorTimer = null;
+          if (active) computeEffectivePositionsRef.current();
         }, 300);
       }).then((u) => {
-        unlisten = u;
+        if (active) unlisten = u;
+        else u();
       });
     }).catch((err) => console.error("Failed to listen for monitors-changed:", err));
 
     return () => {
       active = false;
+      if (monitorTimer) clearTimeout(monitorTimer);
       if (unlisten) unlisten();
     };
-  }, [computeEffectivePositions]);
+  }, []);
 
   // Update sticky note bounding boxes whenever notes or positions change
   const triggerUpdateRegions = useCallback(() => {
@@ -378,10 +392,14 @@ export function StickyCanvas() {
         try {
           const { getCurrentWindow } = await import("@tauri-apps/api/window");
           const win = getCurrentWindow();
-          const unsub = await win.onScaleChanged(() => {
+          const unsub = await win.onScaleChanged(async () => {
             if (active) {
-              console.log("[StickyCanvas] Scale factor changed. Reloading window...");
-              window.location.reload();
+              console.log("[StickyCanvas] Scale factor changed. Flushing and reloading window...");
+              try {
+                const { flushPendingCompletions } = await import("../../todos/services/todoService");
+                await flushPendingCompletions();
+              } catch {}
+              if (active) window.location.reload();
             }
           });
           return unsub;
@@ -448,7 +466,11 @@ export function StickyCanvas() {
           setEffectivePositions((prev) => ({ ...prev, [todoId]: pos }));
 
           if (oldMonitor && newMonitor && oldMonitor.name !== newMonitor.name) {
-            console.log(`[StickyCanvas] Note moved to new monitor: ${oldMonitor.name} -> ${newMonitor.name}. Reloading...`);
+            console.log(`[StickyCanvas] Note moved to new monitor: ${oldMonitor.name} -> ${newMonitor.name}. Flushing and reloading...`);
+            try {
+              const { flushPendingCompletions } = await import("../../todos/services/todoService");
+              await flushPendingCompletions();
+            } catch {}
             window.location.reload();
           }
         } catch (err) {
@@ -479,19 +501,10 @@ export function StickyCanvas() {
 
   const handleIncrement = useCallback(
     async (todoId: string) => {
-      const todo = todosRef.current.find((t) => t.id === todoId);
-      if (!todo || !todo.numbered) return;
-      const nextCurrent = todo.numbered.current + 1;
-      const updatedTodo = {
-        ...todo,
-        numbered: { ...todo.numbered, current: nextCurrent },
-      };
       try {
-        if (nextCurrent >= todo.numbered.target) {
-          await completeNumberedTodoFull(todoId, todo);
+        const res = await stepIncrementNumberedTodo(todoId);
+        if (res?.completed) {
           removePositionLocal(todoId);
-        } else {
-          await incrementNumberedTodo(todoId, updatedTodo);
         }
       } catch (e) {
         console.error("Failed to increment todo from sticky:", e);

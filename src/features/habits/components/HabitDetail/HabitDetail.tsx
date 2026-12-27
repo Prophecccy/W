@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { motion } from "framer-motion";
 import { Habit, HabitLog, HabitGroup } from "../../types";
 import { getLogRange } from "../../services/logService";
@@ -67,6 +67,15 @@ export function HabitDetail({
   const [saveState, setSaveState] = useState<ProgressActionState>("idle");
   const [undoState, setUndoState] = useState<ProgressActionState>("idle");
   const [selectedHeatmapDate, setSelectedHeatmapDate] = useState<string | null>(null);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (propGroups) {
@@ -93,25 +102,38 @@ export function HabitDetail({
   const past28Days = subtractDays(today, 27);
 
   useEffect(() => {
+    let active = true;
     async function loadLogs() {
       try {
         const data = await getLogRange(past28Days, today);
-        setLogs(data);
+        if (active) setLogs(data);
       } catch (err) {
         console.error("Failed to load habit details", err);
       }
     }
     loadLogs();
+    return () => { active = false; };
   }, [habit.id, today, past28Days]);
 
   // Generate trailing 28 days layout for Heatmap (7 days x 4 weeks)
   const heatmapCells = useMemo(() => {
     const weeklyResetDay = userDoc?.settings?.weeklyResetDay ?? 1;
+    const completedDatesDesc =
+      habit.period === "interval"
+        ? logs
+            .filter((l) => l.habits?.[habit.id]?.completed)
+            .map((l) => l.date)
+            .sort((a, b) => (a > b ? -1 : 1))
+        : [];
     const cells = [];
     for (let i = 27; i >= 0; i--) {
       const d = subtractDays(today, i);
       const dayLog = logs.find((l) => l.date === d);
-      const isScheduled = isHabitScheduledToday(habit, d, weeklyResetDay);
+      const historicalHabit: Habit =
+        habit.period === "interval"
+          ? { ...habit, lastCompletedDate: completedDatesDesc.find((cd) => cd < d) ?? null }
+          : { ...habit, lastCompletedDate: null };
+      const isScheduled = isHabitScheduledToday(historicalHabit, d, weeklyResetDay);
       const entry = dayLog?.habits?.[habit.id];
       const hasActivity = Boolean(
         entry && ((entry.completions?.length ?? 0) > 0 || (entry.value ?? 0) > 0)
@@ -119,7 +141,12 @@ export function HabitDetail({
       let isCompleted = false;
       if (habit.type === "limiter") {
         if (isScheduled) {
-          isCompleted = entry ? entry.value <= entry.target : true;
+          if (habit.period === "weekly" || habit.period === "monthly" || habit.period === "interval") {
+            const target = habit.metric?.targetValue ?? entry?.target;
+            isCompleted = target === undefined ? true : (entry?.value ?? 0) <= target;
+          } else {
+            isCompleted = entry ? entry.value <= entry.target : true;
+          }
         }
       } else if (habit.period === "weekly" || habit.period === "monthly" || habit.period === "interval") {
         isCompleted = Boolean(entry?.completed || hasActivity);
@@ -182,10 +209,19 @@ export function HabitDetail({
 
   async function handleSave() {
     if (!hasChanges || isSaving) return;
+    const trimmedTitle = title.trim();
+    if (!trimmedTitle) {
+      showToast("[ HABIT NAME CANNOT BE EMPTY ]");
+      setSaveState("error");
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = setTimeout(() => setSaveState("idle"), 1400);
+      return;
+    }
     if (durationType === "endpoint" && (!endDate || endDate < habitStartDate)) {
       showToast("[ END DATE MUST BE ON OR AFTER START DATE ]");
       setSaveState("error");
-      window.setTimeout(() => setSaveState("idle"), 1400);
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = setTimeout(() => setSaveState("idle"), 1400);
       return;
     }
 
@@ -208,7 +244,8 @@ export function HabitDetail({
           showToast(groupErr?.message ? `[ ${groupErr.message.toUpperCase()} ]` : "[ GROUP CREATION FAILED ]");
           setSaveState("error");
           setIsSaving(false);
-          window.setTimeout(() => setSaveState("idle"), 1400);
+          if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = setTimeout(() => setSaveState("idle"), 1400);
           return;
         }
       }
@@ -220,27 +257,30 @@ export function HabitDetail({
 
       const updated: Habit = {
         ...habit,
-        title,
+        title: trimmedTitle,
         description: desc,
         group: finalGroupId,
         duration: nextDuration,
       };
       await updateHabit(habit.id, {
-        title,
+        title: trimmedTitle,
         description: desc,
         group: finalGroupId,
         duration: nextDuration,
       });
+      setTitle(trimmedTitle);
       onUpdate(updated);
       playMechanicalClick();
       setSaveState("success");
       showToast("[ HABIT UPDATED ]");
-      window.setTimeout(() => setSaveState("idle"), 1100);
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = setTimeout(() => setSaveState("idle"), 1100);
     } catch (err) {
       console.error("Failed to update habit:", err);
       setSaveState("error");
       showToast("[ FAILED TO SAVE ]");
-      window.setTimeout(() => setSaveState("idle"), 1500);
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = setTimeout(() => setSaveState("idle"), 1500);
     } finally {
       setIsSaving(false);
     }
@@ -267,7 +307,8 @@ export function HabitDetail({
       console.error("Failed to undo habit completion in detail modal:", err);
       setUndoState("error");
       showToast("[ FAILED TO UNDO ]");
-      window.setTimeout(() => setUndoState("idle"), 1400);
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = setTimeout(() => setUndoState("idle"), 1400);
     } finally {
       setIsSaving(false);
     }

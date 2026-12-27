@@ -217,9 +217,11 @@ export function DailyNote({ initialNote, dailyResetTime, date }: DailyNoteProps)
 
   // Determine initial sync status from IndexedDB record on boot
   useEffect(() => {
+    let active = true;
     async function checkInitialStatus() {
       try {
         const record = await getLocalNoteRecord(today);
+        if (!active) return;
         if (record) {
           if (!navigator.onLine && record.sync_pending) {
             setSyncStatus("offline");
@@ -236,6 +238,7 @@ export function DailyNote({ initialNote, dailyResetTime, date }: DailyNoteProps)
       }
     }
     checkInitialStatus();
+    return () => { active = false; };
   }, [today]);
 
   // Event-driven state updates to match IndexedDB / background worker

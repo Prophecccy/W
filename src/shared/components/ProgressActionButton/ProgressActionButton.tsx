@@ -48,12 +48,21 @@ export function ProgressActionButton({
   const isBusy = state === "busy";
   const isSuccess = state === "success";
   const isError = state === "error";
+  const lowGraphics =
+    typeof document !== "undefined" && document.body.classList.contains("low-graphics");
+  const swapVariants = lowGraphics
+    ? {
+        initial: { opacity: 0 },
+        animate: { opacity: 1, transition: { duration: 0.08 } },
+        exit: { opacity: 0, transition: { duration: 0.06 } },
+      }
+    : ICON_BLUR_SWAP_VARIANTS;
 
   return (
     <motion.button
       type={type}
       title={title}
-      aria-label={ariaLabel}
+      aria-label={isBusy || isSuccess || isError ? undefined : ariaLabel}
       aria-describedby={ariaDescribedBy}
       aria-busy={isBusy || undefined}
       disabled={disabled || isBusy}
@@ -64,7 +73,11 @@ export function ProgressActionButton({
     >
       {isBusy && isDeterminate && (
         <motion.span
-          aria-hidden="true"
+          role="progressbar"
+          aria-valuenow={Math.round(clamped)}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-label={ariaLabel || "Action progress"}
           className="progress-action-btn__bar"
           initial={false}
           animate={{ scaleX: clamped / 100 }}
@@ -76,7 +89,7 @@ export function ProgressActionButton({
           {isBusy ? (
             <motion.span
               key="busy"
-              variants={ICON_BLUR_SWAP_VARIANTS}
+              variants={swapVariants}
               initial="initial"
               animate="animate"
               exit="exit"
@@ -88,7 +101,7 @@ export function ProgressActionButton({
           ) : isSuccess ? (
             <motion.span
               key="success"
-              variants={ICON_BLUR_SWAP_VARIANTS}
+              variants={swapVariants}
               initial="initial"
               animate="animate"
               exit="exit"
@@ -100,7 +113,7 @@ export function ProgressActionButton({
           ) : isError ? (
             <motion.span
               key="error"
-              variants={ICON_BLUR_SWAP_VARIANTS}
+              variants={swapVariants}
               initial="initial"
               animate="animate"
               exit="exit"
@@ -111,7 +124,7 @@ export function ProgressActionButton({
           ) : (
             <motion.span
               key="idle"
-              variants={ICON_BLUR_SWAP_VARIANTS}
+              variants={swapVariants}
               initial="initial"
               animate="animate"
               exit="exit"

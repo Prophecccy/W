@@ -145,18 +145,29 @@ export function QuickAddSheet({ isOpen, onClose, onSuccess }: QuickAddSheetProps
 
         await createHabit({
           title: trimmedTitle,
+          description: "",
           type: habitType,
           period,
-          order: Date.now(),
-          color: "#5B8DEF",
+          frequency: 1,
+          daysOfWeek: period === "specific_days" ? daysOfWeek : [0, 1, 2, 3, 4, 5, 6],
+          intervalDays: 2,
+          lastCompletedDate: null,
           startDate: todayStr,
+          metric: habitType === "metric" || habitType === "limiter" ? { targetValue: 1, originalTarget: 1, unit: "" } : null,
           duration: resolvedDuration,
+          level: 0,
+          totalCompletions: 0,
+          levelProgress: 0,
+          currentStreak: 0,
+          longestStreak: 0,
+          order: Date.now(),
+          group: null,
+          icon: "Target",
+          color: "#5B8DEF",
           isActive: true,
           archivedAt: null,
-          daysOfWeek: period === "specific_days" ? daysOfWeek : undefined,
-          targetValue: habitType === "metric" ? 1 : undefined,
-          streak: 0,
-        } as any);
+          createdAt: Date.now(),
+        });
         playCompletionSound();
         showToast("[ HABIT PROTOCOL CREATED ]");
       } else {

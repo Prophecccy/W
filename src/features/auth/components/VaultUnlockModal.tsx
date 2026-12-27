@@ -46,9 +46,22 @@ export function VaultUnlockModal({
   const [progress, setProgress] = useState<number | null>(null);
   const [submitState, setSubmitState] = useState<ProgressActionState>("idle");
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const errorResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onCloseRef = useRef(onClose);
+  const submitStateRef = useRef(submitState);
+  onCloseRef.current = onClose;
+  submitStateRef.current = submitState;
 
+  // Reset form state and focus input strictly when modal opens
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      if (errorResetTimerRef.current) {
+        clearTimeout(errorResetTimerRef.current);
+        errorResetTimerRef.current = null;
+      }
+      return;
+    }
     setError(null);
     setProgress(null);
     setSubmitState("idle");
@@ -57,16 +70,38 @@ export function VaultUnlockModal({
     }, 60);
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && onClose && submitState !== "busy") {
-        onClose();
+      if (e.key === "Escape" && onCloseRef.current && submitStateRef.current !== "busy") {
+        e.preventDefault();
+        e.stopPropagation();
+        onCloseRef.current();
+      } else if (e.key === "Tab" && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter((el) => el.offsetParent !== null);
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => {
       clearTimeout(timer);
+      if (errorResetTimerRef.current) {
+        clearTimeout(errorResetTimerRef.current);
+        errorResetTimerRef.current = null;
+      }
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [open, onClose, submitState]);
+  }, [open]);
 
   const handleModeSwitch = (nextMode: UnlockMode) => {
     if (nextMode === mode || submitState === "busy") return;
@@ -126,7 +161,9 @@ export function VaultUnlockModal({
             : "Could not unlock vault. Verify your passphrase or Recovery Key and retry."
         );
       }
-      setTimeout(() => {
+      if (errorResetTimerRef.current) clearTimeout(errorResetTimerRef.current);
+      errorResetTimerRef.current = setTimeout(() => {
+        errorResetTimerRef.current = null;
         setSubmitState((prev) => (prev === "error" ? "idle" : prev));
       }, 1200);
     }
@@ -148,6 +185,7 @@ export function VaultUnlockModal({
           }}
         >
           <motion.div
+            ref={dialogRef}
             role="dialog"
             aria-modal="true"
             aria-labelledby="vault-unlock-title"

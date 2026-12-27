@@ -7,7 +7,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Tauri-v2-24C8DB?style=flat-square&logo=tauri" alt="Tauri">
   <img src="https://img.shields.io/badge/React-UI-61DAFB?style=flat-square&logo=react" alt="React">
-  <img src="https://img.shields.io/badge/Status-Beta_v1.0-4ADE80?style=flat-square" alt="Status">
+  <img src="https://img.shields.io/badge/Status-Beta_v1.4-4ADE80?style=flat-square" alt="Status">
 </p>
 
 <br>

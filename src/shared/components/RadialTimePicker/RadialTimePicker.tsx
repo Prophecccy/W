@@ -50,9 +50,13 @@ export function RadialTimePicker({
   triggerRef,
   origin = "top right",
 }: RadialTimePickerProps) {
-  const [hStr, mStr] = value.split(":");
-  const initH = parseInt(hStr, 10) || 0;
-  const initM = parseInt(mStr, 10) || 0;
+  const [hStr, mStr] = (value || "00:00").split(":");
+  const parsedH = parseInt(hStr, 10);
+  const parsedM = parseInt(mStr, 10);
+  const clampH = (n: number) => (Number.isFinite(n) ? Math.min(23, Math.max(0, n)) : 0);
+  const clampM = (n: number) => (Number.isFinite(n) ? Math.min(59, Math.max(0, n)) : 0);
+  const initH = clampH(parsedH);
+  const initM = clampM(parsedM);
 
   const [hours, setHours] = useState(initH);
   const [minutes, setMins] = useState(initM);
@@ -61,6 +65,14 @@ export function RadialTimePicker({
 
   const svgRef = useRef<SVGSVGElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
+
+  // Sync external value updates when not actively dragging
+  useEffect(() => {
+    if (dragging) return;
+    const [nhStr, nmStr] = (value || "00:00").split(":");
+    setHours(clampH(parseInt(nhStr, 10)));
+    setMins(clampM(parseInt(nmStr, 10)));
+  }, [value, dragging]);
 
   const switchMode = useCallback((next: Mode) => {
     setMode((prev) => {
@@ -91,6 +103,7 @@ export function RadialTimePicker({
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
+        e.stopPropagation();
         playMechanicalClick();
         onClose();
       }
@@ -150,6 +163,13 @@ export function RadialTimePicker({
     } else {
       handleConfirm();
     }
+  };
+
+  const onPointerCancel = (e: ReactPointerEvent<SVGSVGElement>) => {
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    setDragging(false);
   };
 
   const handleKeyAdjust = (e: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -275,7 +295,7 @@ export function RadialTimePicker({
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
-          onPointerCancel={onPointerUp}
+          onPointerCancel={onPointerCancel}
           onLostPointerCapture={() => setDragging(false)}
           style={{ cursor: dragging ? "crosshair" : "pointer", touchAction: "none" }}
           aria-label={`Radial clock dial for ${mode.toLowerCase()}`}

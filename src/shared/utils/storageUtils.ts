@@ -118,3 +118,14 @@ export async function getAllLocalWallpapers(): Promise<Wallpapers> {
 
   return { desktop, widget, mobile };
 }
+
+export function clearLocalWallpaperCache(): void {
+  for (const entry of activeUrls.values()) {
+    try {
+      URL.revokeObjectURL(entry.url);
+    } catch {
+      /* ignore */
+    }
+  }
+  activeUrls.clear();
+}

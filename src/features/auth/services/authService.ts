@@ -85,12 +85,22 @@ async function purgePreviousAccountIfChanged(
       .trim();
 
     if (purgeIfNoUser || (prevDriveEmail && prevDriveEmail !== (normalizedNextEmail || ""))) {
+      try {
+        const { resetEncryptionKeyCache, clearPersistedVaultDek } = await import("../../../shared/utils/noteCrypto");
+        resetEncryptionKeyCache();
+        await clearPersistedVaultDek().catch(() => {});
+      } catch {}
       await clearSessionForAccountSwitch();
       localStorage.removeItem("w_gdrive_user_email");
       localStorage.removeItem("w_daily_reset_time");
       localStorage.removeItem("w_gdrive_state_modified_time");
       localStorage.removeItem("w_gdrive_state_last_sync");
       localStorage.removeItem("w_gdrive_last_poll");
+      localStorage.removeItem("w_gtasks_imported_ids");
+      localStorage.removeItem("w_gtasks_last_poll");
+      localStorage.removeItem("w_gtasks_last_sync");
+      localStorage.removeItem("w_gtasks_scope_missing");
+      localStorage.removeItem("w_gtasks_sync_lock");
       return true;
     }
     return false;
@@ -107,8 +117,11 @@ async function purgePreviousAccountIfChanged(
     if (uidChanged || emailChanged) {
       console.warn(`[Auth] Account switch detected (${prevUid || "none"} -> ${nextUid}). Purging local cache.`);
       try {
-        const { resetEncryptionKeyCache } = await import("../../../shared/utils/noteCrypto");
+        const { resetEncryptionKeyCache, clearPersistedVaultDek } = await import("../../../shared/utils/noteCrypto");
         resetEncryptionKeyCache();
+        await clearPersistedVaultDek().catch((err) => {
+          console.warn("[Auth] Failed to clear persisted Vault DEK on account switch:", err);
+        });
         const { clear: idbClear } = await import("idb-keyval");
         await idbClear();
       } catch (clearErr) {
@@ -121,6 +134,11 @@ async function purgePreviousAccountIfChanged(
       localStorage.removeItem("w_gdrive_state_modified_time");
       localStorage.removeItem("w_gdrive_state_last_sync");
       localStorage.removeItem("w_gdrive_last_poll");
+      localStorage.removeItem("w_gtasks_imported_ids");
+      localStorage.removeItem("w_gtasks_last_poll");
+      localStorage.removeItem("w_gtasks_last_sync");
+      localStorage.removeItem("w_gtasks_scope_missing");
+      localStorage.removeItem("w_gtasks_sync_lock");
       return true;
     }
   } catch {
@@ -156,8 +174,6 @@ async function commitUserSession(identity: VerifiedUserIdentity, pullDrive: bool
   } else {
     localStorage.removeItem("w_gdrive_user_email");
   }
-  window.dispatchEvent(new CustomEvent("w:gdrive-linked"));
-
   if (pullDrive) {
     try {
       const { pullAndMergeFromGoogleDrive } = await import("../../../shared/services/localDb");
@@ -166,16 +182,22 @@ async function commitUserSession(identity: VerifiedUserIdentity, pullDrive: bool
       console.warn("[Auth] Initial pull from Google Drive failed:", syncErr);
     }
   }
+  window.dispatchEvent(new CustomEvent("w:gdrive-linked", { detail: { skipPull: pullDrive } }));
 
   triggerAuthChange();
   return sessionUser;
 }
 
-export async function signInWithGoogle(): Promise<LocalUser> {
+export interface SignInWithGoogleOptions {
+  includeTasks?: boolean;
+}
+
+export async function signInWithGoogle(options?: SignInWithGoogleOptions): Promise<LocalUser> {
+  const includeTasks = Boolean(options?.includeTasks);
   if (isTauri()) {
-    return signInWithGoogleDesktop();
+    return signInWithGoogleDesktop(includeTasks);
   }
-  return signInWithGoogleWeb();
+  return signInWithGoogleWeb(includeTasks);
 }
 
 export async function processGoogleOAuthToken(
@@ -359,10 +381,11 @@ async function generateCodeChallenge(verifier: string): Promise<string> {
     .replace(/=+$/, "");
 }
 
-async function signInWithGoogleWeb(): Promise<LocalUser> {
+async function signInWithGoogleWeb(includeTasks = false): Promise<LocalUser> {
+  const loginQuery = includeTasks ? "&includeTasks=1" : "";
   // Mobile browsers routinely block popups; use same-window BFF redirect cleanly
   if (isMobileWeb()) {
-    window.location.assign("/api/auth/login?mode=redirect&returnTo=/");
+    window.location.assign(`/api/auth/login?mode=redirect&returnTo=/${loginQuery}`);
     return new Promise<LocalUser>(() => {});
   }
 
@@ -372,10 +395,10 @@ async function signInWithGoogleWeb(): Promise<LocalUser> {
     /* ignore storage errors */
   }
 
-  const popup = window.open("/api/auth/login?mode=popup", "google-login", "width=500,height=600");
+  const popup = window.open(`/api/auth/login?mode=popup${loginQuery}`, "google-login", "width=500,height=600");
   if (!popup) {
     // Popup blocked on desktop browser — seamlessly fall back to same-window BFF redirect
-    window.location.assign("/api/auth/login?mode=redirect&returnTo=/");
+    window.location.assign(`/api/auth/login?mode=redirect&returnTo=/${loginQuery}`);
     return new Promise<LocalUser>(() => {});
   }
 
@@ -470,7 +493,7 @@ async function signInWithGoogleWeb(): Promise<LocalUser> {
   });
 }
 
-async function signInWithGoogleDesktop(): Promise<LocalUser> {
+async function signInWithGoogleDesktop(includeTasks = false): Promise<LocalUser> {
   console.info("[W Auth] Starting desktop OAuth flow...");
 
   const oauthPlugin = await import("@fabianlars/tauri-plugin-oauth");
@@ -500,7 +523,13 @@ async function signInWithGoogleDesktop(): Promise<LocalUser> {
     authUrl.searchParams.set("client_id", clientId);
     authUrl.searchParams.set("redirect_uri", redirectUri);
     authUrl.searchParams.set("response_type", "code");
-    authUrl.searchParams.set("scope", "openid email profile https://www.googleapis.com/auth/drive.file");
+    const scopes = includeTasks
+      ? "openid email profile https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/tasks"
+      : "openid email profile https://www.googleapis.com/auth/drive.file";
+    authUrl.searchParams.set("scope", scopes);
+    if (includeTasks) {
+      authUrl.searchParams.set("include_granted_scopes", "true");
+    }
     authUrl.searchParams.set("state", state);
     authUrl.searchParams.set("nonce", nonce);
     authUrl.searchParams.set("access_type", "offline");

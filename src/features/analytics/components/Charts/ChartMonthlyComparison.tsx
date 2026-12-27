@@ -38,7 +38,8 @@ export function ChartMonthlyComparison({ currentMonth, height = 180 }: Props) {
 
   const coords = days.map((day, i) => {
     const xPct = days.length === 1 ? 50 : (i / (days.length - 1)) * 100;
-    const clampedRate = Math.max(0, Math.min(100, day.completionRate));
+    const rawRate = Number.isFinite(day.completionRate) ? day.completionRate : 0;
+    const clampedRate = Math.max(0, Math.min(100, rawRate));
     const yPct = 100 - clampedRate;
     return { xPct, yPct, day };
   });

@@ -15,6 +15,7 @@
   --bg-overlay: #222326;
   --border-subtle: rgba(255, 255, 255, 0.06);
   --border-default: rgba(255, 255, 255, 0.10);
+  --border-hover: rgba(255, 255, 255, 0.22);
   --text-primary: #ffffff;
   --text-secondary: #d0d0d0;
   --text-muted: #909090;
@@ -44,7 +45,17 @@
   --safe-area-bottom: env(safe-area-inset-bottom, 0px);
   --safe-area-left: env(safe-area-inset-left, 0px);
   --safe-area-right: env(safe-area-inset-right, 0px);
-  --mobile-nav-height: 56px;
+  --mobile-nav-height: 64px;
+
+  /* Canonical Z-Index Layering Ladder */
+  --z-sidebar: 900;
+  --z-topbar-menu: 950;
+  --z-palette: 1100;
+  --z-update-hud: 8000;
+  --z-lockout: 9999;
+  --z-overlay: 10000;
+  --z-vault: 10100;
+  --z-toast: 10200;
 
   /* Motion Tokens (Apple / Linear / Stripe Standards) */
   --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
@@ -241,6 +252,11 @@ input:focus, textarea:focus, select:focus {
 button:active:not(.btn-action) {
   transform: translateY(0) scale(0.96);
   transition: transform 0.08s var(--ease-out-expo);
+}
+
+button.magnetic-btn:hover:not(:disabled),
+button.magnetic-btn:active:not(:disabled) {
+  transform: none;
 }
 
 /* Accent Text Glow */

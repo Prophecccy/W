@@ -172,7 +172,7 @@ export function useNotifications() {
         if (settings.weeklySummary && lastSummaryKey.current !== summaryKey) {
           const todayDay = now.getDay(); // 0 is Sunday
 
-          if (todayDay === settings.weeklyResetDay && currentHour === 9 && currentMinute === 0) {
+          if (todayDay === (settings.weeklyResetDay ?? 1) && currentHour === 9 && currentMinute < 5) {
             await safeSendNotification(
               "📊 Weekly Summary",
               "Your weekly report is ready. Open the Analytics tab to review your performance!"

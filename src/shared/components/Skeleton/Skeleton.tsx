@@ -38,6 +38,7 @@ interface SkeletonCardProps {
 export function SkeletonCard({ rows = 2, height, className = "" }: SkeletonCardProps) {
   return (
     <div
+      role="status"
       className={`w-skeleton-card ${className}`}
       aria-busy="true"
       aria-label="Loading content"

@@ -87,5 +87,19 @@ describe("calculateRisk guardrails", () => {
     expect(result.timePressure).toBeLessThan(5);
     expect(result.score).toBeLessThan(10);
   });
+
+  it("guards against malformed dailyResetTime without producing NaN", () => {
+    const now = new Date("2026-05-19T18:00:00Z");
+    const habit = makeHabit({ createdAt: now.getTime() - 20 * 24 * 3600 * 1000 });
+    const logs: HabitLog[] = [
+      makeLog("2026-05-15", habit.id, true, new Date("2026-05-15T08:00:00Z").getTime()),
+      makeLog("2026-05-16", habit.id, true, new Date("2026-05-16T08:30:00Z").getTime()),
+      makeLog("2026-05-17", habit.id, true, new Date("2026-05-17T09:00:00Z").getTime()),
+    ];
+    const result = calculateRisk(habit, logs, "not-a-time", 2, 1, now, [habit.id], [habit]);
+    expect(Number.isNaN(result.score)).toBe(false);
+    expect(Number.isNaN(result.variance)).toBe(false);
+    expect(Number.isNaN(result.loadFactor)).toBe(false);
+  });
 });
 

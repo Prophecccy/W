@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
-import { Outlet, useLocation, useNavigate } from "react-router-dom";
+import { useLocation, useNavigate, useOutlet } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { Sidebar } from "../shared/components/Sidebar/Sidebar";
 import { Topbar } from "../shared/components/Topbar/Topbar";
@@ -42,6 +42,31 @@ import { useDeviceContext } from "../shared/hooks/useDeviceContext";
 import { MobileLayout } from "../mobile/layout/MobileLayout";
 import "./Layout.css";
 
+// Freeze the matched child route element on mount so exit transitions never flash the incoming route
+function FrozenOutlet({ context }: { context: { userDoc: User | null; gapResult: GapProcessorResult | null } }) {
+  const outlet = useOutlet(context);
+  const [frozen] = useState(outlet);
+  return frozen;
+}
+
+function hexToRgbString(hex: string): string | null {
+  const clean = hex.replace("#", "").trim();
+  const full = clean.length === 3 ? clean.split("").map((c) => c + c).join("") : clean;
+  if (!/^[0-9a-fA-F]{6}$/.test(full)) return null;
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  return `${r}, ${g}, ${b}`;
+}
+
+function applyAccentColorVars(color: string) {
+  document.documentElement.style.setProperty("--accent", color);
+  const rgb = hexToRgbString(color);
+  if (rgb) {
+    document.documentElement.style.setProperty("--accent-rgb", rgb);
+  }
+}
+
 // ─── Startup phases ──────────────────────────────────────────────
 type StartupPhase =
   | "loading"       // Fetching user doc
@@ -64,7 +89,8 @@ function LayoutInner() {
   const [driveRestoreRetryKey, setDriveRestoreRetryKey] = useState(0);
   const [vaultUnlockEnvelope, setVaultUnlockEnvelope] = useState<VaultEnvelopeV1 | null>(null);
   const [showPunishment, setShowPunishment] = useState(false);
-  const gapProcessorStartedRef = useRef(false);
+  const gapProcessorPromiseRef = useRef<Promise<{ result: GapProcessorResult | null; frozenSince: string | null; nextUserDoc: User | null }> | null>(null);
+  const quitInFlightRef = useRef(false);
   const rolloverInFlightRef = useRef(false);
   const lastRolloverDateRef = useRef<string | null>(null);
 
@@ -143,6 +169,13 @@ function LayoutInner() {
   const { isActive: isLockdownActive, isScheduleActive } = useLockdown({ trackTimer: false });
   useNotifications();
 
+  // Close command palette if lockout activates
+  useEffect(() => {
+    if (isLocked && commandPaletteOpen) {
+      setCommandPaletteOpen(false);
+    }
+  }, [isLocked, commandPaletteOpen]);
+
   // ── Phase 1: Load user doc (delegates to UserStore) ────────────
   useEffect(() => {
     if (userStore.loading) return;
@@ -150,7 +183,7 @@ function LayoutInner() {
     const doc = userStore.userDoc;
     if (doc) {
       setUserDoc(doc);
-      document.documentElement.style.setProperty("--accent", doc.aesthetics?.desktop?.accentColor ?? "#5B8DEF");
+      applyAccentColorVars(doc.aesthetics?.desktop?.accentColor ?? "#5B8DEF");
       
       // Dim and Blur intensity
       const dimStr = (doc.aesthetics?.desktop?.dimIntensity ?? 0.2).toString();
@@ -344,106 +377,100 @@ function LayoutInner() {
   const userDocRef = useRef(userDoc);
   userDocRef.current = userDoc;
 
-  // ── Phase 2: Run gap processor ─────────────────────────────────
+  // ── Phase 2: Run gap processor (reuses in-flight promise across StrictMode remounts) ──
   useEffect(() => {
     if (phase !== "processing") {
-      if (phase === "loading") {
-        gapProcessorStartedRef.current = false;
-      }
+      gapProcessorPromiseRef.current = null;
       return;
     }
 
-    if (gapProcessorStartedRef.current) return;
-    gapProcessorStartedRef.current = true;
-
     let cancelled = false;
 
-    async function runGapProcessor() {
-      try {
-        let currentUserDoc = userDocRef.current;
-        if (!currentUserDoc) {
-          console.warn("[Layout] No userDoc available for gap processor");
-          if (!cancelled) setPhase("ready");
-          return;
-        }
+    if (!gapProcessorPromiseRef.current) {
+      gapProcessorPromiseRef.current = (async () => {
+        try {
+          let currentUserDoc = userDocRef.current;
+          if (!currentUserDoc) {
+            console.warn("[Layout] No userDoc available for gap processor");
+            return { result: null, frozenSince: null, nextUserDoc: null };
+          }
 
-        // Eagerly pull and merge from Google Drive before calculating missed days
-        const isLinked = localStorage.getItem("driveLinked") === "true";
-        if (isLinked) {
-          try {
-            const { getValidAccessToken } = await import("../shared/services/googleDriveService");
-            const token = await getValidAccessToken();
-            if (cancelled) return;
-            if (!token) {
-              console.warn(
-                "[Layout] Pre-gap Google Drive sync failed or session expired. Bypassing gap processor to prevent false auto-freeze on stale multi-device cache."
-              );
-              if (!cancelled) setPhase("ready");
-              return;
-            }
+          // Eagerly pull and merge from Google Drive before calculating missed days
+          const isLinked = localStorage.getItem("driveLinked") === "true";
+          if (isLinked) {
+            try {
+              const { getValidAccessToken } = await import("../shared/services/googleDriveService");
+              const token = await getValidAccessToken();
+              if (!token) {
+                console.warn(
+                  "[Layout] Pre-gap Google Drive sync failed or session expired. Bypassing gap processor to prevent false auto-freeze on stale multi-device cache."
+                );
+                return { result: null, frozenSince: null, nextUserDoc: currentUserDoc };
+              }
 
-            const { pullAndMergeFromGoogleDrive } = await import("../shared/services/localDb");
-            const syncSuccess = await pullAndMergeFromGoogleDrive(true);
-            if (cancelled) return;
-            if (syncSuccess) {
-              const reloadedDoc = await userStore.reload();
-              if (cancelled) return;
-              if (reloadedDoc) {
-                currentUserDoc = reloadedDoc;
-                setUserDoc(currentUserDoc);
+              const { pullAndMergeFromGoogleDrive } = await import("../shared/services/localDb");
+              const syncSuccess = await pullAndMergeFromGoogleDrive(true);
+              if (syncSuccess) {
+                const reloadedDoc = await userStore.reload();
+                if (reloadedDoc) {
+                  currentUserDoc = reloadedDoc;
 
-                // Self-healing: if remote sync proved active state on another device, clear false auto_absence freeze
-                if (
-                  currentUserDoc.freeze?.active === true &&
-                  currentUserDoc.freeze?.reason === "auto_absence" &&
-                  currentUserDoc.lastActiveDate &&
-                  currentUserDoc.freeze?.startDate &&
-                  currentUserDoc.lastActiveDate >= currentUserDoc.freeze.startDate
-                ) {
-                  try {
-                    const { deactivateFreeze } = await import("../features/freeze/services/freezeService");
-                    await deactivateFreeze();
-                    const postFreezeDoc = await userStore.reload();
-                    if (cancelled) return;
-                    if (postFreezeDoc) {
-                      currentUserDoc = postFreezeDoc;
-                      setUserDoc(currentUserDoc);
-                    }
-                  } catch {}
+                  // Self-healing: if remote sync proved active state on another device, clear false auto_absence freeze
+                  if (
+                    currentUserDoc.freeze?.active === true &&
+                    currentUserDoc.freeze?.reason === "auto_absence" &&
+                    currentUserDoc.lastActiveDate &&
+                    currentUserDoc.freeze?.startDate &&
+                    currentUserDoc.lastActiveDate >= currentUserDoc.freeze.startDate
+                  ) {
+                    try {
+                      const { deactivateFreeze } = await import("../features/freeze/services/freezeService");
+                      await deactivateFreeze();
+                      const postFreezeDoc = await userStore.reload();
+                      if (postFreezeDoc) {
+                        currentUserDoc = postFreezeDoc;
+                      }
+                    } catch {}
+                  }
                 }
               }
+            } catch (syncErr) {
+              console.warn("[Layout] Pre-gap Google Drive sync failed:", syncErr);
+              return { result: null, frozenSince: null, nextUserDoc: currentUserDoc };
             }
-          } catch (syncErr) {
-            console.warn("[Layout] Pre-gap Google Drive sync failed:", syncErr);
-            if (!cancelled) setPhase("ready");
-            return;
           }
+
+          const dailyResetTime = currentUserDoc.settings?.dailyResetTime;
+          const today = getToday(undefined, dailyResetTime);
+          lastRolloverDateRef.current = today;
+          const result = await processGap(currentUserDoc.lastActiveDate, today);
+
+          return {
+            result,
+            frozenSince: result.autoFreezeTriggered && result.frozenSince ? result.frozenSince : null,
+            nextUserDoc: currentUserDoc,
+          };
+        } catch (err) {
+          console.error("Gap processor error:", err);
+          return { result: null, frozenSince: null, nextUserDoc: null };
         }
-
-        const dailyResetTime = currentUserDoc.settings?.dailyResetTime;
-        const today = getToday(undefined, dailyResetTime);
-        lastRolloverDateRef.current = today;
-        const result = await processGap(currentUserDoc.lastActiveDate, today);
-        if (cancelled) return;
-
-        setGapResult(result);
-
-        if (result.autoFreezeTriggered && result.frozenSince) {
-          setFrozenSince(result.frozenSince);
-          setPhase("welcome_back");
-        } else {
-          setPhase("ready");
-        }
-      } catch (err) {
-        console.error("Gap processor error:", err);
-        if (!cancelled) setPhase("ready");
-      }
+      })();
     }
 
-    runGapProcessor();
+    gapProcessorPromiseRef.current.then(({ result, frozenSince: fs, nextUserDoc }) => {
+      if (cancelled) return;
+      if (nextUserDoc) setUserDoc(nextUserDoc);
+      if (result) setGapResult(result);
+      if (fs) {
+        setFrozenSince(fs);
+        setPhase("welcome_back");
+      } else {
+        setPhase("ready");
+      }
+    });
+
     return () => {
       cancelled = true;
-      gapProcessorStartedRef.current = false;
     };
   }, [phase]);
 
@@ -497,12 +524,23 @@ function LayoutInner() {
 
           if (existing) {
             try {
-              await existing.setPosition(new PhysicalPosition(minX, minY));
-              await existing.setSize(new PhysicalSize(width, height));
+              const [curPos, curSize, visible] = await Promise.all([
+                existing.outerPosition(),
+                existing.outerSize(),
+                existing.isVisible(),
+              ]);
+              if (curPos.x !== minX || curPos.y !== minY) {
+                await existing.setPosition(new PhysicalPosition(minX, minY));
+              }
+              if (curSize.width !== width || curSize.height !== height) {
+                await existing.setSize(new PhysicalSize(width, height));
+              }
+              if (!visible) {
+                await existing.show();
+              }
             } catch (e) {
-              console.error("Failed to resize existing overlay:", e);
+              console.error("Failed to sync existing overlay:", e);
             }
-            await existing.show();
             return;
           }
 
@@ -521,6 +559,10 @@ function LayoutInner() {
             alwaysOnTop: false,
           });
 
+          overlay.once("tauri://error", () => {
+            console.error("Failed to create sticky overlay");
+          });
+
           try {
             await overlay.setPosition(new PhysicalPosition(minX, minY));
             await overlay.setSize(new PhysicalSize(width, height));
@@ -529,10 +571,6 @@ function LayoutInner() {
           }
 
           if (active) await overlay.show();
-
-          overlay.once("tauri://error", () => {
-            console.error("Failed to create sticky overlay");
-          });
         } catch {
           // Not running in Tauri
         } finally {
@@ -723,20 +761,30 @@ function LayoutInner() {
         const { listen } = await import("@tauri-apps/api/event");
         if (!active) return () => {};
         const unsub = await listen("w_quit_requested", async () => {
-          if (!active) return;
+          if (!active || quitInFlightRef.current) return;
+          quitInFlightRef.current = true;
           console.info("[Layout] Quit request received, flushing state and notes to Google Drive...");
+          let timeoutId: ReturnType<typeof setTimeout> | null = null;
           try {
             const { flushSyncNow } = await import("../shared/services/localDb");
-            await flushSyncNow();
+            await Promise.race([
+              flushSyncNow(),
+              new Promise<never>((_, reject) => {
+                timeoutId = setTimeout(() => reject(new Error("Final state sync timed out")), 8000);
+              }),
+            ]);
             console.info("[Layout] Final state sync completed successfully.");
           } catch (err) {
             console.error("[Layout] Final state sync failed:", err);
+          } finally {
+            if (timeoutId) clearTimeout(timeoutId);
           }
 
           try {
             const { invoke } = await import("@tauri-apps/api/core");
             await invoke("exit_app");
           } catch (err) {
+            quitInFlightRef.current = false;
             console.error("[Layout] Failed to trigger exit_app:", err);
           }
         });
@@ -756,6 +804,11 @@ function LayoutInner() {
       }
     };
   }, []);
+
+  const googleTasksEnabledRef = useRef(Boolean(userDoc?.settings?.googleTasksInboxEnabled));
+  useEffect(() => {
+    googleTasksEnabledRef.current = Boolean(userDoc?.settings?.googleTasksInboxEnabled);
+  }, [userDoc?.settings?.googleTasksInboxEnabled]);
 
   useEffect(() => {
     if (phase !== "ready" || !user) return;
@@ -825,6 +878,18 @@ function LayoutInner() {
         } catch (err) {
           console.error("[Sync Engine] W_state.json pull-down/merge failed:", err);
         }
+
+        if (isUnmounted) return;
+
+        // 2.6. Opt-in Gemini / Google Tasks Inbox poll
+        if (googleTasksEnabledRef.current) {
+          try {
+            const { syncGoogleTasksInbox } = await import("../shared/services/googleTasksInboxService");
+            await syncGoogleTasksInbox({ enabled: true });
+          } catch (err) {
+            console.error("[Sync Engine] Initial Google Tasks inbox sync failed:", err);
+          }
+        }
       }
 
       if (isUnmounted) return;
@@ -844,6 +909,14 @@ function LayoutInner() {
         } catch (err) {
           console.error("[Sync Engine] Reconnection sync execution failed:", err);
         }
+        if (googleTasksEnabledRef.current) {
+          try {
+            const { syncGoogleTasksInbox } = await import("../shared/services/googleTasksInboxService");
+            await syncGoogleTasksInbox({ enabled: true });
+          } catch (err) {
+            console.error("[Sync Engine] Reconnection Google Tasks inbox sync failed:", err);
+          }
+        }
       };
 
       const triggerNoteSync = async () => {
@@ -853,6 +926,14 @@ function LayoutInner() {
           await runBackgroundSync();
         } catch (err) {
           console.error("[Sync Engine] Eager note sync failed:", err);
+        }
+        if (googleTasksEnabledRef.current) {
+          try {
+            const { syncGoogleTasksInbox } = await import("../shared/services/googleTasksInboxService");
+            await syncGoogleTasksInbox({ enabled: true });
+          } catch (err) {
+            console.error("[Sync Engine] Periodic Google Tasks inbox sync failed:", err);
+          }
         }
       };
 
@@ -907,12 +988,14 @@ function LayoutInner() {
 
       const safeReset = /^\d{1,2}:\d{2}$/.test(resetTime) ? resetTime : "04:00";
       const msUntilBackup = getMsUntilBackup(safeReset, new Date());
-      if (!Number.isFinite(msUntilBackup) || msUntilBackup < 1000) return;
-      console.info(`[Sync Scheduler] Scheduling next daily note backup in ${Math.round(msUntilBackup / 1000 / 60)} minutes (${msUntilBackup} ms) for reset time ${safeReset}.`);
+      if (!Number.isFinite(msUntilBackup)) return;
+      const delayMs = msUntilBackup < 1000 ? 60_000 : msUntilBackup;
+      console.info(`[Sync Scheduler] Scheduling next daily note backup in ${Math.round(delayMs / 1000 / 60)} minutes (${delayMs} ms) for reset time ${safeReset}.`);
 
       if (backupTimer) clearTimeout(backupTimer);
 
       backupTimer = setTimeout(async () => {
+        if (isUnmounted) return;
         console.info("[Sync Scheduler] Target pre-reset backup window reached! Triggering sync background worker...");
         try {
           const { runBackgroundSync } = await import("../shared/services/googleDriveService");
@@ -920,9 +1003,10 @@ function LayoutInner() {
         } catch (err) {
           console.error("[Sync Scheduler] Background backup sync task failed:", err);
         }
+        if (isUnmounted) return;
         // Reschedule for next day's cycle
         scheduleBackup();
-      }, msUntilBackup);
+      }, delayMs);
     }
 
     scheduleBackup();
@@ -937,8 +1021,9 @@ function LayoutInner() {
   useEffect(() => {
     if (phase !== "ready" || !user) return;
 
+    let isUnmounted = false;
     const interval = setInterval(async () => {
-      if (rolloverInFlightRef.current) return;
+      if (isUnmounted || rolloverInFlightRef.current) return;
       const resetTime = userDocRef.current?.settings?.dailyResetTime;
       const currentToday = getToday(undefined, resetTime);
       const lastActive = userDocRef.current?.lastActiveDate;
@@ -951,7 +1036,9 @@ function LayoutInner() {
         try {
           const { processGap } = await import("../features/strikes/services/gapProcessor");
           const result = await processGap(lastActive, currentToday);
+          if (isUnmounted) return;
           const reloadedDoc = await userStore.reload();
+          if (isUnmounted) return;
           if (reloadedDoc) setUserDoc(reloadedDoc);
           if (result.autoFreezeTriggered && result.frozenSince) {
             setFrozenSince(result.frozenSince);
@@ -966,7 +1053,10 @@ function LayoutInner() {
       }
     }, 60_000);
 
-    return () => clearInterval(interval);
+    return () => {
+      isUnmounted = true;
+      clearInterval(interval);
+    };
   }, [phase, user, userDoc?.settings?.dailyResetTime]);
 
   // ── Phase 4: Load palette data (habits + todos for CommandPalette) reactively ──
@@ -1010,8 +1100,9 @@ function LayoutInner() {
   }, [paletteHabits]);
 
   const toggleCommandPalette = useCallback(() => {
+    if (isLocked) return;
     setCommandPaletteOpen((prev) => !prev);
-  }, []);
+  }, [isLocked]);
 
   // ── N key (context-dependent new item) ─────────────────────────
   const handleNewItem = useCallback(() => {
@@ -1076,7 +1167,11 @@ function LayoutInner() {
       window.dispatchEvent(new CustomEvent("w:vault-unlocked"));
       showToast("[ VAULT UNLOCKED ]");
       setDriveRestoreError(false);
-      setDriveRestoreRetryKey((k) => k + 1);
+      if (phase !== "ready") {
+        // Phase 1 Drive restore retries automatically via driveRestoreRetryKey
+        setDriveRestoreRetryKey((k) => k + 1);
+        return;
+      }
       try {
         const [{ pullAndMergeFromGoogleDrive }, { syncDownLogbookNotes }] = await Promise.all([
           import("../shared/services/localDb"),
@@ -1088,7 +1183,7 @@ function LayoutInner() {
         console.warn("[Layout] Post-unlock Drive sync failed:", err);
       }
     },
-    [showToast]
+    [showToast, phase]
   );
 
   useEffect(() => {
@@ -1102,11 +1197,44 @@ function LayoutInner() {
     const onSyncConflict = () => {
       showToast("[ SECURITY: UNENCRYPTED REMOTE STATE BLOCKED ]");
     };
+    const onGTasksImported = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{
+          importedTodos?: number;
+          importedHabits?: number;
+          updatedTodos?: number;
+          updatedHabits?: number;
+          deletedTodos?: number;
+          deletedHabits?: number;
+        }>
+      ).detail;
+      const created = (detail?.importedTodos ?? 0) + (detail?.importedHabits ?? 0);
+      const updated = (detail?.updatedTodos ?? 0) + (detail?.updatedHabits ?? 0);
+      const deleted = (detail?.deletedTodos ?? 0) + (detail?.deletedHabits ?? 0);
+      const parts: string[] = [];
+      if (created > 0) parts.push(`${created} ADDED`);
+      if (updated > 0) parts.push(`${updated} UPDATED`);
+      if (deleted > 0) parts.push(`${deleted} DELETED`);
+      if (parts.length > 0) {
+        showToast(`[ GEMINI: ${parts.join(", ")} ]`);
+      }
+    };
+    let lastDecryptWarnAt = 0;
+    const onDecryptFailed = () => {
+      const now = Date.now();
+      if (now - lastDecryptWarnAt < 10_000) return;
+      lastDecryptWarnAt = now;
+      showToast("[ VAULT: NOTE DECRYPTION FAILED — CHECK KEY ]");
+    };
     window.addEventListener("w:vault-unlock-required", onUnlockRequired);
     window.addEventListener("w:vault-sync-conflict", onSyncConflict);
+    window.addEventListener("w:vault-decrypt-failed", onDecryptFailed);
+    window.addEventListener("w:gtasks-imported", onGTasksImported);
     return () => {
       window.removeEventListener("w:vault-unlock-required", onUnlockRequired);
       window.removeEventListener("w:vault-sync-conflict", onSyncConflict);
+      window.removeEventListener("w:vault-decrypt-failed", onDecryptFailed);
+      window.removeEventListener("w:gtasks-imported", onGTasksImported);
     };
   }, [user, showToast]);
 
@@ -1177,7 +1305,7 @@ function LayoutInner() {
           if (doc) {
             userDocRef.current = doc;
             setUserDoc(doc);
-            document.documentElement.style.setProperty("--accent", doc.aesthetics?.desktop?.accentColor ?? "#5B8DEF");
+            applyAccentColorVars(doc.aesthetics?.desktop?.accentColor ?? "#5B8DEF");
           }
           setPhase("processing");
         }}
@@ -1246,23 +1374,24 @@ function LayoutInner() {
             todosCount={paletteTodos.length}
             onOpenCommandPalette={toggleCommandPalette}
           >
-            <AnimatePresence mode="popLayout" initial={false}>
+            <AnimatePresence mode="wait" initial={false}>
               <motion.div
                 key={location.pathname}
                 initial={{ opacity: 0, y: 4 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0 }}
-                transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                transition={{ duration: 0.12, ease: [0.16, 1, 0.3, 1] }}
                 style={{ width: "100%", flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}
               >
-                <Outlet context={{ userDoc, gapResult }} />
+                <FrozenOutlet context={{ userDoc, gapResult }} />
               </motion.div>
             </AnimatePresence>
           </MobileLayout>
+          <UpdateHUD />
         </div>
 
         <AnimatePresence>
-          {commandPaletteOpen && (
+          {commandPaletteOpen && !isLocked && (
             <CommandPalette
               onClose={() => setCommandPaletteOpen(false)}
               habits={paletteHabits}
@@ -1291,7 +1420,6 @@ function LayoutInner() {
           />
         )}
 
-        <UpdateHUD />
         {vaultUnlockOverlay}
       </>
     );
@@ -1325,16 +1453,16 @@ function LayoutInner() {
           isNavDrawerOpen={isNavDrawerOpen}
         />
         <main className="layout__content">
-          <AnimatePresence mode="popLayout" initial={false}>
+          <AnimatePresence mode="wait" initial={false}>
             <motion.div
               key={location.pathname}
               initial={{ opacity: 0, y: 4 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0 }}
-              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+              transition={{ duration: 0.12, ease: [0.16, 1, 0.3, 1] }}
               style={{ width: "100%", flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column" }}
             >
-              <Outlet context={{ userDoc, gapResult }} />
+              <FrozenOutlet context={{ userDoc, gapResult }} />
             </motion.div>
           </AnimatePresence>
         </main>
@@ -1346,9 +1474,10 @@ function LayoutInner() {
           isLocked={isLocked}
           isFrozen={!!userDoc?.freeze?.active}
         />
+        <UpdateHUD />
       </div>
       <AnimatePresence>
-        {commandPaletteOpen && (
+        {commandPaletteOpen && !isLocked && (
           <CommandPalette
             onClose={() => setCommandPaletteOpen(false)}
             habits={paletteHabits}
@@ -1377,7 +1506,6 @@ function LayoutInner() {
         />
       )}
 
-      <UpdateHUD />
       {vaultUnlockOverlay}
     </div>
   );

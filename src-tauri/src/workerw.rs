@@ -9,7 +9,7 @@ mod platform {
     use windows::Win32::UI::WindowsAndMessaging::{
         GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect, IsWindowVisible,
         SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWLP_HWNDPARENT, GW_HWNDNEXT,
-        HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        HWND_BOTTOM, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
         WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
 
@@ -116,18 +116,19 @@ mod platform {
                     let (widget_has_normal_below, sticky_is_below_widget) = scan_below(w, Some(s));
                     if widget_has_normal_below {
                         // Place widget at the very bottom (below all normal apps), then place
-                        // sticky-overlay immediately behind widget.
+                        // sticky-overlay immediately behind widget asynchronously so the guard
+                        // thread can never deadlock against the main UI thread / WebView2.
                         let _ = SetWindowPos(
                             w,
                             HWND_BOTTOM,
                             0, 0, 0, 0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
                         );
                         let _ = SetWindowPos(
                             s,
                             w,
                             0, 0, 0, 0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
                         );
                     } else if !sticky_is_below_widget {
                         // Widget is already below all normal apps; tuck sticky-overlay directly behind it.
@@ -135,7 +136,7 @@ mod platform {
                             s,
                             w,
                             0, 0, 0, 0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
                         );
                     }
                 }
@@ -146,7 +147,7 @@ mod platform {
                             w,
                             HWND_BOTTOM,
                             0, 0, 0, 0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
                         );
                     }
                 }
@@ -157,7 +158,7 @@ mod platform {
                             s,
                             HWND_BOTTOM,
                             0, 0, 0, 0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
                         );
                     }
                 }
@@ -182,7 +183,10 @@ mod platform {
     /// Moves a window by (dx, dy) pixels using GetWindowRect.
     /// Uses SWP_NOZORDER to preserve whatever z-order the window already has.
     pub fn move_by(hwnd: isize, dx: i32, dy: i32) -> Result<(), String> {
-        use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetSystemMetrics, GetWindowRect, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+            SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+        };
         use windows::Win32::Foundation::RECT;
 
         unsafe {
@@ -191,11 +195,29 @@ mod platform {
             GetWindowRect(target, &mut rect)
                 .map_err(|e| format!("GetWindowRect failed: {e}"))?;
 
+            let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            let vcx = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+            let vcy = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+
+            let mut target_x = rect.left + dx;
+            let mut target_y = rect.top + dy;
+            if vcx > 120 && vcy > 120 {
+                // Keep at least 60px of the widget inside the virtual desktop so it can never be lost off-screen.
+                let width = (rect.right - rect.left).max(60);
+                let min_x = vx - width + 60;
+                let max_x = vx + vcx - 60;
+                let min_y = vy;
+                let max_y = vy + vcy - 60;
+                target_x = target_x.clamp(min_x, max_x.max(min_x));
+                target_y = target_y.clamp(min_y, max_y.max(min_y));
+            }
+
             SetWindowPos(
                 target,
                 None,
-                rect.left + dx,
-                rect.top + dy,
+                target_x,
+                target_y,
                 0, 0,
                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
             ).map_err(|e| format!("SetWindowPos move failed: {e}"))?;
@@ -206,9 +228,8 @@ mod platform {
 
 #[cfg(not(target_os = "windows"))]
 mod platform {
-    pub fn pin_to_bottom(_hwnd: isize) -> Result<(), String> {
-        Err("Bottom-pinning is only supported on Windows".to_string())
-    }
+    pub fn configure_desktop_styles(_hwnd: isize) {}
+    pub fn ensure_desktop_zorder(_widget_hwnd: Option<isize>, _sticky_hwnd: Option<isize>) {}
     pub fn unpin_from_bottom(_hwnd: isize) -> Result<(), String> {
         Err("Unpinning is only supported on Windows".to_string())
     }
@@ -347,7 +368,7 @@ pub fn start_desktop_zorder_guard(app: tauri::AppHandle) {
         use windows::Win32::Foundation::HWND;
         use windows::Win32::UI::WindowsAndMessaging::{
             GetForegroundWindow, SetWindowPos, GetSystemMetrics,
-            SWP_NOACTIVATE, SWP_NOZORDER,
+            SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER,
             SM_CMONITORS, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
         };
         use std::sync::atomic::Ordering;
@@ -388,7 +409,7 @@ pub fn start_desktop_zorder_guard(app: tauri::AppHandle) {
                                         HWND(shwnd.0 as *mut _),
                                         HWND(0 as *mut _),
                                         vx, vy, vcx, vcy,
-                                        SWP_NOZORDER | SWP_NOACTIVATE,
+                                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
                                     );
                                 }
                             }

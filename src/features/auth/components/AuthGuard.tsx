@@ -3,12 +3,13 @@ import { Navigate, useLocation } from "react-router-dom";
 import { useAuthContext } from "../context";
 import { SkeletonCard } from "../../../shared/components/Skeleton/Skeleton";
 
-const TRANSPARENT_ROUTES = ["/sticky-canvas", "/widget", "/alarm-popup"];
+const TRANSPARENT_ROUTES = ["/sticky-canvas", "/widget", "/alarm-popup", "/todo-creator"];
 
 export function AuthGuard({ children }: { children: ReactNode }) {
   const { user, loading, signingIn } = useAuthContext();
   const location = useLocation();
-  const isTransparentWindow = TRANSPARENT_ROUTES.includes(location.pathname);
+  const normalizedPath = location.pathname.replace(/\/+$/, "") || "/";
+  const isTransparentWindow = TRANSPARENT_ROUTES.includes(normalizedPath);
 
   const isPendingOAuth = location.pathname === "/oauth-complete" || signingIn;
 

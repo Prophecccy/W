@@ -15,6 +15,34 @@ interface OdometerNumberProps {
 
 const DIGITS = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
 
+// Shared module-level MutationObserver so dozens of counters never spawn redundant observers
+let sharedLowGraphics = false;
+let sharedObserver: MutationObserver | null = null;
+const lowGraphicsSubscribers = new Set<(val: boolean) => void>();
+
+function subscribeLowGraphics(listener: (val: boolean) => void): () => void {
+  if (typeof document === "undefined") return () => {};
+  sharedLowGraphics = document.body.classList.contains("low-graphics");
+  lowGraphicsSubscribers.add(listener);
+  if (!sharedObserver) {
+    sharedObserver = new MutationObserver(() => {
+      const next = document.body.classList.contains("low-graphics");
+      if (next !== sharedLowGraphics) {
+        sharedLowGraphics = next;
+        lowGraphicsSubscribers.forEach((cb) => cb(next));
+      }
+    });
+    sharedObserver.observe(document.body, { attributes: true, attributeFilter: ["class"] });
+  }
+  return () => {
+    lowGraphicsSubscribers.delete(listener);
+    if (lowGraphicsSubscribers.size === 0 && sharedObserver) {
+      sharedObserver.disconnect();
+      sharedObserver = null;
+    }
+  };
+}
+
 /**
  * Vertical digit-roll counter with tabular-nums alignment.
  * Accessible screen-reader text exposes the final string verbatim.
@@ -32,12 +60,8 @@ export function OdometerNumber({
   );
 
   useEffect(() => {
-    if (typeof document === "undefined") return;
-    const sync = () => setLowGraphics(document.body.classList.contains("low-graphics"));
-    sync();
-    const observer = new MutationObserver(sync);
-    observer.observe(document.body, { attributes: true, attributeFilter: ["class"] });
-    return () => observer.disconnect();
+    setLowGraphics(typeof document !== "undefined" && document.body.classList.contains("low-graphics"));
+    return subscribeLowGraphics(setLowGraphics);
   }, []);
 
   const text = String(value);

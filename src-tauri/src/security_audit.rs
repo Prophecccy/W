@@ -30,13 +30,18 @@ pub fn sanitize_log_text(input: &str) -> String {
     let cleaned: String = input
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
-        .take(200)
         .collect();
 
-    if cleaned.contains("GOCSPX-") || cleaned.contains("gsk_") || cleaned.contains("eyJ") {
+    // Redact BEFORE truncating so tokens starting near char 200 are never partially leaked.
+    if cleaned.contains("GOCSPX-")
+        || cleaned.contains("gsk_")
+        || cleaned.contains("eyJ")
+        || cleaned.contains("ya29.")
+        || cleaned.contains("1//")
+    {
         return "[REDACTED_SENSITIVE_VALUE]".to_string();
     }
-    cleaned
+    cleaned.chars().take(200).collect()
 }
 
 fn json_escape(s: &str) -> String {
@@ -140,5 +145,9 @@ mod tests {
         assert_eq!(sanitize_log_text("bad\r\ninput\0test"), "bad  input test");
         assert_eq!(sanitize_log_text("leaked GOCSPX-secret_value"), "[REDACTED_SENSITIVE_VALUE]");
         assert_eq!(sanitize_log_text("eyJhbGciOiJSUzI1NiJ9.payload.sig"), "[REDACTED_SENSITIVE_VALUE]");
+        assert_eq!(sanitize_log_text("token=ya29.a0AfH6SM_secret"), "[REDACTED_SENSITIVE_VALUE]");
+        assert_eq!(sanitize_log_text("refresh=1//0g_secret_token"), "[REDACTED_SENSITIVE_VALUE]");
+        let late_token = format!("{}ya29.secret_after_200_chars", "a".repeat(198));
+        assert_eq!(sanitize_log_text(&late_token), "[REDACTED_SENSITIVE_VALUE]");
     }
 }

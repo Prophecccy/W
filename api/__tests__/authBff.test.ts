@@ -536,6 +536,8 @@ describe("Vercel BFF Auth, RBAC, BFLA & BOLA Security Suite", () => {
       const loginRes = createMockRes();
       await loginHandler(loginReq, loginRes.res);
       expect(loginRes.res.statusCode).toBe(302);
+      const defaultLocation = String(loginRes.headers["location"] || "");
+      expect(defaultLocation).not.toContain("auth/tasks");
       const setCookies = loginRes.headers["set-cookie"];
       const cookieList = Array.isArray(setCookies) ? setCookies : [String(setCookies)];
       expect(cookieList.some((c) => c.startsWith(`${OAUTH_MODE_COOKIE_NAME}=popup;`))).toBe(true);
@@ -569,6 +571,19 @@ describe("Vercel BFF Auth, RBAC, BFLA & BOLA Security Suite", () => {
       await callbackHandler(queryFallbackReq, queryFallbackRes.res);
       expect(queryFallbackRes.res.statusCode).toBe(302);
       expect(queryFallbackRes.headers["location"]).toBe("/oauth-complete?status=csrf_error");
+
+      // Opt-in includeTasks=1 appends Google Tasks scope and incremental authorization
+      const tasksLoginReq = createMockReq({
+        method: "GET",
+        url: "/api/auth/login?mode=popup&includeTasks=1",
+        headers: { host: "w.example.com", "x-forwarded-host": "w.example.com" },
+      });
+      const tasksLoginRes = createMockRes();
+      await loginHandler(tasksLoginReq, tasksLoginRes.res);
+      expect(tasksLoginRes.res.statusCode).toBe(302);
+      const tasksLocation = new URL(String(tasksLoginRes.headers["location"] || ""));
+      expect(tasksLocation.searchParams.get("scope")).toContain("https://www.googleapis.com/auth/tasks");
+      expect(tasksLocation.searchParams.get("include_granted_scopes")).toBe("true");
     });
 
     it("handles invalid upstream JSON in callback with abort timeout signal", async () => {

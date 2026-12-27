@@ -7,19 +7,19 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Git release tag (e.g. Beta.v.1.1.1) — the semver for the updater comes from tauri.conf.json, not this tag'
+        description: 'Git release tag (e.g. Beta.v.1.4) — the semver for the updater comes from tauri.conf.json, not this tag'
         required: true
-        default: 'Beta.v.1.1.1'
+        default: 'Beta.v.1.4'
       changelog:
         description: 'Release changelog / description'
         required: true
         default: |
-          W — Beta v1.1.1 Release
+          W — Beta.v.1.4 Release (semver 2.0.5)
 
-          - Added 5-tier on-device Whisper dictation (Tiny, Base, Distil-Small, Small, Large-v3-Turbo) with self-hosted WASM runtime and Hugging Face CSP fixes.
-          - Added persistent background dictation across route navigation plus live `[ ✕ ]` cancellation for ongoing transcriptions and weight downloads.
-          - Hardened Daily Note 4 AM rollover isolation (`useLogicalToday`, per-day `key`) and added active logical date badge (`[ DAILY NOTE · DATE ]`).
-          - Improved Settings page typography readability and added a floating `SAVE CHANGES` action bar, alongside Google Drive OAuth error surfacing and native token exchange fixes.
+          - Optional Dual-Layer Encryption Vault (v3): AES-256-GCM + XChaCha20-Poly1305 with 5-word Argon2id passphrase, 256-bit W1- Recovery Key, independent toggles in Settings → Security, plus full V1–V12 vault audit fixes (DPAPI lock coverage, sign-out DEK wipe, decrypt failure toast, truthful rollback errors).
+          - Todo System, Sub-Todos & Sticky Notes Overhaul: per-subtodo LWW multi-device sync merge, atomic stepIncrementNumberedTodo, MAX_SUBTODOS (50), non-mutating deadlineChecker, scheduled future-date sticky visibility, drag-handle scoping, and safe undo rollback.
+          - Connecting AI (Gemini / Google Tasks Inbox): dedicated [ GEMINI ] Settings tab with copyable Master Saved Prompt, DELETE → UPDATE → CREATE command ordering, pagination + lazy HabitGroup resolution, strict color/date/target validation, and upgraded NLP entity scoring.
+          - Full-Stack UI, Motion & Reliability Sweep: 6-wave UI/UX & motion audit (Batch 93) plus 3-wave full-codebase audit remediation (Batch 97) covering Rust lockdown/audit/workerw hardening, Vercel BFF audit/JWKS fixes, BlockOverlay race guard, dailyResetTime threading across analytics/freeze/strikes, 365-day auto-freeze clock-jump cap, weekly/monthly period bucketing, Settings stale-draft ref guard, PunishmentModal target-1 filter & rollback, and export CSV Map optimization.
 
 jobs:
   release:
@@ -83,7 +83,7 @@ jobs:
           tagName: "${{ github.event.inputs.version || github.ref_name }}"
           releaseName: "W Desktop ${{ github.event.inputs.version || github.ref_name }}"
           releaseBody: |
-            ${{ github.event.inputs.changelog || 'W — Beta v1.1.1 Release: 5-tier Local Whisper dictation with background recording and live cancellation, Daily Note 4 AM rollover hardening with active date badge, readable Settings typography with floating Save Changes bar, and Google Drive OAuth fixes.' }}
+            ${{ github.event.inputs.changelog || 'W — Beta.v.1.4 Release (2.0.5): Optional v3 dual-layer encryption vault + audit fixes, todo/sub-todo per-step LWW merge & sticky note upgrades, Gemini Google Tasks Inbox & NLP, full 6-wave UI/motion sweep, and 3-wave full-codebase security/Rust/time/engine remediation.' }}
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true

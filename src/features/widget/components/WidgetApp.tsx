@@ -573,7 +573,7 @@ export function WidgetApp() {
     // Apply an additional 24px rendering safety buffer
     const targetLogicalWithBuffer = targetLogical + 24;
 
-    return Math.max(300, Math.min(820, targetLogicalWithBuffer));
+    return Math.max(400, Math.min(820, targetLogicalWithBuffer));
   }, [scheduledHabits, scheduledLimiters, habits, todayLog, periodLogs, today, userDoc?.settings?.weeklyResetDay, heightTrigger]);
 
   // ─── Auto-resize window height to fit habit count ─────────
@@ -603,7 +603,7 @@ export function WidgetApp() {
           isAutoResizingRef.current = true;
           await win.setSize(new PhysicalSize(targetPhysicalWidth, targetPhysical));
           currentSizeRef.current = { width: targetPhysicalWidth, height: targetPhysical };
-          setTimeout(() => {
+          scheduleTimeout(() => {
             isAutoResizingRef.current = false;
           }, 150);
           // Auto-resizing size to fit habit content does NOT overwrite saved window coordinates!
@@ -810,9 +810,11 @@ export function WidgetApp() {
             // this establishes a new intentional placement.
             setFallbackPositionActive(false);
 
+            const latestX = lastPendingPositionRef.x;
+            const latestY = lastPendingPositionRef.y;
             let monName: string | undefined = undefined;
-            let relX = pos.payload.x;
-            let relY = pos.payload.y;
+            let relX = latestX;
+            let relY = latestY;
             let monLen = 1;
 
             try {
@@ -820,25 +822,25 @@ export function WidgetApp() {
               const monitors = await availableMonitors();
               monLen = monitors.length;
               const mon =
-                (await monitorFromPoint(pos.payload.x, pos.payload.y).catch(() => null)) ||
+                (await monitorFromPoint(latestX, latestY).catch(() => null)) ||
                 monitors.find(
                   (m: any) =>
-                    pos.payload.x >= m.position.x &&
-                    pos.payload.x < m.position.x + m.size.width &&
-                    pos.payload.y >= m.position.y &&
-                    pos.payload.y < m.position.y + m.size.height
+                    latestX >= m.position.x &&
+                    latestX < m.position.x + m.size.width &&
+                    latestY >= m.position.y &&
+                    latestY < m.position.y + m.size.height
                 ) ||
                 monitors[0];
               if (mon) {
                 monName = mon.name || undefined;
-                relX = pos.payload.x - mon.position.x;
-                relY = pos.payload.y - mon.position.y;
+                relX = latestX - mon.position.x;
+                relY = latestY - mon.position.y;
               }
             } catch {}
 
             saveWidgetPosition({
-              x: lastPendingPositionRef.x,
-              y: lastPendingPositionRef.y,
+              x: latestX,
+              y: latestY,
               width: currentSizeRef.current.width,
               height: currentSizeRef.current.height,
               monitorName: monName,

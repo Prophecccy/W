@@ -51,7 +51,19 @@ export function Sidebar({
 }: SidebarProps) {
   const { isDriveLinked } = useAuthContext();
   const [appVersion, setAppVersion] = useState("...");
+  const [isCompactViewport, setIsCompactViewport] = useState(() =>
+    typeof window !== "undefined" ? window.matchMedia("(max-width: 768px)").matches : false
+  );
   const swipeStartRef = useRef<{ x: number; y: number; id: number } | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(max-width: 768px)");
+    const onChange = (e: MediaQueryListEvent) => setIsCompactViewport(e.matches);
+    setIsCompactViewport(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
 
   useEffect(() => {
     if (isTauri()) {
@@ -95,9 +107,13 @@ export function Sidebar({
     }
   };
 
+  const isHiddenMobileDrawer = isCompactViewport && !isDrawerOpen;
+
   return (
     <aside
       className={`sidebar ${isFrozen ? "sidebar--frozen" : ""} ${isDrawerOpen ? "sidebar--drawer-open" : ""}`}
+      inert={isHiddenMobileDrawer ? true : undefined}
+      aria-hidden={isHiddenMobileDrawer ? true : undefined}
       onPointerDown={handleDrawerPointerDown}
       onPointerUp={handleDrawerPointerUp}
       onPointerCancel={() => {
@@ -128,7 +144,7 @@ export function Sidebar({
             to={isLocked ? "#" : item.to}
             title={isLocked ? `${item.label} (locked: 5/5 strikes reached)` : item.label}
             aria-disabled={isLocked || undefined}
-            aria-current={isLocked ? undefined : "page"}
+            {...(isLocked ? { "aria-current": undefined } : {})}
             tabIndex={isLocked ? -1 : undefined}
             onClick={(e) => {
               if (isLocked) {

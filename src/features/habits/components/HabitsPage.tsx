@@ -86,7 +86,7 @@ export function HabitsPage() {
       }
     }
     loadData();
-  }, [today, refreshKey, userDoc?.settings?.weeklyResetDay]);
+  }, [today, refreshKey, userDoc?.settings?.weeklyResetDay, userDoc?.settings?.dailyResetTime]);
 
   // ── Cross-window sync: listen for habit updates from Dashboard/Widget ──
   useEffect(() => {
@@ -251,11 +251,9 @@ export function HabitsPage() {
       const habit = habits.find(h => h.id === habitId);
       const target = habit?.metric?.targetValue ?? 1;
       
-      // Optimistic UI
-      let updatedLog: HabitLog | null = null;
-      setLog(prev => {
-        if (!prev) return prev;
-        const existing = prev.habits?.[habitId];
+      // Optimistic UI (keep state updaters pure under React 19 StrictMode)
+      if (log) {
+        const existing = log.habits?.[habitId];
         const existingValue = existing?.value ?? 0;
         const newValue = existingValue + 1;
         const isCompleted =
@@ -264,11 +262,11 @@ export function HabitsPage() {
             : habit?.type === "limiter"
               ? false
               : true;
-        
-        updatedLog = {
-          ...prev,
+
+        const nextLog: HabitLog = {
+          ...log,
           habits: {
-            ...prev.habits,
+            ...log.habits,
             [habitId]: {
               completed: isCompleted,
               value: newValue,
@@ -278,19 +276,15 @@ export function HabitsPage() {
             }
           }
         };
-
-        // Also update periodLogs optimistically
+        setLog(nextLog);
         setPeriodLogs(prevLogs => {
           const index = prevLogs.findIndex(l => l.date === today);
           if (index >= 0) {
-            return prevLogs.map((l, i) => i === index ? updatedLog! : l);
-          } else {
-            return [...prevLogs, updatedLog!];
+            return prevLogs.map((l, i) => i === index ? nextLog : l);
           }
+          return [...prevLogs, nextLog];
         });
-
-        return updatedLog;
-      });
+      }
 
       const updates = await completeHabit(habitId, 1, target, "", userDoc?.settings?.dailyResetTime);
       if (updates) {
@@ -318,58 +312,48 @@ export function HabitsPage() {
     const originalPeriodLogs = periodLogs ? [...periodLogs] : [];
 
     try {
-      let updatedLog: HabitLog | null = null;
-      setLog(prev => {
-        if (!prev) return prev;
-        const newHabits = { ...prev.habits };
+      if (log) {
+        const newHabits = { ...log.habits };
         const existing = newHabits[habitId];
+        let nextLog: HabitLog;
         if (!existing || !existing.completions?.length) {
           delete newHabits[habitId];
-          updatedLog = { ...prev, habits: newHabits };
-          setPeriodLogs(prevLogs => {
-            const index = prevLogs.findIndex(l => l.date === today);
-            if (index >= 0) {
-              return prevLogs.map((l, i) => i === index ? updatedLog! : l);
+          nextLog = { ...log, habits: newHabits };
+        } else {
+          const newCompletions = existing.completions.slice(0, -1);
+          const lastValue = existing.completions[existing.completions.length - 1].value;
+          const newValue = Math.max(0, (existing.value ?? 0) - lastValue);
+
+          const habit = originalHabits.find(h => h.id === habitId);
+          const isMulti = habit && (habit.period === "weekly" || habit.period === "monthly" || habit.period === "interval");
+          const targetVal = habit?.type === "standard" ? (habit.frequency || 1) : (existing.target ?? 1);
+
+          let isCompleted = false;
+          if (habit) {
+            if (habit.type === "limiter") {
+              isCompleted = false;
+            } else if (isMulti) {
+              const periodStart = getPeriodStart(habit, today, userDoc?.settings?.weeklyResetDay ?? 1);
+              const currentCum = getTotalInRange(originalPeriodLogs, habitId, periodStart);
+              isCompleted = (currentCum - lastValue) >= targetVal;
+            } else {
+              isCompleted = newValue >= targetVal;
             }
-            return prevLogs;
-          });
-          return updatedLog;
-        }
-
-        const newCompletions = existing.completions.slice(0, -1);
-        const lastValue = existing.completions[existing.completions.length - 1].value;
-        const newValue = Math.max(0, (existing.value ?? 0) - lastValue);
-        
-        const habit = originalHabits.find(h => h.id === habitId);
-        const isMulti = habit && (habit.period === "weekly" || habit.period === "monthly" || habit.period === "interval");
-        const targetVal = habit?.type === "standard" ? (habit.frequency || 1) : (existing.target ?? 1);
-        
-        let isCompleted = false;
-        if (habit) {
-          if (habit.type === "limiter") {
-            isCompleted = false;
-          } else if (isMulti) {
-            const periodStart = getPeriodStart(habit, today, userDoc?.settings?.weeklyResetDay ?? 1);
-            const currentCum = getTotalInRange(originalPeriodLogs, habitId, periodStart);
-            isCompleted = (currentCum - lastValue) >= targetVal;
-          } else {
-            isCompleted = newValue >= targetVal;
           }
+
+          newHabits[habitId] = { ...existing, completions: newCompletions, value: newValue, completed: isCompleted, updatedAt: Date.now() };
+          nextLog = { ...log, habits: newHabits };
         }
 
-        newHabits[habitId] = { ...existing, completions: newCompletions, value: newValue, completed: isCompleted, updatedAt: Date.now() };
-        updatedLog = { ...prev, habits: newHabits };
-        
+        setLog(nextLog);
         setPeriodLogs(prevLogs => {
           const index = prevLogs.findIndex(l => l.date === today);
           if (index >= 0) {
-            return prevLogs.map((l, i) => i === index ? updatedLog! : l);
+            return prevLogs.map((l, i) => i === index ? nextLog : l);
           }
           return prevLogs;
         });
-
-        return updatedLog;
-      });
+      }
 
       const updates = await uncompleteHabit(habitId, userDoc?.settings?.dailyResetTime);
       if (updates) {

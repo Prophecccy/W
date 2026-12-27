@@ -7,6 +7,7 @@ import { useDeviceContext } from "../../../shared/hooks/useDeviceContext";
 import { useScrollMemory } from "../../../shared/hooks/useScrollMemory";
 import { SkeletonCard } from "../../../shared/components/Skeleton/Skeleton";
 import { EmptyState } from "../../../shared/components/EmptyState/EmptyState";
+import { useToast } from "../../../shared/components/Toast/Toast";
 import { Todo } from "../types";
 import { HabitGroup } from "../../habits/types";
 import { getTodos, getCompletedTodos, completeTodo, completeNumberedTodoFull, incrementNumberedTodo, deleteTodo, toggleSubTodo } from "../services/todoService";
@@ -26,6 +27,7 @@ type LayoutMode = 'default' | 'grouped';
 export function TodosPage() {
   const { userDoc } = useOutletContext<{ userDoc: any }>();
   const { isMobile } = useDeviceContext();
+  const { showToast } = useToast();
   const scrollMem = useScrollMemory<HTMLDivElement>('todos-page');
   const [activeTodos, setActiveTodos] = useState<Todo[]>([]);
   const [completedTodos, setCompletedTodos] = useState<Todo[]>([]);
@@ -37,9 +39,14 @@ export function TodosPage() {
   const [layoutMode, setLayoutMode] = useState<LayoutMode>('default');
   const [expandedTodoIds, setExpandedTodoIds] = useState<Record<string, boolean>>({});
   const [todoToEdit, setTodoToEdit] = useState<Todo | undefined>(undefined);
-  const [undoTodo, setUndoTodo] = useState<Todo | null>(null);
-  const [showUndoToast, setShowUndoToast] = useState(false);
-  const skipNextRefresh = useRef(false);
+  const skipRefreshUntilRef = useRef(0);
+
+  const armSkipRefresh = () => {
+    skipRefreshUntilRef.current = Date.now() + 2000;
+  };
+  const clearSkipRefresh = () => {
+    skipRefreshUntilRef.current = 0;
+  };
 
   const loadData = async (isBackground = false) => {
     if (!isBackground) {
@@ -71,9 +78,11 @@ export function TodosPage() {
   // ── Custom event listener (N key / CommandPalette) ──
   useEffect(() => {
     const handleOpenForm = () => setIsFormOpen(true);
-    const handleSkipRefresh = () => { skipNextRefresh.current = true; };
+    const handleSkipRefresh = () => { armSkipRefresh(); };
+    const handleResetSkipRefresh = () => { clearSkipRefresh(); };
     window.addEventListener("w:open-todo-form", handleOpenForm);
     window.addEventListener("w:skip-todo-refresh", handleSkipRefresh);
+    window.addEventListener("w:reset-todo-refresh", handleResetSkipRefresh);
 
     const searchParams = new URLSearchParams(window.location.search);
     if (searchParams.get("action") === "new") {
@@ -85,8 +94,25 @@ export function TodosPage() {
     return () => {
       window.removeEventListener("w:open-todo-form", handleOpenForm);
       window.removeEventListener("w:skip-todo-refresh", handleSkipRefresh);
+      window.removeEventListener("w:reset-todo-refresh", handleResetSkipRefresh);
     };
   }, []);
+
+  useEffect(() => {
+    if (!isFormOpen && !isGroupManagerOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        if (isFormOpen) {
+          setIsFormOpen(false);
+          setTodoToEdit(undefined);
+        } else if (isGroupManagerOpen) {
+          setIsGroupManagerOpen(false);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isFormOpen, isGroupManagerOpen]);
 
   useEffect(() => {
     let active = true;
@@ -114,8 +140,8 @@ export function TodosPage() {
         });
         const unsubTodo = await listen("widget-todo-updated", () => {
           if (active) {
-            if (skipNextRefresh.current) {
-              skipNextRefresh.current = false;
+            if (Date.now() < skipRefreshUntilRef.current) {
+              clearSkipRefresh();
               return;
             }
             loadData(true);
@@ -148,15 +174,6 @@ export function TodosPage() {
     };
   }, []);
 
-  useEffect(() => {
-    if (showUndoToast) {
-      const timer = setTimeout(() => {
-        setShowUndoToast(false);
-      }, 5000);
-      return () => clearTimeout(timer);
-    }
-  }, [showUndoToast]);
-
   const handleComplete = async (todoId: string, updatedTodo?: Todo) => {
     try {
       // Optimistic update
@@ -169,7 +186,7 @@ export function TodosPage() {
         setCompletedTodos(prev => [{...completedTodo, status: "done", completedAt: Date.now()}, ...prev]);
         
         // Skip the next Tauri event re-fetch since we initiated this change
-        skipNextRefresh.current = true;
+        armSkipRefresh();
 
         if (completedTodo.type === "numbered") {
            await completeNumberedTodoFull(todoId, completedTodo);
@@ -177,13 +194,17 @@ export function TodosPage() {
            await completeTodo(todoId);
         }
 
-        // Show undo toast
-        setUndoTodo(completedTodo);
-        setShowUndoToast(true);
+        // Show global toast with undo action
+        showToast(`[ TODO COMPLETED ] - ${completedTodo.title}`, {
+          actionLabel: "UNDO",
+          onAction: () => {
+            void handleUndoComplete(completedTodo);
+          },
+        });
       }
     } catch (e) {
       console.error(e);
-      skipNextRefresh.current = false;
+      clearSkipRefresh();
       loadData(true); // revert silently or update
     }
   };
@@ -192,6 +213,7 @@ export function TodosPage() {
     const todo = activeTodos.find(t => t.id === todoId);
     if (!todo) return;
 
+    const prevSubtodos = todo.subtodos || [];
     const preview = applySubTodoToggle(todo, subtodoId);
     if (!preview.ok) return;
 
@@ -205,42 +227,59 @@ export function TodosPage() {
     if (preview.shouldCompleteParent) {
       setActiveTodos(prev => prev.filter(t => t.id !== todoId));
       setCompletedTodos(prev => [optimisticTodo, ...prev]);
-      setUndoTodo(optimisticTodo);
-      setShowUndoToast(true);
+      showToast(`[ TODO COMPLETED ] - ${optimisticTodo.title}`, {
+        actionLabel: "UNDO",
+        onAction: () => {
+          void handleUndoComplete({ ...todo, status: "active", completedAt: null }, prevSubtodos);
+        },
+      });
     } else {
       setActiveTodos(prev => prev.map(t => (t.id === todoId ? optimisticTodo : t)));
     }
 
     try {
-      skipNextRefresh.current = true;
+      armSkipRefresh();
       const res = await toggleSubTodo(todoId, subtodoId);
       if (!res.ok) {
-        skipNextRefresh.current = false;
+        clearSkipRefresh();
         loadData(true);
       }
     } catch (e) {
       console.error("Failed to toggle sub-todo:", e);
-      skipNextRefresh.current = false;
+      clearSkipRefresh();
       loadData(true);
     }
   };
 
-  const handleUndoComplete = async () => {
-    if (!undoTodo) return;
+  const handleUndoComplete = async (targetTodo: Todo, restoreSubtodos?: Todo["subtodos"]) => {
     try {
-      const todoId = undoTodo.id;
+      const todoId = targetTodo.id;
       const { updateTodo } = await import("../services/todoService");
-      skipNextRefresh.current = true;
-      await updateTodo(todoId, { status: "active", completedAt: null });
+      armSkipRefresh();
+      const updates: Partial<Todo> = { status: "active", completedAt: null };
+      if (restoreSubtodos) {
+        updates.subtodos = restoreSubtodos;
+      }
+      if (targetTodo.type === "numbered" && targetTodo.numbered) {
+        updates.numbered = { ...targetTodo.numbered };
+      }
+      await updateTodo(todoId, updates);
       
       setCompletedTodos(prev => prev.filter(t => t.id !== todoId));
-      setActiveTodos(prev => [...prev, { ...undoTodo, status: "active" }]);
-      
-      setUndoTodo(null);
-      setShowUndoToast(false);
+      setActiveTodos(prev => [
+        ...prev,
+        {
+          ...targetTodo,
+          status: "active",
+          completedAt: null,
+          ...(restoreSubtodos ? { subtodos: restoreSubtodos } : {}),
+        },
+      ]);
     } catch (e) {
       console.error("Failed to undo todo completion:", e);
-      skipNextRefresh.current = false;
+      clearSkipRefresh();
+      showToast("[ UNDO FAILED — RETRY ]");
+      loadData(true);
     }
   };
 
@@ -248,14 +287,15 @@ export function TodosPage() {
     try {
       const todoId = todo.id;
       const { updateTodo } = await import("../services/todoService");
-      skipNextRefresh.current = true;
+      armSkipRefresh();
       await updateTodo(todoId, { status: "active", completedAt: null });
       
       setCompletedTodos(prev => prev.filter(t => t.id !== todoId));
-      setActiveTodos(prev => [...prev, { ...todo, status: "active" }]);
+      setActiveTodos(prev => [...prev, { ...todo, status: "active", completedAt: null }]);
     } catch (e) {
       console.error("Failed to reactivate completed todo:", e);
-      skipNextRefresh.current = false;
+      clearSkipRefresh();
+      loadData(true);
     }
   };
 
@@ -265,11 +305,12 @@ export function TodosPage() {
       try {
         // Optimistic delete
         setActiveTodos(prev => prev.filter(t => t.id !== todoId));
-        skipNextRefresh.current = true;
+        armSkipRefresh();
         await deleteTodo(todoId);
       } catch (e) {
         console.error(e);
-        skipNextRefresh.current = false;
+        window.dispatchEvent(new CustomEvent("w:toast", { detail: "[ DELETE FAILED — RETRY ]" }));
+        clearSkipRefresh();
         loadData(true);
       }
     }
@@ -380,20 +421,22 @@ export function TodosPage() {
             </span>
           </button>
         </div>
-        <button
-          type="button"
-          className="btn-action btn-action--secondary todos-page__action-btn"
-          onClick={() => setIsGroupManagerOpen(true)}
-        >
-          [ GROUPS ]
-        </button>
-        <button
-          type="button"
-          className="btn-action btn-action--primary todos-page__action-btn"
-          onClick={() => setIsFormOpen(true)}
-        >
-          [ + NEW TODO ]
-        </button>
+        <div className="todos-page__actions">
+          <button
+            type="button"
+            className="btn-action btn-action--secondary todos-page__action-btn"
+            onClick={() => setIsGroupManagerOpen(true)}
+          >
+            [ GROUPS ]
+          </button>
+          <button
+            type="button"
+            className="btn-action btn-action--primary todos-page__action-btn"
+            onClick={() => setIsFormOpen(true)}
+          >
+            [ + NEW TODO ]
+          </button>
+        </div>
       </header>
 
       <div className="todos-page__content" ref={scrollMem.ref}>
@@ -405,18 +448,18 @@ export function TodosPage() {
           </div>
         ) : (
           <>
-            {currentTodos.length === 0 ? (
-              <div className="todos-empty-wrapper">
-                <EmptyState
-                  icon={<ListTodo size={22} strokeWidth={1.6} />}
-                  title="NO ACTIVE TODOS"
-                  description="Capture a single action, numbered repetition target, or multi-step goal."
-                  actionLabel="[ + NEW TODO ]"
-                  onAction={() => setIsFormOpen(true)}
-                />
-              </div>
-            ) : (
-              <div style={{ maxWidth: "800px", margin: "0 auto", width: "100%", display: "flex", flexDirection: "column" }}>
+            <div style={{ maxWidth: "800px", margin: "0 auto", width: "100%", display: "flex", flexDirection: "column" }}>
+              {currentTodos.length === 0 ? (
+                <div className="todos-empty-wrapper">
+                  <EmptyState
+                    icon={<ListTodo size={22} strokeWidth={1.6} />}
+                    title="NO ACTIVE TODOS"
+                    description="Capture a single action, numbered repetition target, or multi-step goal."
+                    actionLabel="[ + NEW TODO ]"
+                    onAction={() => setIsFormOpen(true)}
+                  />
+                </div>
+              ) : (
                 <section style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
                   {layoutMode === "default" ? (
                     <AnimatePresence mode="popLayout" initial={false}>
@@ -492,6 +535,7 @@ export function TodosPage() {
                     </div>
                   )}
                 </section>
+              )}
  
                 <div style={{ display: "flex", flexDirection: "column", gap: "32px", marginTop: "32px" }}>
                   {futureTodos.length > 0 && (
@@ -573,7 +617,6 @@ export function TodosPage() {
                   )}
                 </div>
               </div>
-            )}
           </>
         )}
       </div>
@@ -598,6 +641,7 @@ export function TodosPage() {
               onClick={(e) => e.stopPropagation()}
             >
               <TodoForm 
+                key={todoToEdit?.id ?? "new"}
                 groups={groups} 
                 onClose={() => {
                   setIsFormOpen(false);
@@ -633,43 +677,6 @@ export function TodosPage() {
           </motion.div>
         )}
       </AnimatePresence>
-
-      {showUndoToast && undoTodo && (
-        <div className="habits-undo-toast" style={{
-          position: "fixed",
-          bottom: "24px",
-          left: "50%",
-          transform: "translateX(-50%)",
-          background: "var(--bg-elevated)",
-          border: "1px solid var(--accent)",
-          padding: "12px 24px",
-          borderRadius: "4px",
-          display: "flex",
-          alignItems: "center",
-          gap: "16px",
-          zIndex: 1000,
-          boxShadow: "0 8px 32px rgba(0,0,0,0.5)",
-          fontFamily: "var(--font-mono)",
-          fontSize: "12px",
-          animation: "todoFormSlideUp 0.2s ease-out"
-        }}>
-          <span style={{ color: "var(--text-primary)" }}>[ TODO COMPLETED ] - {undoTodo.title}</span>
-          <button 
-            onClick={handleUndoComplete} 
-            className="t-label" 
-            style={{ 
-              background: "none", 
-              border: "none", 
-              color: "var(--accent)", 
-              cursor: "pointer", 
-              padding: 0,
-              textDecoration: "underline" 
-            }}
-          >
-            [ UNDO ]
-          </button>
-        </div>
-      )}
     </div>
   );
 }

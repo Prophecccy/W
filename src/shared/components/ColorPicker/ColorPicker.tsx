@@ -40,34 +40,53 @@ interface ColorPickerProps {
 
 export function ColorPicker({ selectedColor, onSelect }: ColorPickerProps) {
   const [isOpen, setIsOpen] = useState(false);
+  const [openUpward, setOpenUpward] = useState(false);
   const [tempColor, setTempColor] = useState(selectedColor);
   const popoverRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const previewActiveRef = useRef(false);
   const applyAccentWipe = useAccentWipe();
 
   useEffect(() => {
     setTempColor(selectedColor);
   }, [selectedColor]);
 
-  // Live preview without radial wipe — wipe fires strictly on confirm
-  useEffect(() => {
-    const isTauri = typeof window !== "undefined" && !!(window as any).__TAURI_INTERNALS__;
-    const targetColor = isOpen ? tempColor : selectedColor;
-
-    document.documentElement.style.setProperty("--accent", targetColor);
-    const rgb = hexToRgbString(targetColor);
+  const applyColorPreview = (color: string) => {
+    document.documentElement.style.setProperty("--accent", color);
+    const rgb = hexToRgbString(color);
     if (rgb) {
       document.documentElement.style.setProperty("--accent-rgb", rgb);
     }
-
+    const isTauri = typeof window !== "undefined" && !!(window as any).__TAURI_INTERNALS__;
     if (isTauri) {
       import("@tauri-apps/api/event")
         .then(({ emit }) => {
-          emit("color-preview", targetColor).catch(() => {});
+          emit("color-preview", color).catch(() => {});
         })
         .catch(console.error);
     }
+  };
+
+  // Live preview strictly while popover is open — never emits or writes CSS vars on mount while closed
+  useEffect(() => {
+    if (!isOpen) {
+      if (previewActiveRef.current) {
+        previewActiveRef.current = false;
+        applyColorPreview(selectedColor);
+      }
+      return;
+    }
+    previewActiveRef.current = true;
+    applyColorPreview(tempColor);
   }, [tempColor, isOpen, selectedColor]);
+
+  useEffect(() => {
+    if (!isOpen || !popoverRef.current) return;
+    const rect = popoverRef.current.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const spaceAbove = rect.top;
+    setOpenUpward(spaceBelow < 280 && spaceAbove > spaceBelow);
+  }, [isOpen]);
 
   const closeAndRestoreFocus = (revert = false) => {
     if (revert) setTempColor(selectedColor);
@@ -87,6 +106,7 @@ export function ColorPicker({ selectedColor, onSelect }: ColorPickerProps) {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
+        e.stopPropagation();
         closeAndRestoreFocus(true);
       }
     };
@@ -106,7 +126,9 @@ export function ColorPicker({ selectedColor, onSelect }: ColorPickerProps) {
     const rect = e.currentTarget.getBoundingClientRect();
     const origin = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
     playMechanicalClick();
+    previewActiveRef.current = false;
     applyAccentWipe(() => {
+      applyColorPreview(tempColor);
       onSelect(tempColor);
       setIsOpen(false);
     }, origin);
@@ -140,8 +162,8 @@ export function ColorPicker({ selectedColor, onSelect }: ColorPickerProps) {
           <motion.div
             role="dialog"
             aria-label="Accent color picker"
-            className="color-picker-popover"
-            style={{ transformOrigin: "top right" }}
+            className={`color-picker-popover${openUpward ? " color-picker-popover--upward" : ""}`}
+            style={{ transformOrigin: openUpward ? "bottom right" : "top right" }}
             variants={ORIGIN_MENU_VARIANTS}
             initial="hidden"
             animate="visible"

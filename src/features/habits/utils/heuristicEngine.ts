@@ -37,8 +37,20 @@ const OVERWHELMING_FAIL_RATE = 0.9;
 const OVERWHELMING_MIN_AT_RISK_DAYS = 7;
 
 // ─── Helper for Reset Boundary ───────────────────────────────────
+function parseResetTime(resetTime: string): [number, number] {
+  if (typeof resetTime !== "string") return [4, 0];
+  const parts = resetTime.split(":");
+  if (parts.length !== 2) return [4, 0];
+  const rh = Number(parts[0]);
+  const rm = Number(parts[1]);
+  if (!Number.isFinite(rh) || !Number.isFinite(rm) || rh < 0 || rh > 23 || rm < 0 || rm > 59) {
+    return [4, 0];
+  }
+  return [rh, rm];
+}
+
 function getMinutesSinceReset(d: Date, resetTime: string): number {
-  const [rh, rm] = resetTime.split(":").map(Number);
+  const [rh, rm] = parseResetTime(resetTime);
   const resetMinutes = rh * 60 + rm;
   const timeMinutes = d.getHours() * 60 + d.getMinutes();
   
@@ -68,7 +80,8 @@ export function calculateRisk(
   uncompletedToday: number,
   weeklyResetDay: number = 1,
   now: Date = new Date(),
-  activeHabitIds?: Set<string> | string[]
+  activeHabitIds?: Set<string> | string[],
+  allHabits?: Habit[]
 ): RiskResult {
   const ageMs = now.getTime() - habit.createdAt;
   const historyCount = historicalLogs.filter((log) => log.habits && log.habits[habit.id]).length;
@@ -88,7 +101,14 @@ export function calculateRisk(
 
   const timePressure = calcTimePressure(dailyResetTime, now);
   const variance = calcVariance(habit.id, historicalLogs, dailyResetTime, now);
-  const loadFactor = calcLoadFactor(habit.id, historicalLogs, uncompletedToday, activeHabitIds);
+  const loadFactor = calcLoadFactor(
+    habit.id,
+    historicalLogs,
+    uncompletedToday,
+    activeHabitIds,
+    allHabits,
+    weeklyResetDay
+  );
 
   const raw = W_TIME * timePressure + W_VARIANCE * variance + W_LOAD * loadFactor;
   const shouldSuppressEarly =
@@ -225,7 +245,9 @@ function calcLoadFactor(
   _habitId: string,
   logs: HabitLog[],
   uncompletedToday: number,
-  activeHabitIds?: Set<string> | string[]
+  activeHabitIds?: Set<string> | string[],
+  allHabits?: Habit[],
+  weeklyResetDay: number = 1
 ): number {
   const activeSet = activeHabitIds
     ? (activeHabitIds instanceof Set ? activeHabitIds : new Set(activeHabitIds))
@@ -235,6 +257,14 @@ function calcLoadFactor(
   const dailyCounts: number[] = [];
 
   for (const log of logs) {
+    if (allHabits && allHabits.length > 0 && log.date) {
+      const hadScheduled = allHabits.some((h) => {
+        if (activeSet && !activeSet.has(h.id)) return false;
+        if (h.type === "limiter") return false;
+        return isHabitScheduledToday({ ...h, lastCompletedDate: null }, log.date, weeklyResetDay);
+      });
+      if (!hadScheduled) continue;
+    }
     let count = 0;
     for (const [id, entry] of Object.entries(log.habits || {})) {
       if (activeSet && !activeSet.has(id)) continue;

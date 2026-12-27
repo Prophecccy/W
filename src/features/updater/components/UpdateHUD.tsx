@@ -47,7 +47,7 @@ export function UpdateHUD() {
           key="update-hud"
           className={`update-hud ${phase === "error" ? "update-hud--error" : ""}`}
           role={phase === "error" ? "alert" : "status"}
-          aria-live={phase === "error" ? "assertive" : "polite"}
+          aria-live={phase === "error" ? "assertive" : phase === "downloading" ? "off" : "polite"}
           initial={{ opacity: 0, y: 18, scale: 0.97 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: 14, scale: 0.97 }}
@@ -162,7 +162,7 @@ function renderPhase(
               >
                 {updateInfo.body}
               </motion.div>
-              {updateInfo.body.length > 90 && (
+              {updateInfo.body.length > 60 && (
                 <button
                   type="button"
                   className="update-hud__notes-toggle t-meta"

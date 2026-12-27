@@ -2,6 +2,18 @@ import { db, auth, collection, doc, getDocs, getDoc, addDoc, updateDoc, deleteDo
 import { sanitizeText } from "../../../shared/utils/security";
 import { Habit } from "../types";
 import { isHabitEnded } from "../utils/scheduleEngine";
+import { isTauri } from "../../../shared/utils/tauri";
+
+async function notifyHabitUpdated(habitId?: string, action: string = "create") {
+  if (isTauri()) {
+    try {
+      const { emit } = await import("@tauri-apps/api/event");
+      await emit("widget-habit-updated", { habitId, action });
+    } catch (e) {
+      console.warn("Failed to emit widget-habit-updated:", e);
+    }
+  }
+}
 
 function uid(): string {
   const u = auth.currentUser;
@@ -30,6 +42,7 @@ export async function createHabit(
     uid: userId,
     createdAt,
   });
+  await notifyHabitUpdated(ref.id, "create");
   return { ...sanitizedData, id: ref.id, uid: userId, createdAt } as Habit;
 }
 
@@ -84,6 +97,7 @@ export async function updateHabit(
     sanitizedUpdates.description = sanitizeText(sanitizedUpdates.description, 500);
   }
   await updateDoc(docRef, sanitizedUpdates as { [x: string]: any });
+  await notifyHabitUpdated(habitId, "update");
 }
 
 // ─── Archive ─────────────────────────────────────────────────────
@@ -98,6 +112,7 @@ export async function archiveHabit(habitId: string): Promise<void> {
     isArchived: true,
     archivedAt: Date.now(),
   });
+  await notifyHabitUpdated(habitId, "archive");
 }
 
 /**
@@ -130,6 +145,7 @@ export async function archiveExpiredEndpointHabits(
       });
     }
     await batch.commit();
+    await Promise.allSettled(expired.map((h) => notifyHabitUpdated(h.id, "archive")));
     return expired.map((h) => h.id);
   } catch (err) {
     console.warn("[habitService] Failed to auto-archive expired endpoint habits:", err);
@@ -145,6 +161,7 @@ export async function deleteHabit(habitId: string): Promise<void> {
   const userId = uid();
   const docRef = doc(db, "users", userId, "habits", habitId);
   await deleteDoc(docRef);
+  await notifyHabitUpdated(habitId, "delete");
 }
 
 // ─── Reorder ─────────────────────────────────────────────────────

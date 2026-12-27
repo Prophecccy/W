@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import "./ConfettiParticles.css";
 
 interface ConfettiParticlesProps {
@@ -35,19 +35,21 @@ export function ConfettiParticles({
 }: ConfettiParticlesProps) {
   const skip = shouldSkipConfetti(lowGraphics);
   const [mounted, setMounted] = useState(!skip);
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
 
   useEffect(() => {
     if (skip) {
       setMounted(false);
-      onComplete?.();
+      onCompleteRef.current?.();
       return;
     }
     const timer = setTimeout(() => {
       setMounted(false);
-      onComplete?.();
+      onCompleteRef.current?.();
     }, 800);
     return () => clearTimeout(timer);
-  }, [onComplete, skip]);
+  }, [skip]);
 
   const particles = useMemo<ParticleStyle[]>(() => {
     return Array.from({ length: particleCount }).map(() => {

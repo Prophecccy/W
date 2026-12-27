@@ -13,6 +13,7 @@ export function useAuth() {
   });
   const [isDriveSessionExpired, setIsDriveSessionExpired] = useState<boolean>(false);
   const restoringRef = useRef(false);
+  const lastDrivePullAtRef = useRef<number>(0);
 
   useEffect(() => {
     if (!isSyncCapableContext()) return;
@@ -38,10 +39,14 @@ export function useAuth() {
   }, [user]);
 
   useEffect(() => {
-    const handleLinked = async () => {
+    const handleLinked = async (event: Event) => {
+      const skipPull = Boolean((event as CustomEvent<{ skipPull?: boolean }>).detail?.skipPull);
       console.info("[W Auth Hook] Google Drive linked event captured. Synchronizing state to true.");
       setIsDriveLinked(true);
       setIsDriveSessionExpired(false);
+      if (skipPull) {
+        lastDrivePullAtRef.current = Date.now();
+      }
       if (auth.currentUser && isSyncCapableContext()) {
         try {
           const { updateUserDoc } = await import("../services/userService");
@@ -50,8 +55,9 @@ export function useAuth() {
           console.error("[W Auth Hook] Failed to update user doc with driveLinked: true:", err);
         }
       }
-      if (!isSyncCapableContext()) return;
+      if (!isSyncCapableContext() || skipPull) return;
       try {
+        lastDrivePullAtRef.current = Date.now();
         const { getValidAccessToken, pullNotesFromDrive } = await import("../../../shared/services/googleDriveService");
         const accessToken = await getValidAccessToken();
         if (accessToken && auth.currentUser) {
@@ -152,6 +158,8 @@ export function useAuth() {
         const syncDriveIfLinked = async () => {
           const isLinked = localStorage.getItem("driveLinked") === "true";
           if (!isLinked) return;
+          if (Date.now() - lastDrivePullAtRef.current < 5000) return;
+          lastDrivePullAtRef.current = Date.now();
           try {
             const { pullAndMergeFromGoogleDrive } = await import("../../../shared/services/localDb");
             await pullAndMergeFromGoogleDrive();

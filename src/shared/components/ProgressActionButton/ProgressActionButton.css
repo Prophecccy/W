@@ -9,6 +9,11 @@
   transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease, opacity 0.16s ease;
 }
 
+button.progress-action-btn:hover:not(:disabled),
+button.progress-action-btn:active:not(:disabled) {
+  transform: none;
+}
+
 .progress-action-btn--success {
   border-color: #4ade80 !important;
   color: #4ade80 !important;

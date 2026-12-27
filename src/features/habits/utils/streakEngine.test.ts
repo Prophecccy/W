@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { calculateStreak } from "./streakEngine";
+import { calculateStreak, calculateGlobalStreak } from "./streakEngine";
 import { Habit, HabitLog } from "../types";
 
 function makeHabit(overrides: Partial<Habit> = {}): Habit {
@@ -190,5 +190,69 @@ describe("calculateStreak - specific_days", () => {
     ];
 
     expect(calculateStreak(habit, logs)).toBe(3);
+  });
+
+  it("preserves interval habit global streak across historical resting cooldown days", () => {
+    vi.setSystemTime(new Date("2026-12-24T12:00:00"));
+
+    const intervalHabit = makeHabit({
+      id: "habit-1",
+      period: "interval",
+      intervalDays: 2,
+      daysOfWeek: [],
+      startDate: "2026-12-20",
+      lastCompletedDate: "2026-12-24",
+    });
+
+    const logs: HabitLog[] = [
+      makeLog("2026-12-20", true),
+      makeLog("2026-12-22", true),
+      makeLog("2026-12-24", true),
+    ];
+
+    // 2026-12-24 (done), 2026-12-23 (resting), 2026-12-22 (done), 2026-12-21 (resting), 2026-12-20 (done)
+    expect(calculateGlobalStreak([intervalHabit], logs)).toBe(3);
+  });
+
+  it("computes interval streak from logs even when lastCompletedDate is null", () => {
+    vi.setSystemTime(new Date("2026-12-24T12:00:00"));
+
+    const intervalHabit = makeHabit({
+      id: "habit-1",
+      period: "interval",
+      intervalDays: 2,
+      daysOfWeek: [],
+      startDate: "2026-12-20",
+      lastCompletedDate: null,
+    });
+
+    const logs: HabitLog[] = [
+      makeLog("2026-12-20", true),
+      makeLog("2026-12-22", true),
+      makeLog("2026-12-24", true),
+    ];
+
+    expect(calculateStreak(intervalHabit, logs)).toBe(3);
+  });
+
+  it("respects custom weeklyResetDay in calculateStreak for weekly habits", () => {
+    // 2026-12-27 is Sunday. With weeklyResetDay = 0 (Sunday), 2026-12-20..26 is last week and 2026-12-27 is this week.
+    vi.setSystemTime(new Date("2026-12-27T12:00:00"));
+
+    const weeklyHabit = makeHabit({
+      id: "habit-1",
+      period: "weekly",
+      frequency: 1,
+      daysOfWeek: [],
+      startDate: "2026-12-13",
+    });
+
+    const logs: HabitLog[] = [
+      makeLog("2026-12-19", true), // Sat in week starting Sun 2026-12-13
+      makeLog("2026-12-20", true), // Sun in week starting Sun 2026-12-20
+      makeLog("2026-12-27", true), // Sun in week starting Sun 2026-12-27
+    ];
+
+    expect(calculateStreak(weeklyHabit, logs, undefined, 0)).toBe(3);
   });
 });

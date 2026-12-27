@@ -14,12 +14,14 @@ function userRef(userId: string) {
 
 // ─── Default state ───────────────────────────────────────────────
 
+const MAX_AUTO_FREEZE_GAP_DAYS = 365;
+
 const DEFAULT_FREEZE: FreezeState = {
   active: false,
   startDate: null,
   endDate: null,
   reason: null,
-  lastInteractionDate: getToday(),
+  lastInteractionDate: "",
   history: [],
 };
 
@@ -30,7 +32,8 @@ export async function getFreezeState(): Promise<FreezeState> {
   const snap = await getDoc(userRef(userId));
   if (!snap.exists()) throw new Error("User doc not found");
   const data = snap.data();
-  const raw = (data.freeze ?? { ...DEFAULT_FREEZE, lastInteractionDate: data.lastActiveDate ?? getToday() }) as FreezeState;
+  const fallbackToday = getToday(undefined, data?.settings?.dailyResetTime);
+  const raw = (data.freeze ?? { ...DEFAULT_FREEZE, lastInteractionDate: data.lastActiveDate ?? fallbackToday }) as FreezeState;
   // Ensure history is always an array (Firestore may omit it on first activation)
   if (!Array.isArray(raw.history)) {
     raw.history = [];
@@ -47,10 +50,22 @@ export async function isCurrentlyFrozen(): Promise<boolean> {
 
 export async function activateFreeze(
   reason: FreezeReason,
-  startDate?: string
+  startDate?: string,
+  resetTimeOverride?: string
 ): Promise<void> {
   const userId = uid();
-  const effectiveStart = startDate ?? getToday();
+  let resolvedResetTime = resetTimeOverride;
+  if (!startDate && resolvedResetTime === undefined) {
+    try {
+      const snap = await getDoc(userRef(userId));
+      if (snap.exists()) {
+        resolvedResetTime = snap.data()?.settings?.dailyResetTime;
+      }
+    } catch {
+      // Fall back to default reset time when doc read fails
+    }
+  }
+  const effectiveStart = startDate ?? getToday(undefined, resolvedResetTime);
 
   await updateDoc(userRef(userId), {
     "freeze.active": true,
@@ -62,17 +77,17 @@ export async function activateFreeze(
 
 // ─── Deactivate ──────────────────────────────────────────────────
 
-export async function deactivateFreeze(): Promise<void> {
+export async function deactivateFreeze(resetTimeOverride?: string): Promise<void> {
   const userId = uid();
   const ref = userRef(userId);
   const { runTransaction } = await import("../../../shared/config/firebase");
-  const today = getToday();
 
   await runTransaction(db, async (transaction) => {
     const snap = await transaction.get(ref);
     if (!snap.exists()) return;
 
     const data = snap.data();
+    const today = getToday(undefined, resetTimeOverride ?? data?.settings?.dailyResetTime);
     const freeze = (data.freeze ?? null) as FreezeState | null;
     if (!freeze || !freeze.active || !freeze.startDate) return;
 
@@ -126,10 +141,16 @@ export async function deactivateFreeze(): Promise<void> {
 let logQueue: string[] = [];
 let isFlushing = false;
 
+const MAX_FREEZE_DEBUG_LOG_BYTES = 65_536;
+
 async function flushLogQueue() {
   if (isFlushing || logQueue.length === 0) return;
-  if (typeof window === "undefined" || !(window as any).__TAURI_INTERNALS__) {
-    // Browser mode: clear queue and print to console
+  if (
+    !import.meta.env.DEV ||
+    typeof window === "undefined" ||
+    !(window as any).__TAURI_INTERNALS__
+  ) {
+    // Production & browser mode: never write unbounded debug logs to AppData
     logQueue = [];
     return;
   }
@@ -151,7 +172,10 @@ async function flushLogQueue() {
       }
     } catch (e) {}
     
-    const newLogs = currentLogs + "\n" + toWrite;
+    let newLogs = currentLogs ? currentLogs + "\n" + toWrite : toWrite;
+    if (newLogs.length > MAX_FREEZE_DEBUG_LOG_BYTES) {
+      newLogs = newLogs.slice(-MAX_FREEZE_DEBUG_LOG_BYTES);
+    }
     await writeTextFile(logFile, newLogs, { baseDir: BaseDirectory.AppData });
   } catch (e) {
     console.error("Failed to flush log queue:", e);
@@ -292,7 +316,16 @@ export async function checkAutoFreeze(
 
   // Write and commit retroactive log documents ONLY for dates that do not already exist
   // BEFORE activating freeze, so a batch failure never leaves freeze half-activated.
+  // Cap placeholder-doc backfill at MAX_AUTO_FREEZE_GAP_DAYS to protect against CMOS clock jumps.
   let logDate = new Date(freezeStart);
+  const minBackfillDate = new Date(todayD);
+  minBackfillDate.setDate(minBackfillDate.getDate() - MAX_AUTO_FREEZE_GAP_DAYS);
+  if (logDate < minBackfillDate) {
+    logDebug(
+      `checkAutoFreeze: Gap exceeds ${MAX_AUTO_FREEZE_GAP_DAYS} days; capping empty log backfill at ${formatDate(minBackfillDate)} (frozenSince preserved as ${frozenSince}).`
+    );
+    logDate = minBackfillDate;
+  }
 
   logDebug(`checkAutoFreeze: Preparing batch writes for missing gap days...`);
   let batch = writeBatch(db);
@@ -378,10 +411,13 @@ export function isDateInFreezeRange(
 
 // ─── Update interaction date ─────────────────────────────────────
 
-export async function updateInteractionDate(dateOverride?: string): Promise<void> {
+export async function updateInteractionDate(
+  dateOverride?: string,
+  resetTimeOverride?: string
+): Promise<void> {
   try {
     const userId = uid();
-    const today = dateOverride || getToday();
+    const today = dateOverride || getToday(undefined, resetTimeOverride);
     await updateDoc(userRef(userId), {
       lastActiveDate: today,
       "freeze.lastInteractionDate": today,

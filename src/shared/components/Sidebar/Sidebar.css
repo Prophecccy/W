@@ -257,7 +257,6 @@
   }
 
   .sidebar__link--active {
-    border-left-color: #FFFFFF;
     background: rgba(255, 255, 255, 0.04);
   }
 
@@ -323,9 +322,10 @@
     max-width: 82vw !important;
     height: 100% !important;
     height: 100dvh !important;
-    z-index: 1000 !important;
+    z-index: var(--z-sidebar, 900) !important;
     transform: translateX(-100%);
-    transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.25s ease;
+    visibility: hidden;
+    transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.25s ease, visibility 0s linear 0.25s;
     background: rgba(14, 15, 18, 0.96) !important;
     backdrop-filter: blur(20px) !important;
     -webkit-backdrop-filter: blur(20px) !important;
@@ -335,7 +335,15 @@
 
   .sidebar--drawer-open {
     transform: translateX(0) !important;
+    visibility: visible;
+    transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.25s ease, visibility 0s linear 0s;
     box-shadow: 12px 0 40px rgba(0, 0, 0, 0.9) !important;
+  }
+
+  body.low-graphics .sidebar {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: #0e0f12 !important;
   }
 
   .sidebar__drawer-close-btn {
@@ -409,6 +417,14 @@
 
 .sidebar--frozen .sidebar__divider {
   background: rgba(74, 222, 128, 0.15) !important;
+}
+
+body.low-graphics .sidebar__stat--warning,
+body.low-graphics .sidebar__stat--locked,
+body.low-graphics .sidebar__lockdown--active,
+body.low-graphics .sidebar__lockdown-icon,
+body.low-graphics .sidebar__logo--frozen {
+  animation: none !important;
 }
 
 @keyframes logo-glow {

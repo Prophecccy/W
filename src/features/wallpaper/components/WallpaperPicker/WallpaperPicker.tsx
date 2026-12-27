@@ -79,12 +79,16 @@ function WallpaperSlider({
       </div>
       <div className="wallpaper-slider-wrap">
         <div
-          ref={tilt.ref}
-          className={`wallpaper-slider-bubble ${active ? "is-active" : ""}`}
+          className="wallpaper-slider-bubble-pos"
           style={{ left: `calc(${pct}% + ${8 - pct * 0.16}px)` }}
           aria-hidden="true"
         >
-          <OdometerNumber value={displayValue} suffix={suffix} instant={active} />
+          <div
+            ref={tilt.ref}
+            className={`wallpaper-slider-bubble ${active ? "is-active" : ""}`}
+          >
+            <OdometerNumber value={displayValue} suffix={suffix} instant={active} />
+          </div>
         </div>
         <input
           id={id}
@@ -156,10 +160,19 @@ export function WallpaperPicker({
   const dimMobile = aesthetics.mobile?.dimIntensity ?? 0.2;
   const blurMobile = aesthetics.mobile?.blurIntensity ?? 0;
 
+  const broadcastRef = useRef<BroadcastChannel | null>(null);
+
   useEffect(() => {
+    try {
+      broadcastRef.current = new BroadcastChannel("w_channel");
+    } catch {
+      broadcastRef.current = null;
+    }
     const timers = timersRef.current;
     return () => {
       Object.values(timers).forEach(clearTimeout);
+      broadcastRef.current?.close();
+      broadcastRef.current = null;
     };
   }, []);
 
@@ -195,13 +208,11 @@ export function WallpaperPicker({
         mobile: { ...aesthetics.mobile, dimIntensity: v },
       });
     } else {
-      const channel = new BroadcastChannel("w_channel");
-      channel.postMessage({
+      broadcastRef.current?.postMessage({
         type: "WIDGET_AESTHETICS_PREVIEW",
         dimIntensity: v,
         blurIntensity: aesthetics.widget?.blurIntensity ?? 0,
       });
-      channel.close();
 
       onUpdateAesthetics({
         widget: { ...aesthetics.widget, dimIntensity: v },
@@ -221,13 +232,11 @@ export function WallpaperPicker({
         mobile: { ...aesthetics.mobile, blurIntensity: v },
       });
     } else {
-      const channel = new BroadcastChannel("w_channel");
-      channel.postMessage({
+      broadcastRef.current?.postMessage({
         type: "WIDGET_AESTHETICS_PREVIEW",
         dimIntensity: aesthetics.widget?.dimIntensity ?? 0.7,
         blurIntensity: v,
       });
-      channel.close();
 
       onUpdateAesthetics({
         widget: { ...aesthetics.widget, blurIntensity: v },
@@ -263,6 +272,9 @@ export function WallpaperPicker({
       const url = await uploadWallpaper(slot, file, rotation);
       setWallpapers((prev: Wallpapers) => ({ ...prev, [slot]: url }));
       if (slot === "widget" && user) {
+        onUpdateAesthetics({
+          widget: { ...aesthetics.widget, cropX, cropY },
+        });
         await updateUserDoc(user.uid, {
           "aesthetics.widget.cropX": cropX,
           "aesthetics.widget.cropY": cropY,

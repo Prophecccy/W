@@ -184,10 +184,16 @@
   padding-top: 6px;
 }
 
-.wallpaper-slider-bubble {
+.wallpaper-slider-bubble-pos {
   position: absolute;
   top: -26px;
-  transform: translateX(-50%) rotate(0deg);
+  transform: translateX(-50%);
+  pointer-events: none;
+  z-index: 5;
+}
+
+.wallpaper-slider-bubble {
+  transform: rotate(0deg);
   transform-origin: center bottom;
   padding: 3px 7px;
   border-radius: 4px;
@@ -201,7 +207,6 @@
   opacity: 0;
   transition: opacity 0.14s ease, transform 0.12s ease-out;
   will-change: transform, opacity;
-  z-index: 5;
 }
 
 .wallpaper-slider-bubble.is-active {

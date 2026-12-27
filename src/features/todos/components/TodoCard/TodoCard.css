@@ -1,5 +1,6 @@
 .todo-card {
   position: relative;
+  flex: 0 0 auto;
   background: rgba(18, 18, 26, 0.7);
   backdrop-filter: blur(12px) saturate(120%);
   -webkit-backdrop-filter: blur(12px) saturate(120%);
@@ -114,11 +115,14 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .todo-card__badges {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
 }
 
 .badge {
@@ -128,11 +132,6 @@
   border: none;
   color: var(--text-muted);
   text-shadow: var(--text-shadow-sharp);
-}
-
-.todo-card__priority-badge {
-  font-weight: 600;
-  letter-spacing: 0.5px;
 }
 
 .todo-card__progress-display {
@@ -211,7 +210,7 @@
   justify-content: center;
   padding: 6px;
   border-radius: 4px;
-  opacity: 0;
+  opacity: 0.38;
   transition: opacity 0.2s ease, color 0.2s ease, background-color 0.2s ease;
 }
 
@@ -312,6 +311,7 @@
 .todo-card__subtodo-item:hover:not(:disabled) {
   border-color: rgba(255, 255, 255, 0.18);
   background: rgba(255, 255, 255, 0.04);
+  transform: none;
 }
 
 .todo-card__subtodo-item--next {

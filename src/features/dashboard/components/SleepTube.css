@@ -95,10 +95,10 @@
 /* Signature subtle SVG liquid meniscus wave inside vertical desktop tube only */
 .sleep-tube__wave-clip {
   position: absolute;
-  top: -7px;
+  top: -2px;
   left: 0;
   right: 0;
-  height: 10px;
+  height: 5px;
   overflow: hidden;
   pointer-events: none;
   z-index: 2;

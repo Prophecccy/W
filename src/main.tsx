@@ -1,4 +1,4 @@
-import React from "react";
+import { StrictMode } from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import { initAudioOnUserGesture } from "./shared/services/tactileAudioService";
@@ -88,9 +88,9 @@ function handleEarlyOAuthCallback(): boolean {
 
 if (!handleEarlyOAuthCallback()) {
   ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-    <React.StrictMode>
+    <StrictMode>
       <App />
-    </React.StrictMode>
+    </StrictMode>
   );
 }
 

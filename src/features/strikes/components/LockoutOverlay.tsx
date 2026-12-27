@@ -1,4 +1,4 @@
-import { useState, type PointerEvent, type MouseEvent } from "react";
+import { useState, useRef, useEffect, type PointerEvent, type MouseEvent } from "react";
 import { motion } from "framer-motion";
 import { LucideIcon } from "../../../shared/components/IconPicker/LucideIcon";
 import { TextDecode } from "../../../shared/components/TextDecode/TextDecode";
@@ -18,8 +18,19 @@ export function LockoutOverlay({ onResolve }: LockoutOverlayProps) {
   const [syncState, setSyncState] = useState<ProgressActionState>("idle");
   const [syncStatus, setSyncStatus] = useState<string | null>(null);
   const [syncHasError, setSyncHasError] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, []);
 
   const handleSyncFromDrive = async () => {
+    if (syncing) return;
     playMechanicalClick();
     setSyncing(true);
     setSyncState("busy");
@@ -49,8 +60,10 @@ export function LockoutOverlay({ onResolve }: LockoutOverlayProps) {
         playMechanicalClick();
         setSyncState("success");
         setSyncStatus("[ SYNC COMPLETE: REFRESHING... ]");
-        setTimeout(() => {
-          if (typeof window !== "undefined") {
+        if (timerRef.current) clearTimeout(timerRef.current);
+        timerRef.current = setTimeout(() => {
+          timerRef.current = null;
+          if (mountedRef.current && typeof window !== "undefined") {
             window.location.reload();
           }
         }, 800);
@@ -58,9 +71,13 @@ export function LockoutOverlay({ onResolve }: LockoutOverlayProps) {
       } else {
         setSyncState("success");
         setSyncStatus("[ UP TO DATE ]");
-        setTimeout(() => {
-          setSyncState("idle");
-          setSyncStatus(null);
+        if (timerRef.current) clearTimeout(timerRef.current);
+        timerRef.current = setTimeout(() => {
+          timerRef.current = null;
+          if (mountedRef.current) {
+            setSyncState("idle");
+            setSyncStatus(null);
+          }
         }, 3000);
       }
     } catch (err) {
@@ -108,8 +125,10 @@ export function LockoutOverlay({ onResolve }: LockoutOverlayProps) {
   return (
     <div
       className="lockout-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label="System locked"
       onPointerDown={handleDrag}
-      data-tauri-drag-region
     >
       <div className="lockout-overlay__vignette" />
 
@@ -120,6 +139,7 @@ export function LockoutOverlay({ onResolve }: LockoutOverlayProps) {
             className="lockout-overlay__win-btn"
             onClick={handleMinimize}
             title="Minimize"
+            aria-label="Minimize window"
           >
             <LucideIcon name="Minus" size={14} />
           </button>
@@ -128,6 +148,7 @@ export function LockoutOverlay({ onResolve }: LockoutOverlayProps) {
             className="lockout-overlay__win-btn lockout-overlay__win-btn--close"
             onClick={handleClose}
             title="Close"
+            aria-label="Close window"
           >
             <LucideIcon name="X" size={14} />
           </button>

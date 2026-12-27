@@ -1,4 +1,4 @@
-import { motion } from "framer-motion";
+import { motion, useReducedMotion } from "framer-motion";
 import "./CheckmarkDraw.css";
 
 interface CheckmarkDrawProps {
@@ -23,6 +23,42 @@ export function CheckmarkDraw({
   pulse = false,
   color = "currentColor",
 }: CheckmarkDrawProps) {
+  const prefersReduced = useReducedMotion();
+  const lowGraphics =
+    typeof document !== "undefined" && document.body.classList.contains("low-graphics");
+  const skipAnim = Boolean(prefersReduced) || lowGraphics;
+
+  if (skipAnim) {
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="none"
+        aria-hidden="true"
+        className={`checkmark-draw ${className}`}
+      >
+        {withCircle && (
+          <circle
+            cx="12"
+            cy="12"
+            r="9.5"
+            stroke={color}
+            strokeWidth={strokeWidth}
+            strokeLinecap="round"
+          />
+        )}
+        <path
+          d="M7 12.5L10.3 15.8L17.2 8.8"
+          stroke={color}
+          strokeWidth={strokeWidth}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+
   return (
     <motion.svg
       width={size}

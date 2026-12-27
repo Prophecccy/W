@@ -432,6 +432,24 @@ export async function restoreBackup(
   stageCollection("sticky-notes", data["sticky-notes"]);
   stageCollection("timetable", data.timetable);
 
+  // Pre-check Phase 3 note encryption readiness BEFORE committing Phase 2 user/collection writes
+  const validDailyNotes = Array.isArray(data.dailyNotes)
+    ? data.dailyNotes.filter(
+        (note: any) => note && validateIsoDate(note.date) && typeof note.notes === "string"
+      )
+    : [];
+  if (validDailyNotes.length > 0) {
+    const policy = getEncryptionPolicy(userId);
+    if (policy.localNotesDualLayer) {
+      const dek = await getActiveVaultDek();
+      if (!dek) {
+        throw new Error(
+          "[backupService] Unlock your Vault before restoring daily notes while dual-layer note encryption is enabled."
+        );
+      }
+    }
+  }
+
   // ── Phase 2: Commit validated user doc and collection batches ──
   if (pendingUserPayload) {
     await setDoc(userRef, pendingUserPayload, { merge: true });
@@ -453,15 +471,11 @@ export async function restoreBackup(
   }
 
   // ── Phase 3: Restore Local Daily Notes to IndexedDB (valid ISO dates, marked sync_pending: true) ──
-  if (data.dailyNotes && Array.isArray(data.dailyNotes)) {
-    for (const note of data.dailyNotes) {
-      if (note && validateIsoDate(note.date) && typeof note.notes === "string") {
-        const validUpdatedAt =
-          typeof note.updatedAt === "number" && Number.isFinite(note.updatedAt) && note.updatedAt > 0
-            ? note.updatedAt
-            : undefined;
-        await saveLocalNote(note.date, note.notes, validUpdatedAt);
-      }
-    }
+  for (const note of validDailyNotes) {
+    const validUpdatedAt =
+      typeof note.updatedAt === "number" && Number.isFinite(note.updatedAt) && note.updatedAt > 0
+        ? note.updatedAt
+        : undefined;
+    await saveLocalNote(note.date, note.notes, validUpdatedAt);
   }
 }

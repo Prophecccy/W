@@ -36,6 +36,7 @@ interface HabitCardProps {
   onFocus?: () => void;
   onKeyDown?: (e: KeyboardEvent<HTMLDivElement>) => void;
   disabled?: boolean;
+  disableSwipe?: boolean;
 }
 
 function getCooldownText(habit: Habit, userResetTime?: string): string {
@@ -83,6 +84,7 @@ export function HabitCard({
   onFocus,
   onKeyDown,
   disabled = false,
+  disableSwipe = false,
 }: HabitCardProps) {
   const { userDoc } = useUserStore();
   const { isMobile } = useDeviceContext();
@@ -176,6 +178,12 @@ export function HabitCard({
       suppressClickRef.current = true;
     }
   };
+
+  useEffect(() => {
+    if (disabled) {
+      cancelHold(false);
+    }
+  }, [disabled]);
 
   const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
     spotlight.onPointerMove(e);
@@ -386,7 +394,7 @@ export function HabitCard({
     </motion.div>
   );
 
-  if (isMobile) {
+  if (isMobile && !disableSwipe) {
     return (
       <SwipeActionRow
         leftAction={

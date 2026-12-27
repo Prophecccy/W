@@ -98,7 +98,10 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
       }
     } catch (err) {
       console.error('[Evolution Protocol] Update check failed:', err);
-      set({ phase: 'idle' });
+      set({
+        phase: 'error',
+        error: err instanceof Error ? err.message : 'Update check failed.',
+      });
       if (manual) {
         const msg = err instanceof Error ? err.message : String(err);
         window.dispatchEvent(new CustomEvent('w:toast', { detail: `[ UPDATE CHECK FAILED: ${msg.slice(0, 80)} ]` }));
@@ -140,6 +143,9 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
       }
     }
 
+    // Transition to downloading before awaits so double-clicks cannot launch concurrent downloads
+    set({ phase: 'downloading', error: null });
+
     try {
       // Safety flush: ensure all notes are saved to $APPDATA disk and GDrive before updating
       try {
@@ -155,8 +161,6 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
       } catch (err) {
         console.warn('[Evolution Protocol] Pre-update GDrive sync failed:', err);
       }
-
-      set({ phase: 'downloading', error: null });
 
       let downloadedBytes = 0;
       let totalBytes = 0;
@@ -217,9 +221,17 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
       await relaunch();
     } catch (err) {
       console.error('[Evolution Protocol] Relaunch failed:', err);
+      // Re-lock window close so closing the app later still hides to tray.
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        await invoke('disallow_app_close');
+      } catch {
+        /* ignore fallback failure */
+      }
+      // Stay in 'ready' so retry invokes reboot() instead of re-downloading the package
       set({
-        error: 'Relaunch failed. Please restart manually.',
-        phase: 'error',
+        error: 'Relaunch failed. Please try restarting again.',
+        phase: 'ready',
       });
     }
   },

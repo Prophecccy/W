@@ -75,6 +75,7 @@ export function DatePicker({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
+        event.stopPropagation();
         setIsOpen(false);
         requestAnimationFrame(() => triggerRef.current?.focus());
       }

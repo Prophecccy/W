@@ -1,6 +1,6 @@
 import { db, auth, doc, getDoc, updateDoc, collection, query, where, orderBy, getDocs, limit, runTransaction } from "../../../shared/config/firebase";
 import { HabitLog, HabitLogEntry, CompletionEntry } from "../types";
-import { getToday } from "../../../shared/utils/dateUtils";
+import { getToday, getIntervalStart } from "../../../shared/utils/dateUtils";
 import { addStrike, removeLimiterStrike } from "../../strikes/services/strikeService";
 import { calculateLevel } from "../utils/levelEngine";
 
@@ -129,14 +129,18 @@ async function completeHabitImpl(
 
   if (habit) {
     const period = habit.period || "daily";
-    const isPeriodHabit = period === "weekly" || period === "monthly";
+    const isIntervalMetricOrLimiter =
+      period === "interval" && (habit.type === "metric" || habit.type === "limiter");
+    const isPeriodHabit = period === "weekly" || period === "monthly" || isIntervalMetricOrLimiter;
     if (isPeriodHabit) {
       if (period === "weekly") {
         const userData = userSnap.exists() ? userSnap.data() : null;
         weeklyResetDay = userData?.settings?.weeklyResetDay ?? 1;
         periodStart = getWeekStartLocal(today, weeklyResetDay);
-      } else {
+      } else if (period === "monthly") {
         periodStart = `${today.substring(0, 7)}-01`;
+      } else {
+        periodStart = getIntervalStart(habit as any, today);
       }
 
       const periodLogs = await getLogRange(periodStart, today);
@@ -195,7 +199,9 @@ async function completeHabitImpl(
   if (habit) {
     habitTitle = habit.title || "Limiter";
     const period = habit.period || "daily";
-    const isPeriodHabit = period === "weekly" || period === "monthly";
+    const isIntervalMetricOrLimiter =
+      period === "interval" && (habit.type === "metric" || habit.type === "limiter");
+    const isPeriodHabit = period === "weekly" || period === "monthly" || isIntervalMetricOrLimiter;
 
     if (isPeriodHabit) {
       const valBefore = prevCumulativeValue + existingValue;
@@ -243,7 +249,7 @@ async function completeHabitImpl(
                 prevWeekDate.getMonth() + 1
               ).padStart(2, "0")}-${String(prevWeekDate.getDate()).padStart(2, "0")}`;
               isConsecutive = lastWeekStart === prevWeekStartStr;
-            } else {
+            } else if (period === "monthly") {
               // monthly
               const lastY = Number(lastDate.substring(0, 4));
               const lastM = Number(lastDate.substring(5, 7));
@@ -254,6 +260,17 @@ async function completeHabitImpl(
               isConsecutive =
                 (todayY === lastY && todayM === lastM + 1) ||
                 (todayY === lastY + 1 && lastM === 12 && todayM === 1);
+            } else if (period === "interval") {
+              const intervalDays = Math.max(1, habit.intervalDays || 2);
+              const lastSegStart = getIntervalStart(habit as any, lastDate);
+              const todaySegStart = getIntervalStart(habit as any, today);
+              isSamePeriod = lastSegStart === todaySegStart;
+              const prevSegDate = new Date(todaySegStart + "T12:00:00");
+              prevSegDate.setDate(prevSegDate.getDate() - intervalDays);
+              const prevSegStartStr = `${prevSegDate.getFullYear()}-${String(
+                prevSegDate.getMonth() + 1
+              ).padStart(2, "0")}-${String(prevSegDate.getDate()).padStart(2, "0")}`;
+              isConsecutive = lastSegStart === prevSegStartStr;
             }
 
             if (isConsecutive) {
@@ -266,7 +283,7 @@ async function completeHabitImpl(
             }
           } else {
             currentStreak = 1;
-            longestStreak = 1;
+            longestStreak = Math.max(longestStreak, 1);
           }
 
           updates.currentStreak = currentStreak;
@@ -326,7 +343,7 @@ async function completeHabitImpl(
           }
         } else {
           currentStreak = 1;
-          longestStreak = 1;
+          longestStreak = Math.max(longestStreak, 1);
         }
 
         const newTotal = (habit.totalCompletions || 0) + 1;
@@ -360,6 +377,7 @@ async function completeHabitImpl(
         habitId,
         value,
         target: resolvedTarget,
+        date: today,
       });
     } catch (err) {
       console.error("Failed to log habit_complete:", err);
@@ -422,23 +440,33 @@ async function uncompleteHabitImpl(
   const newValue = Math.max(0, existingValue - lastValue);
 
   const period = habit?.period || "daily";
-  const isPeriodHabit = Boolean(habit && (period === "weekly" || period === "monthly"));
+  const isIntervalMetricOrLimiter = Boolean(
+    habit && period === "interval" && (habit.type === "metric" || habit.type === "limiter")
+  );
+  const isPeriodHabit = Boolean(
+    habit && (period === "weekly" || period === "monthly" || isIntervalMetricOrLimiter)
+  );
   const weeklyResetDay = userSnap.exists() ? (userSnap.data()?.settings?.weeklyResetDay ?? 1) : 1;
 
   let prevCumulativeValue = 0;
-  let targetVal = existing.target;
+  let targetVal = habit?.metric?.targetValue ?? existing.target;
   if (habit && isPeriodHabit) {
     const periodStart =
       period === "weekly"
         ? getWeekStartLocal(today, weeklyResetDay)
-        : `${today.substring(0, 7)}-01`;
+        : period === "monthly"
+          ? `${today.substring(0, 7)}-01`
+          : getIntervalStart(habit as any, today);
     const periodLogs = await getLogRange(periodStart, today);
     for (const pl of periodLogs) {
       if (pl.date !== today) {
         prevCumulativeValue += pl.habits?.[habitId]?.value ?? 0;
       }
     }
-    targetVal = habit.type === "standard" ? (habit.frequency || 1) : existing.target;
+    targetVal =
+      habit.type === "standard"
+        ? (habit.frequency || 1)
+        : (habit.metric?.targetValue ?? existing.target);
   }
 
   const valBefore = prevCumulativeValue + existingValue;
@@ -447,7 +475,7 @@ async function uncompleteHabitImpl(
   const isCompleted = isPeriodHabit && habit
     ? habit.type !== "limiter" && valAfter >= targetVal
     : habit?.type === "metric"
-      ? newValue >= existing.target
+      ? newValue >= targetVal
       : habit?.type === "limiter"
         ? false
         : newCompletions.length > 0;
@@ -472,7 +500,7 @@ async function uncompleteHabitImpl(
       if (habit.type === "limiter") {
         const crossedBackUnder = isPeriodHabit
           ? valBefore > targetVal && valAfter <= targetVal
-          : existingValue > existing.target && newValue <= existing.target;
+          : existingValue > targetVal && newValue <= targetVal;
         if (crossedBackUnder) {
           try {
             await removeLimiterStrike(habitId);
@@ -486,19 +514,32 @@ async function uncompleteHabitImpl(
         if (justDropped) {
           const newTotal = Math.max(0, (habit.totalCompletions || 0) - 1);
           const lvlInfo = calculateLevel(newTotal);
+          let prevCompletedDate: string | null = null;
+          let calculatedStreak = 0;
+          try {
+            const result = await computeStreakFromPriorLogs(
+              userId,
+              habitId,
+              today,
+              period,
+              weeklyResetDay,
+              habit.intervalDays || 2,
+              habit.daysOfWeek,
+              habit
+            );
+            prevCompletedDate = result.prevCompletedDate;
+            calculatedStreak = result.calculatedStreak;
+          } catch (err) {
+            console.warn("Failed to recompute period streak on undo:", err);
+            calculatedStreak = Math.max(0, (habit.currentStreak || 0) - 1);
+          }
           statsUpdate = {
             totalCompletions: newTotal,
             level: lvlInfo.level,
             levelProgress: lvlInfo.progress,
-            currentStreak: Math.max(0, (habit.currentStreak || 0) - 1),
+            currentStreak: calculatedStreak,
+            lastCompletedDate: prevCompletedDate,
           };
-          let prevCompletedDate: string | null = null;
-          try {
-            prevCompletedDate = await findPreviousCompletedDate(userId, habitId, today);
-          } catch (err) {
-            console.warn("Failed to find previous completion date:", err);
-          }
-          statsUpdate.lastCompletedDate = prevCompletedDate;
         }
       } else {
         // Only decrement stats when transitioning from completed -> uncompleted
@@ -524,7 +565,8 @@ async function uncompleteHabitImpl(
               period,
               weeklyResetDay,
               intervalDays,
-              daysOfWeek
+              daysOfWeek,
+              habit
             );
             prevCompletedDate = result.prevCompletedDate;
             calculatedStreak = result.calculatedStreak;
@@ -552,6 +594,7 @@ async function uncompleteHabitImpl(
         habitId,
         value: lastValue,
         target: existing.target,
+        date: today,
       });
     } catch (err) {
       console.error("Failed to log habit_uncomplete:", err);
@@ -603,41 +646,6 @@ export async function getLogRange(
 const LOG_LOOKBACK_PAGE_SIZE = 100;
 const LOG_LOOKBACK_MAX_PAGES = 50;
 
-async function findPreviousCompletedDate(
-  userId: string,
-  habitId: string,
-  beforeDate: string
-): Promise<string | null> {
-  const logsRef = collection(db, "users", userId, "logs");
-  let cursorDate = beforeDate;
-
-  for (let page = 0; page < LOG_LOOKBACK_MAX_PAGES; page++) {
-    const q = query(
-      logsRef,
-      where("date", "<", cursorDate),
-      orderBy("date", "desc"),
-      limit(LOG_LOOKBACK_PAGE_SIZE)
-    );
-    const snap = await getDocs(q);
-    if (snap.empty) return null;
-
-    for (const d of snap.docs) {
-      const l = d.data();
-      if (l.habits?.[habitId]?.completed) {
-        return l.date || d.id;
-      }
-    }
-
-    if (snap.docs.length < LOG_LOOKBACK_PAGE_SIZE) break;
-    const lastDoc = snap.docs[snap.docs.length - 1];
-    const nextCursor = lastDoc.data()?.date || lastDoc.id;
-    if (!nextCursor || nextCursor >= cursorDate) break;
-    cursorDate = nextCursor;
-  }
-
-  return null;
-}
-
 async function computeStreakFromPriorLogs(
   userId: string,
   habitId: string,
@@ -645,7 +653,8 @@ async function computeStreakFromPriorLogs(
   period: string,
   weeklyResetDay: number,
   intervalDays: number,
-  daysOfWeek?: number[]
+  daysOfWeek?: number[],
+  intervalHabit?: { type?: string; startDate?: string; createdAt?: number; intervalDays?: number }
 ): Promise<{ prevCompletedDate: string | null; calculatedStreak: number }> {
   const logsRef = collection(db, "users", userId, "logs");
   let cursorDate = today;
@@ -683,7 +692,7 @@ async function computeStreakFromPriorLogs(
 
       if (!currentRefDate) break;
 
-      if (isSamePeriodDates(currentRefDate, docDate, period, weeklyResetDay)) {
+      if (isSamePeriodDates(currentRefDate, docDate, period, weeklyResetDay, intervalHabit)) {
         continue;
       }
 
@@ -720,7 +729,13 @@ function getWeekStartLocal(dateStr: string, weekStartDay: number): string {
   return `${year}-${month}-${day}`;
 }
 
-function isSamePeriodDates(date1: string, date2: string, period: string, weeklyResetDay: number): boolean {
+function isSamePeriodDates(
+  date1: string,
+  date2: string,
+  period: string,
+  weeklyResetDay: number,
+  intervalHabit?: { type?: string; startDate?: string; createdAt?: number; intervalDays?: number }
+): boolean {
   const d1 = new Date(date1 + "T00:00:00");
   const d2 = new Date(date2 + "T00:00:00");
   const diffDays = Math.round((d1.getTime() - d2.getTime()) / (1000 * 60 * 60 * 24));
@@ -740,6 +755,9 @@ function isSamePeriodDates(date1: string, date2: string, period: string, weeklyR
     const m2 = Number(date2.substring(5, 7));
     return y1 === y2 && m1 === m2;
   } else if (period === "interval") {
+    if (intervalHabit && (intervalHabit.type === "metric" || intervalHabit.type === "limiter")) {
+      return getIntervalStart(intervalHabit as any, date1) === getIntervalStart(intervalHabit as any, date2);
+    }
     return false;
   }
   return false;

@@ -155,6 +155,19 @@
 .particle.p3 { left: 80%; animation-delay: 1.4s; }
 
 
+body.low-graphics .flame-svg-outer,
+body.low-graphics .flame-particles,
+body.low-graphics .flame-tier-6::after {
+  filter: none !important;
+  animation: none !important;
+}
+
+body.low-graphics .flame-particles,
+body.low-graphics .flame-tier-6::after,
+body.low-graphics .flame-svg-inner {
+  display: none !important;
+}
+
 /* ─── KEYFRAMES ─── */
 @keyframes flame-flicker {
   0% { transform: scale(1) translateY(0); opacity: 0.9; }

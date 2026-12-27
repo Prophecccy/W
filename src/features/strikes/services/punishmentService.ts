@@ -44,7 +44,17 @@ export async function applyPunishment(
         },
       });
 
-      await resetStrikes();
+      try {
+        await resetStrikes();
+      } catch (err) {
+        // Best-effort rollback so difficulty doesn't stay raised while user remains locked out
+        try {
+          await updateHabit(target.id, { metric: target.metric });
+        } catch (rollbackErr) {
+          console.error("[PunishmentService] Failed to roll back habit target after resetStrikes error:", rollbackErr);
+        }
+        throw err;
+      }
       return "resolved";
     }
 

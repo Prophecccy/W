@@ -122,4 +122,15 @@ describe("freezeService - Log-Aware Cross-Device Auto-Freeze", () => {
     expect(fakeUserDoc.lastActiveDate).toBe("2026-11-22");
     expect(fakeUserDoc["freeze.lastInteractionDate"]).toBe("2026-11-22");
   });
+
+  it("caps empty log backfill at 365 days on multi-year clock jumps", async () => {
+    const { writeBatch } = await import("../../../shared/config/firebase");
+    const mockBatch = { set: vi.fn(), commit: vi.fn(() => Promise.resolve()) };
+    vi.mocked(writeBatch).mockImplementation(() => mockBatch as any);
+
+    const result = await checkAutoFreeze("2020-01-01", "2026-01-01");
+    expect(result.triggered).toBe(true);
+    expect(result.frozenSince).toBe("2020-01-02");
+    expect(mockBatch.set).toHaveBeenCalledTimes(365);
+  });
 });

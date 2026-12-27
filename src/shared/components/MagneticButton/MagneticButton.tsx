@@ -30,6 +30,7 @@ export function MagneticButton({
 }: MagneticButtonProps) {
   const outerRef = useRef<HTMLButtonElement>(null);
   const innerRef = useRef<HTMLSpanElement>(null);
+  const baseRectRef = useRef<{ left: number; top: number; width: number; height: number } | null>(null);
 
   const canMagnetize = (pointerType: string) => {
     if (disabled || pointerType !== "mouse") return false;
@@ -45,19 +46,37 @@ export function MagneticButton({
     return true;
   };
 
+  const handleEnter = (e: PointerEvent<HTMLButtonElement>) => {
+    if (!canMagnetize(e.pointerType)) return;
+    const outer = outerRef.current;
+    if (!outer) return;
+    const rect = outer.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      baseRectRef.current = {
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height,
+      };
+    }
+  };
+
   const handleMove = (e: PointerEvent<HTMLButtonElement>) => {
     if (!canMagnetize(e.pointerType)) return;
     const outer = outerRef.current;
     const inner = innerRef.current;
     if (!outer || !inner) return;
-    const rect = outer.getBoundingClientRect();
-    const nx = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
-    const ny = ((e.clientY - rect.top) / rect.height - 0.5) * 2;
+    const rect = baseRectRef.current ?? outer.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return;
+    const nx = Math.max(-1, Math.min(1, ((e.clientX - rect.left) / rect.width - 0.5) * 2));
+    const ny = Math.max(-1, Math.min(1, ((e.clientY - rect.top) / rect.height - 0.5) * 2));
+    if (!Number.isFinite(nx) || !Number.isFinite(ny)) return;
     outer.style.transform = `translate3d(${(nx * strength).toFixed(2)}px, ${(ny * strength).toFixed(2)}px, 0)`;
     inner.style.transform = `translate3d(${(nx * strength * 0.6).toFixed(2)}px, ${(ny * strength * 0.6).toFixed(2)}px, 0)`;
   };
 
   const handleReset = () => {
+    baseRectRef.current = null;
     const outer = outerRef.current;
     const inner = innerRef.current;
     if (outer) outer.style.transform = "";
@@ -73,6 +92,7 @@ export function MagneticButton({
       aria-label={ariaLabel}
       aria-describedby={ariaDescribedBy}
       onClick={onClick}
+      onPointerEnter={handleEnter}
       onPointerMove={handleMove}
       onPointerLeave={handleReset}
       onPointerCancel={handleReset}

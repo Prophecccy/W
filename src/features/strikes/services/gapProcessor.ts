@@ -35,10 +35,16 @@ let logQueue: string[] = [];
 let isFlushing = false;
 let pendingHeaderReset = false;
 
+const MAX_GAP_DEBUG_LOG_BYTES = 65_536;
+
 async function flushLogQueue() {
   if (isFlushing || (logQueue.length === 0 && !pendingHeaderReset)) return;
-  if (typeof window === "undefined" || !(window as any).__TAURI_INTERNALS__) {
-    // Browser mode: clear queue
+  if (
+    !import.meta.env.DEV ||
+    typeof window === "undefined" ||
+    !(window as any).__TAURI_INTERNALS__
+  ) {
+    // Production & browser mode: never write unencrypted debug logs to AppData
     logQueue = [];
     pendingHeaderReset = false;
     return;
@@ -65,7 +71,10 @@ async function flushLogQueue() {
       } catch {}
     }
 
-    const newLogs = shouldReset ? toWrite : `${currentLogs}\n${toWrite}`;
+    let newLogs = shouldReset ? toWrite : `${currentLogs}\n${toWrite}`;
+    if (newLogs.length > MAX_GAP_DEBUG_LOG_BYTES) {
+      newLogs = newLogs.slice(-MAX_GAP_DEBUG_LOG_BYTES);
+    }
     await writeTextFile(logFile, newLogs, { baseDir: BaseDirectory.AppData });
   } catch (e) {
     console.error("Failed to flush log queue:", e);
@@ -187,24 +196,25 @@ async function processGapImpl(
     return result;
   }
 
-  // Fetch user settings to respect custom weeklyResetDay, dailyResetTime, and strikeSystemEnabled
+  // Fetch user settings and strike history once
   let weeklyResetDay = 1;
   let dailyResetTime: string | undefined;
   let strikeSystemEnabled = true;
+  let cachedUserDoc: Awaited<ReturnType<typeof getUserDoc>> | null = null;
   const u = auth.currentUser;
   if (u) {
     try {
       logDebug(`Fetching user doc settings for uid: ${u.uid}...`);
-      const userD = await getUserDoc(u.uid);
+      cachedUserDoc = await getUserDoc(u.uid);
       logDebug("User doc settings fetched successfully.");
-      if (userD?.settings?.weeklyResetDay !== undefined) {
-        weeklyResetDay = userD.settings.weeklyResetDay;
+      if (cachedUserDoc?.settings?.weeklyResetDay !== undefined) {
+        weeklyResetDay = cachedUserDoc.settings.weeklyResetDay;
       }
-      if (userD?.settings?.dailyResetTime !== undefined) {
-        dailyResetTime = userD.settings.dailyResetTime;
+      if (cachedUserDoc?.settings?.dailyResetTime !== undefined) {
+        dailyResetTime = cachedUserDoc.settings.dailyResetTime;
       }
-      if (userD?.settings?.strikeSystemEnabled !== undefined) {
-        strikeSystemEnabled = userD.settings.strikeSystemEnabled;
+      if (cachedUserDoc?.settings?.strikeSystemEnabled !== undefined) {
+        strikeSystemEnabled = cachedUserDoc.settings.strikeSystemEnabled;
       }
     } catch (e: any) {
       logDebug(`Failed to fetch user doc for settings: ${e?.message || e}`);
@@ -259,16 +269,13 @@ async function processGapImpl(
 
   // 6. Track existing strikes to prevent duplicate penalties
   const existingStrikeKeys = new Set<string>(); // "habitId:date"
-  if (u) {
-    try {
-      const userD = await getUserDoc(u.uid);
-      const history = userD?.strikes?.history || [];
-      for (const h of history) {
-        if (h.habitId && h.date) {
-          existingStrikeKeys.add(`${h.habitId}:${h.date}`);
-        }
+  if (cachedUserDoc) {
+    const history = cachedUserDoc.strikes?.history || [];
+    for (const h of history) {
+      if (h.habitId && h.date) {
+        existingStrikeKeys.add(`${h.habitId}:${h.date}`);
       }
-    } catch {}
+    }
   }
 
   // Track interval habit strike dates to enforce single-strike-per-due-date
@@ -375,7 +382,10 @@ async function processGapImpl(
           const log = logMap.get(formatDate(tempDate));
           const entry = log?.habits?.[habit.id];
           if (entry) {
-            cumulativeValue += entry.value || 0;
+            cumulativeValue +=
+              habit.type === "standard"
+                ? (entry.value && entry.value > 0 ? entry.value : entry.completed ? 1 : 0)
+                : (entry.value || 0);
           }
           tempDate.setDate(tempDate.getDate() + 1);
         }
@@ -532,8 +542,13 @@ async function processGapImpl(
     // Process todo deadlines chronologically for this day (skip if this specific day is frozen)
     if (!isFrozen && activeTodos.length > 0) {
       try {
-        const { checkDeadlines } = await import("../../todos/services/deadlineChecker");
-        const todoStrikes = await checkDeadlines(activeTodos, dailyResetTime, dateStr);
+        const { checkDeadlinesDetailed } = await import("../../todos/services/deadlineChecker");
+        const { strikesAdded: todoStrikes, updatedTodos } = await checkDeadlinesDetailed(
+          activeTodos,
+          dailyResetTime,
+          dateStr
+        );
+        activeTodos = updatedTodos;
         result.strikesAdded += todoStrikes;
       } catch (err) {
         console.error(`Failed to process todo deadlines for ${dateStr} in gapProcessor:`, err);

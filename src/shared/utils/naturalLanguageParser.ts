@@ -1,6 +1,5 @@
 import type { Habit } from "../../features/habits/types";
-import type { Todo, TodoPriority } from "../../features/todos/types";
-import { PRIORITY_CONFIG } from "../../features/todos/types";
+import type { Todo } from "../../features/todos/types";
 import { getToday } from "./dateUtils";
 
 export type ParsedActionType =
@@ -16,7 +15,6 @@ export interface ParsedCommand {
   detailsHint?: string;
   dueDate?: string; // YYYY-MM-DD
   dueDateLabel?: string;
-  priority?: TodoPriority;
   period?: "daily" | "weekly";
   targetHabit?: Habit;
   targetTodo?: Todo;
@@ -57,7 +55,7 @@ function parseRelativeDate(text: string, todayStr?: string): { cleanedText: stri
   if (/\btomorrow\b/i.test(lower)) {
     const tomorrow = new Date(now);
     tomorrow.setDate(tomorrow.getDate() + 1);
-    const cleaned = text.replace(/\b(for|by|on)?\s*tomorrow\b/gi, "").trim();
+    const cleaned = text.replace(/\b(?:for|by|on|at|due)?\s*tomorrow\b/gi, "").trim();
     return { cleanedText: cleaned, dueDate: formatDate(tomorrow), label: "Tomorrow" };
   }
 
@@ -105,38 +103,6 @@ function parseRelativeDate(text: string, todayStr?: string): { cleanedText: stri
   return { cleanedText: text };
 }
 
-// ─── Priority Parsing Helpers ─────────────────────────────────────
-
-function parsePriority(text: string): { cleanedText: string; priority: TodoPriority } {
-  let cleaned = text;
-
-  // P1 - Critical / Urgent
-  if (/\b(urgent|critical|p1|priority 1|p:critical)\b/i.test(cleaned)) {
-    cleaned = cleaned.replace(/\b(urgent|critical|p1|priority 1|p:critical)\b/gi, "").trim();
-    return { cleanedText: cleaned, priority: "p1" };
-  }
-
-  // P2 - High Priority / Important / Strategic
-  if (/\b(high priority|important|strategic|p2|priority 2|p:high)\b/i.test(cleaned)) {
-    cleaned = cleaned.replace(/\b(high priority|important|strategic|p2|priority 2|p:high)\b/gi, "").trim();
-    return { cleanedText: cleaned, priority: "p2" };
-  }
-
-  // P4 - Low / Backlog / Minor
-  if (/\b(low priority|p4|priority 4|backlog|minor|p:low)\b/i.test(cleaned)) {
-    cleaned = cleaned.replace(/\b(low priority|p4|priority 4|backlog|minor|p:low)\b/gi, "").trim();
-    return { cleanedText: cleaned, priority: "p4" };
-  }
-
-  // P3 - Routine / Daily / Medium / Normal
-  if (/\b(medium priority|routine|daily|p3|priority 3|normal priority|p:med|p:medium)\b/i.test(cleaned)) {
-    cleaned = cleaned.replace(/\b(medium priority|routine|daily|p3|priority 3|normal priority|p:med|p:medium)\b/gi, "").trim();
-    return { cleanedText: cleaned, priority: "p3" };
-  }
-
-  return { cleanedText: cleaned, priority: "p3" };
-}
-
 // ─── Recurrence Parsing Helpers (Habits) ──────────────────────────
 
 function parseRecurrence(text: string): { cleanedText: string; period: "daily" | "weekly" } {
@@ -156,36 +122,49 @@ function parseRecurrence(text: string): { cleanedText: string; period: "daily" |
 
 // ─── Fuzzy / Substring Entity Matcher ──────────────────────────────
 
-function findBestHabit(targetName: string, habits: Habit[]): Habit | undefined {
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function scoreEntityMatch(title: string, normQuery: string): number {
+  const lowerTitle = title.toLowerCase();
+  if (lowerTitle === normQuery) return 3;
+  if (lowerTitle.startsWith(normQuery)) return 2;
+  if (normQuery.length < 3) return 0;
+  const wordBoundaryRe = new RegExp(`\\b${escapeRegex(normQuery)}\\b`, "i");
+  if (wordBoundaryRe.test(lowerTitle)) return 1.5;
+  if (lowerTitle.includes(normQuery)) return 1;
+  return 0;
+}
+
+function findBestScored<T extends { title: string }>(
+  targetName: string,
+  items: T[]
+): { item: T; score: number } | undefined {
   const norm = targetName.toLowerCase().trim();
   if (!norm) return undefined;
 
-  // 1. Exact match
-  const exact = habits.find((h) => h.title.toLowerCase() === norm);
-  if (exact) return exact;
+  let best: { item: T; score: number } | undefined;
+  for (const item of items) {
+    const score = scoreEntityMatch(item.title, norm);
+    if (score <= 0) continue;
+    if (
+      !best ||
+      score > best.score ||
+      (score === best.score && item.title.length < best.item.title.length)
+    ) {
+      best = { item, score };
+    }
+  }
+  return best;
+}
 
-  // 2. Starts with
-  const startsWith = habits.find((h) => h.title.toLowerCase().startsWith(norm));
-  if (startsWith) return startsWith;
-
-  // 3. Includes substring
-  return habits.find((h) => h.title.toLowerCase().includes(norm));
+function findBestHabit(targetName: string, habits: Habit[]): Habit | undefined {
+  return findBestScored(targetName, habits)?.item;
 }
 
 function findBestTodo(targetName: string, todos: Todo[]): Todo | undefined {
-  const norm = targetName.toLowerCase().trim();
-  if (!norm) return undefined;
-
-  // 1. Exact match
-  const exact = todos.find((t) => t.title.toLowerCase() === norm);
-  if (exact) return exact;
-
-  // 2. Starts with
-  const startsWith = todos.find((t) => t.title.toLowerCase().startsWith(norm));
-  if (startsWith) return startsWith;
-
-  // 3. Includes substring
-  return todos.find((t) => t.title.toLowerCase().includes(norm));
+  return findBestScored(targetName, todos)?.item;
 }
 
 // ─── Main Natural Language Parser ──────────────────────────────────
@@ -221,7 +200,7 @@ export function parseNaturalCommand(
         rest = rest.slice(6).trim();
       } else if (rest.toLowerCase().startsWith("todo ") || rest.toLowerCase().startsWith("task ")) {
         explicitType = "todo";
-        rest = rest.slice(rest.toLowerCase().startsWith("todo ") ? 5 : 5).trim();
+        rest = rest.slice(5).trim();
       }
 
       if (!rest) continue;
@@ -253,10 +232,16 @@ export function parseNaturalCommand(
           };
         }
       } else {
-        const h = findBestHabit(rest, habits);
-        const t = findBestTodo(rest, todos);
+        const bestH = findBestScored(rest, habits);
+        const bestT = findBestScored(rest, todos);
 
-        if (t && (!h || t.title.length <= h.title.length)) {
+        if (
+          bestT &&
+          (!bestH ||
+            bestT.score > bestH.score ||
+            (bestT.score === bestH.score && bestT.item.title.length <= bestH.item.title.length))
+        ) {
+          const t = bestT.item;
           return {
             type: "DELETE_TODO",
             title: t.title,
@@ -266,7 +251,8 @@ export function parseNaturalCommand(
             summary: `Delete Todo: "${t.title}"`,
             details: [`Warning: Removes task "${t.title}"`, "Logged to Undo history"],
           };
-        } else if (h) {
+        } else if (bestH) {
+          const h = bestH.item;
           return {
             type: "DELETE_HABIT",
             title: h.title,
@@ -336,15 +322,12 @@ export function parseNaturalCommand(
     if (lower.startsWith(prefix)) {
       let rest = input.slice(prefix.length).trim();
       if (rest.toLowerCase().startsWith("todo ") || rest.toLowerCase().startsWith("task ")) {
-        rest = rest.slice(rest.toLowerCase().startsWith("todo ") ? 5 : 5).trim();
+        rest = rest.slice(5).trim();
       }
       if (!rest) continue;
 
-      // Extract Priority
-      const { cleanedText: textNoPriority, priority } = parsePriority(rest);
-
       // Extract Relative Date
-      const { cleanedText: textNoDate, dueDate, label: dateLabel } = parseRelativeDate(textNoPriority, todayStr);
+      const { cleanedText: textNoDate, dueDate, label: dateLabel } = parseRelativeDate(rest, todayStr);
 
       // Clean remaining text for the title
       const cleanTitle = textNoDate.replace(/\s+/g, " ").trim();
@@ -356,8 +339,6 @@ export function parseNaturalCommand(
       } else {
         details.push("Due: No due date");
       }
-      const tierInfo = PRIORITY_CONFIG[priority];
-      details.push(`Priority: ${tierInfo.label}`);
 
       return {
         type: "CREATE_TODO",
@@ -366,7 +347,6 @@ export function parseNaturalCommand(
         detailsHint: details.join(" · "),
         dueDate,
         dueDateLabel: dateLabel,
-        priority,
         summary: `Create Todo: "${cleanTitle}"`,
         details,
       };

@@ -22,13 +22,25 @@ async function safeInvoke<T>(cmd: string, args?: Record<string, unknown>): Promi
   }
 }
 
+async function safeInvokeChecked(cmd: string, args?: Record<string, unknown>): Promise<boolean> {
+  if (!isTauri()) return true;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke(cmd, args);
+    return true;
+  } catch (e) {
+    console.error(`safeInvoke failed for ${cmd}:`, e);
+    return false;
+  }
+}
+
 interface MenuItemProps {
   icon: ReactNode;
   label: string;
   pill?: string;
   pillVariant?: "active" | "hidden" | "neutral" | "danger";
   isDanger?: boolean;
-  ariaPressed?: boolean;
+  ariaChecked?: boolean;
   onClick: () => void;
 }
 
@@ -38,16 +50,17 @@ function MenuItem({
   pill,
   pillVariant = "neutral",
   isDanger = false,
-  ariaPressed,
+  ariaChecked,
   onClick,
 }: MenuItemProps) {
   const spotlight = useSpotlightBorder<HTMLButtonElement>();
+  const isCheckbox = ariaChecked !== undefined;
 
   return (
     <button
       type="button"
-      role="menuitem"
-      aria-pressed={ariaPressed}
+      role={isCheckbox ? "menuitemcheckbox" : "menuitem"}
+      aria-checked={isCheckbox ? ariaChecked : undefined}
       className={`tray-menu-item ${isDanger ? "tray-menu-item--danger" : ""}`}
       onClick={onClick}
       onPointerEnter={spotlight.onPointerEnter}
@@ -113,13 +126,26 @@ export function TrayMenuPage() {
         .catch(() => {});
     }
 
+    let blurTimer: ReturnType<typeof setTimeout> | null = null;
+
     const handleFocus = () => {
+      if (blurTimer) {
+        clearTimeout(blurTimer);
+        blurTimer = null;
+      }
       setIsMenuVisible(true);
       fetchStatus();
     };
 
     const handleBlur = () => {
-      setIsMenuVisible(false);
+      // Respect Rust's 300ms taskbar click-release grace period before unmounting menu
+      if (blurTimer) clearTimeout(blurTimer);
+      blurTimer = setTimeout(() => {
+        blurTimer = null;
+        if (active && !document.hasFocus()) {
+          setIsMenuVisible(false);
+        }
+      }, 320);
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -131,14 +157,16 @@ export function TrayMenuPage() {
       }
 
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-        const items = menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]');
+        const items = menuRef.current?.querySelectorAll<HTMLButtonElement>(
+          '[role="menuitem"], [role="menuitemcheckbox"]'
+        );
         if (!items || items.length === 0) return;
         e.preventDefault();
         const activeIdx = Array.from(items).indexOf(document.activeElement as HTMLButtonElement);
         const nextIdx =
           e.key === "ArrowDown"
-            ? (activeIdx + 1) % items.length
-            : (activeIdx - 1 + items.length) % items.length;
+            ? activeIdx < 0 ? 0 : (activeIdx + 1) % items.length
+            : activeIdx < 0 ? items.length - 1 : (activeIdx - 1 + items.length) % items.length;
         items[nextIdx]?.focus();
       }
     };
@@ -148,6 +176,7 @@ export function TrayMenuPage() {
     window.addEventListener("keydown", handleKeyDown);
     return () => {
       active = false;
+      if (blurTimer) clearTimeout(blurTimer);
       if (unlistenVisibility) unlistenVisibility();
       window.removeEventListener("focus", handleFocus);
       window.removeEventListener("blur", handleBlur);
@@ -163,18 +192,28 @@ export function TrayMenuPage() {
 
   const handleToggleWidget = async () => {
     playMechanicalClick();
-    const newVisible = !trayState.widget_visible;
+    const prevVisible = trayState.widget_visible;
+    const newVisible = !prevVisible;
     setTrayState((prev) => ({ ...prev, widget_visible: newVisible }));
+    const ok = await safeInvokeChecked("tray_toggle_widget");
+    if (!ok) {
+      setTrayState((prev) => ({ ...prev, widget_visible: prevVisible }));
+      return;
+    }
     setIsMenuVisible(false);
-    await safeInvoke("tray_toggle_widget");
   };
 
   const handleToggleSticky = async () => {
     playMechanicalClick();
-    const newVisible = !trayState.sticky_visible;
+    const prevVisible = trayState.sticky_visible;
+    const newVisible = !prevVisible;
     setTrayState((prev) => ({ ...prev, sticky_visible: newVisible }));
+    const ok = await safeInvokeChecked("tray_toggle_sticky");
+    if (!ok) {
+      setTrayState((prev) => ({ ...prev, sticky_visible: prevVisible }));
+      return;
+    }
     setIsMenuVisible(false);
-    await safeInvoke("tray_toggle_sticky");
   };
 
   const handleQuit = () => {
@@ -213,7 +252,7 @@ export function TrayMenuPage() {
             label="Desktop Widget"
             pill={trayState.widget_visible ? "Visible" : "Hidden"}
             pillVariant={trayState.widget_visible ? "active" : "hidden"}
-            ariaPressed={trayState.widget_visible}
+            ariaChecked={trayState.widget_visible}
             onClick={handleToggleWidget}
           />
 
@@ -222,7 +261,7 @@ export function TrayMenuPage() {
             label="Sticky Notes"
             pill={trayState.sticky_visible ? "Visible" : "Hidden"}
             pillVariant={trayState.sticky_visible ? "active" : "hidden"}
-            ariaPressed={trayState.sticky_visible}
+            ariaChecked={trayState.sticky_visible}
             onClick={handleToggleSticky}
           />
 

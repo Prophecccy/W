@@ -128,4 +128,13 @@
   .mobile-nav--frozen {
     border-top: 1.5px solid rgba(255, 255, 255, 0.08);
   }
+
+  body.low-graphics .mobile-nav {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  body.low-graphics .mobile-nav__badge--strike {
+    animation: none;
+  }
 }

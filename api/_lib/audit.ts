@@ -98,6 +98,8 @@ function extractClientIp(req?: ApiRequest): string {
   return remoteAddr || "unknown";
 }
 
+const processFallbackAuditSalt = crypto.randomBytes(16).toString("hex");
+
 function hashClientIp(ip: string): string {
   const explicitSalt = process.env.AUDIT_HASH_SALT?.trim();
   let salt: string;
@@ -109,7 +111,7 @@ function hashClientIp(ip: string): string {
       .update("w-audit-ip-hash-salt", "utf8")
       .digest("hex");
   } else {
-    salt = "w-audit-salt";
+    salt = processFallbackAuditSalt;
   }
   return crypto.createHash("sha256").update(`${salt}:${ip}`, "utf8").digest("hex").slice(0, 12);
 }
@@ -131,7 +133,13 @@ function trackAnomalySpike(key: string, severity: SecuritySeverity): boolean {
       }
     }
     if (failureSpikeBuckets.size >= MAX_SPIKE_BUCKETS) {
-      failureSpikeBuckets.clear();
+      // Evict oldest entries rather than clearing all active spike tracking buckets
+      let evicted = 0;
+      for (const k of failureSpikeBuckets.keys()) {
+        failureSpikeBuckets.delete(k);
+        evicted++;
+        if (evicted >= 100) break;
+      }
     }
   }
 

@@ -171,7 +171,8 @@ export function DataSection({ settings, onUpdate }: DataSectionProps = {}) {
       setPendingRestoreName("");
       flashOpState("import", "success");
       showToast("[ BACKUP RESTORED SUCCESSFULLY ]");
-      setTimeout(() => window.location.reload(), 1500);
+      if (stateTimersRef.current["reload"]) clearTimeout(stateTimersRef.current["reload"]);
+      stateTimersRef.current["reload"] = setTimeout(() => window.location.reload(), 1500);
     } catch (err) {
       if (err instanceof BackupUnlockRequiredError) {
         flashOpState("import", "idle");
@@ -820,7 +821,8 @@ export function DataSection({ settings, onUpdate }: DataSectionProps = {}) {
             setPendingRestoreName("");
             flashOpState("import", "success");
             showToast("[ ENCRYPTED BACKUP RESTORED ]");
-            setTimeout(() => window.location.reload(), 1500);
+            if (stateTimersRef.current["reload"]) clearTimeout(stateTimersRef.current["reload"]);
+            stateTimersRef.current["reload"] = setTimeout(() => window.location.reload(), 1500);
           }}
           onClose={() => setBackupUnlockEnvelope(null)}
         />

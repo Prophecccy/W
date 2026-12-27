@@ -93,47 +93,37 @@ describe("naturalLanguageParser", () => {
   ];
 
   describe("CREATE_TODO", () => {
-    it("parses simple 'new todo' command with default P3 priority", () => {
+    it("parses simple 'new todo' command without priority", () => {
       const res = parseNaturalCommand("new todo Call the bank", sampleHabits, sampleTodos);
       expect(res).not.toBeNull();
       expect(res?.type).toBe("CREATE_TODO");
       expect(res?.title).toBe("Call the bank");
       expect(res?.badgeText).toBe("CREATE TASK");
-      expect(res?.priority).toBe("p3");
     });
 
-    it("parses relative date 'tomorrow' and priority 'urgent' as P1", () => {
-      const res = parseNaturalCommand("new todo Submit quarterly taxes tomorrow urgent", sampleHabits, sampleTodos);
+    it("parses relative date 'tomorrow'", () => {
+      const res = parseNaturalCommand("new todo Submit quarterly taxes tomorrow", sampleHabits, sampleTodos);
       expect(res).not.toBeNull();
       expect(res?.type).toBe("CREATE_TODO");
       expect(res?.title).toBe("Submit quarterly taxes");
-      expect(res?.priority).toBe("p1");
       expect(res?.dueDateLabel).toBe("Tomorrow");
       expect(res?.dueDate).toBeDefined();
     });
 
-    it("parses shorthand 'todo' with priority 'p1'", () => {
-      const res = parseNaturalCommand("todo Review pull request p1", sampleHabits, sampleTodos);
+    it("parses shorthand 'todo' with 'in X days'", () => {
+      const res = parseNaturalCommand("todo Review pull request in 3 days", sampleHabits, sampleTodos);
       expect(res).not.toBeNull();
       expect(res?.type).toBe("CREATE_TODO");
       expect(res?.title).toBe("Review pull request");
-      expect(res?.priority).toBe("p1");
+      expect(res?.dueDate).toBeDefined();
     });
 
-    it("parses priority 'p2' and 'high priority'", () => {
-      const res = parseNaturalCommand("add task Prepare Q3 roadmap high priority", sampleHabits, sampleTodos);
+    it("parses 'add task' with weekday deadline", () => {
+      const res = parseNaturalCommand("add task Prepare Q3 roadmap by friday", sampleHabits, sampleTodos);
       expect(res).not.toBeNull();
       expect(res?.type).toBe("CREATE_TODO");
       expect(res?.title).toBe("Prepare Q3 roadmap");
-      expect(res?.priority).toBe("p2");
-    });
-
-    it("parses priority 'p4' and 'low priority' or 'backlog'", () => {
-      const res = parseNaturalCommand("todo Reorganize desktop files p4", sampleHabits, sampleTodos);
-      expect(res).not.toBeNull();
-      expect(res?.type).toBe("CREATE_TODO");
-      expect(res?.title).toBe("Reorganize desktop files");
-      expect(res?.priority).toBe("p4");
+      expect(res?.dueDate).toBeDefined();
     });
   });
 

@@ -130,6 +130,13 @@ fn allow_app_close(window: tauri::WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn disallow_app_close(window: tauri::WebviewWindow) -> Result<(), String> {
+    require_window_label(&window, &["main"])?;
+    ALLOW_CLOSE.store(false, Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
 fn exit_app(window: tauri::WebviewWindow, app: tauri::AppHandle) -> Result<(), String> {
     require_window_label(&window, &["main"])?;
     app.exit(0);
@@ -300,7 +307,8 @@ pub fn run() {
             Ok(_) => (unsafe { GetLastError() }) == ERROR_ALREADY_EXISTS,
             Err(e) => {
                 eprintln!("[W RUN] WARNING: CreateMutexW failed: {e}");
-                e.code().0 as u32 == ERROR_ALREADY_EXISTS.0
+                let code = e.code().0 as u32;
+                code == ERROR_ALREADY_EXISTS.0 || code == (0x80070000 | ERROR_ALREADY_EXISTS.0)
             }
         };
         if already_exists {
@@ -587,6 +595,7 @@ pub fn run() {
             lockdown::close_blocked_tab,
             lockdown::update_lockdown_remaining,
             allow_app_close,
+            disallow_app_close,
             exit_app,
             get_tray_state,
             tray_show_main,

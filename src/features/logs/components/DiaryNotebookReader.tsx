@@ -193,19 +193,24 @@ export function DiaryNotebookReader({
     onNext();
   }, [hasNext, onNext]);
 
-  // Focus trap, focus restoration, and keyboard navigation
+  // Focus initial close button & restore focus strictly on modal open/close (never on page flip)
+  const isOpen = Boolean(entry);
+  const navHandlersRef = useRef({ hasPrevPage, hasNextPage, hasPrev, hasNext, goPrevPage, goNextPage, goPrevDay, goNextDay, onClose });
+  navHandlersRef.current = { hasPrevPage, hasNextPage, hasPrev, hasNext, goPrevPage, goNextPage, goPrevDay, goNextDay, onClose };
+
   useEffect(() => {
-    if (!entry) return;
+    if (!isOpen) return;
     const previousFocus = document.activeElement as HTMLElement | null;
     const rafId = requestAnimationFrame(() => {
       closeBtnRef.current?.focus();
     });
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      const h = navHandlersRef.current;
       if (e.key === "Escape") {
         e.preventDefault();
         playSubtleThud();
-        onClose();
+        h.onClose();
         return;
       }
 
@@ -231,20 +236,20 @@ export function DiaryNotebookReader({
       }
 
       if (e.key === "ArrowLeft") {
-        if (hasPrevPage) {
+        if (h.hasPrevPage) {
           e.preventDefault();
-          goPrevPage();
-        } else if (hasPrev) {
+          h.goPrevPage();
+        } else if (h.hasPrev) {
           e.preventDefault();
-          goPrevDay();
+          h.goPrevDay();
         }
       } else if (e.key === "ArrowRight") {
-        if (hasNextPage) {
+        if (h.hasNextPage) {
           e.preventDefault();
-          goNextPage();
-        } else if (hasNext) {
+          h.goNextPage();
+        } else if (h.hasNext) {
           e.preventDefault();
-          goNextDay();
+          h.goNextDay();
         }
       }
     };
@@ -255,7 +260,7 @@ export function DiaryNotebookReader({
       window.removeEventListener("keydown", handleKeyDown);
       previousFocus?.focus?.();
     };
-  }, [entry, hasPrevPage, hasNextPage, hasPrev, hasNext, goPrevPage, goNextPage, goPrevDay, goNextDay, onClose]);
+  }, [isOpen]);
 
   const handleSpreadTouchStart = (e: TouchEvent<HTMLDivElement>) => {
     const t = e.touches[0];

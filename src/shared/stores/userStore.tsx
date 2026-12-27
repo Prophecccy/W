@@ -110,10 +110,16 @@ export function UserProvider({ children }: { children: ReactNode }) {
       reqSeqByKey.set(key, nextSeq);
     }
 
+    const settingsUpdatedAt = Date.now();
+    const hadUpdatedAt = currentSettings
+      ? Object.prototype.hasOwnProperty.call(currentSettings, "updatedAt")
+      : false;
+    const prevUpdatedAt = currentSettings?.updatedAt;
+
     if (userDocRef.current && userDocRef.current.uid === reqUid) {
       userDocRef.current = {
         ...userDocRef.current,
-        settings: { ...userDocRef.current.settings, ...patch },
+        settings: { ...userDocRef.current.settings, ...patch, updatedAt: settingsUpdatedAt },
       };
     }
 
@@ -121,7 +127,7 @@ export function UserProvider({ children }: { children: ReactNode }) {
       if (!prev || prev.uid !== reqUid) return prev;
       return {
         ...prev,
-        settings: { ...prev.settings, ...patch },
+        settings: { ...prev.settings, ...patch, updatedAt: settingsUpdatedAt },
       };
     });
 
@@ -133,7 +139,9 @@ export function UserProvider({ children }: { children: ReactNode }) {
 
     try {
       // Persist to Firestore using dot notation for partial settings update
-      const updates: Record<string, unknown> = {};
+      const updates: Record<string, unknown> = {
+        "settings.updatedAt": settingsUpdatedAt,
+      };
       for (const [key, value] of Object.entries(patch)) {
         updates[`settings.${key}`] = value;
       }
@@ -168,6 +176,10 @@ export function UserProvider({ children }: { children: ReactNode }) {
             changed = true;
           }
           if (!changed) return prev;
+          if (nextSettings.updatedAt === settingsUpdatedAt) {
+            if (hadUpdatedAt) nextSettings.updatedAt = prevUpdatedAt;
+            else delete nextSettings.updatedAt;
+          }
           return {
             ...prev,
             settings: nextSettings as unknown as Settings,

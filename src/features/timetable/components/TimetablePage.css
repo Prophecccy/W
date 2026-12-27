@@ -2358,11 +2358,13 @@
 
 @media (max-width: 480px) {
   .timetable-hud-dock {
-    grid-template-columns: 1fr;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
   }
 
   .timetable-altitude-strip {
-    bottom: 228px;
+    bottom: 132px;
   }
 }
 

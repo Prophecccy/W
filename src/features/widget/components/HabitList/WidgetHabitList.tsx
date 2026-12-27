@@ -78,9 +78,13 @@ export function WidgetHabitList({
     };
     window.addEventListener("pointerdown", handleClickOutside);
     window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("blur", handleClickOutside);
+    window.addEventListener("scroll", handleClickOutside, true);
     return () => {
       window.removeEventListener("pointerdown", handleClickOutside);
       window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("blur", handleClickOutside);
+      window.removeEventListener("scroll", handleClickOutside, true);
     };
   }, [contextMenu]);
 
@@ -202,7 +206,7 @@ export function WidgetHabitList({
                     <WidgetHabitCard
                       habit={habit}
                       isCompletedToday={false}
-                      doneToday={interactedToday}
+                      doneToday={interactedToday && !(habit.metric && currentValue > habit.metric.targetValue)}
                       currentValue={currentValue}
                       completions={completions}
                       onComplete={onComplete}

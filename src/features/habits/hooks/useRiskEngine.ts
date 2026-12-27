@@ -26,7 +26,23 @@ export interface RiskScoreMap {
 }
 
 // ─── Persistence Helpers ──────────────────────────────────────────
-const getWarningKey = (resetTime?: string) => `w_risk_warnings_${getToday(undefined, resetTime)}`;
+const WARNING_KEY_PREFIX = "w_risk_warnings_";
+const getWarningKey = (resetTime?: string) => `${WARNING_KEY_PREFIX}${getToday(undefined, resetTime)}`;
+
+const pruneOldWarningKeys = (activeKey: string) => {
+  try {
+    const staleKeys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(WARNING_KEY_PREFIX) && k !== activeKey) {
+        staleKeys.push(k);
+      }
+    }
+    for (const k of staleKeys) {
+      localStorage.removeItem(k);
+    }
+  } catch {}
+};
 
 const readWarnedIds = (resetTime?: string): string[] => {
   try {
@@ -45,6 +61,7 @@ const hasWarned = (habitId: string, resetTime?: string) => {
 
 const markWarned = (habitId: string, resetTime?: string) => {
   const key = getWarningKey(resetTime);
+  pruneOldWarningKeys(key);
   const warnedIds = readWarnedIds(resetTime);
   if (!warnedIds.includes(habitId)) {
     warnedIds.push(habitId);
@@ -143,20 +160,31 @@ export function useRiskEngine(
         uncompleted.length,
         weeklyResetDay,
         now,
-        activeHabitIds
+        activeHabitIds,
+        currentHabits
       );
 
       newScores[habit.id] = result.score;
 
-      // 4. Fire notification if threshold crossed and not yet warned
+      // 4. Fire notification if enabled, threshold crossed, and not yet warned
+      const canNotify =
+        Boolean(currentUserDoc.settings.notifications) &&
+        currentUserDoc.settings.predictiveWarnings !== false &&
+        currentUserDoc.settings.strikeSystemEnabled !== false;
+
       if (
+        canNotify &&
         result.score >= NOTIFICATION_THRESHOLD &&
         !hasWarned(habit.id, resetTime)
       ) {
         markWarned(habit.id, resetTime);
 
-        // Evaluate scenario
-        const [rh, rm] = resetTime.split(":").map(Number);
+        // Evaluate scenario (guard against malformed resetTime)
+        const parts = resetTime.split(":");
+        const parsedH = Number(parts[0]);
+        const parsedM = Number(parts[1]);
+        const rh = parts.length === 2 && Number.isFinite(parsedH) && parsedH >= 0 && parsedH <= 23 ? parsedH : 4;
+        const rm = parts.length === 2 && Number.isFinite(parsedM) && parsedM >= 0 && parsedM <= 59 ? parsedM : 0;
         const resetDate = new Date(now);
         resetDate.setHours(rh, rm, 0, 0);
         if (now > resetDate) resetDate.setDate(resetDate.getDate() + 1);
@@ -170,14 +198,7 @@ export function useRiskEngine(
         else if (isHighLoad) scenario = "highLoad";
 
         const nudge = getRandomNudge(scenario, habit.title);
-
-        if (
-          currentUserDoc.settings.notifications &&
-          currentUserDoc.settings.predictiveWarnings !== false &&
-          currentUserDoc.settings.strikeSystemEnabled !== false
-        ) {
-          sendNotification("[ W: STRIKE RISK ]", nudge).catch(() => {}); // non-critical
-        }
+        sendNotification("[ W: STRIKE RISK ]", nudge).catch(() => {}); // non-critical
       }
     }
 

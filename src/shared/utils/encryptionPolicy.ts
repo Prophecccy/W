@@ -115,12 +115,21 @@ function isPlainObject(val: unknown): val is Record<string, unknown> {
 
 function sanitizeStoredPolicy(raw: unknown): EncryptionPolicy {
   const fallback = createDefaultEncryptionPolicy();
-  if (!isPlainObject(raw)) return fallback;
+  if (!isPlainObject(raw)) {
+    console.warn("[encryptionPolicy] Stored encryption policy is not a plain object; falling back to default.");
+    return fallback;
+  }
 
   for (const key of Object.keys(raw)) {
-    if (DANGEROUS_KEYS.has(key)) return fallback;
+    if (DANGEROUS_KEYS.has(key)) {
+      console.warn("[encryptionPolicy] Stored encryption policy contains forbidden key; falling back to default.");
+      return fallback;
+    }
   }
-  if (raw.version !== ENCRYPTION_POLICY_VERSION) return fallback;
+  if (raw.version !== ENCRYPTION_POLICY_VERSION) {
+    console.warn(`[encryptionPolicy] Unsupported stored policy version (${String(raw.version)}); falling back to default.`);
+    return fallback;
+  }
 
   const updatedAt =
     typeof raw.updatedAt === "number" && Number.isFinite(raw.updatedAt) && raw.updatedAt >= 0

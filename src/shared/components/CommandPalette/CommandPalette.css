@@ -6,7 +6,7 @@
   align-items: flex-start;
   justify-content: center;
   padding-top: 18vh;
-  z-index: 1000;
+  z-index: var(--z-palette, 1100);
   backdrop-filter: blur(12px) saturate(1.4);
   -webkit-backdrop-filter: blur(12px) saturate(1.4);
 }
@@ -119,6 +119,13 @@ body.low-graphics .command-palette {
 .command-palette__item:hover:not(.command-palette__item--selected) {
   background: rgba(255, 255, 255, 0.03);
   color: var(--text-primary);
+}
+
+button.command-palette__item:hover:not(:disabled),
+button.command-palette__item:active:not(:disabled),
+button.command-palette__direct-action:hover:not(:disabled),
+button.command-palette__direct-action:active:not(:disabled) {
+  transform: none;
 }
 
 .command-palette__item--selected {

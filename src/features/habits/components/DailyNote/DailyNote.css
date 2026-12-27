@@ -300,12 +300,7 @@
 
 /* Touch device: suppress hover spotlight beam */
 @media (hover: none) {
-  body.low-graphics .daily-note-saving--pulse,
-body.low-graphics .daily-note-dictate-btn--recording {
-  animation: none !important;
-}
-
-.daily-note-container::before {
+  .daily-note-container::before {
     display: none !important;
   }
 

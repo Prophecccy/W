@@ -26,8 +26,15 @@ export function BlockOverlay() {
   const [closeError, setCloseError] = useState<string | null>(null);
   const [closeState, setCloseState] = useState<ProgressActionState>("idle");
   const lastCloseTimeRef = useRef<number>(0);
+  const lastClosedTargetRef = useRef<string | null>(null);
+  const closeCooldownTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const blockInfoRef = useRef<BlockInfo | null>(null);
+  const activeRef = useRef(true);
+  const unblockSeqRef = useRef(0);
+  blockInfoRef.current = blockInfo;
 
   useEffect(() => {
+    activeRef.current = true;
     let active = true;
     let unsubs: Array<() => void> = [];
 
@@ -38,10 +45,16 @@ export function BlockOverlay() {
 
         const unsubBlock = await listen<BlockInfo>("lockdown-block", (event) => {
           if (!active) return;
-          // Cooldown guard: suppress block events within 2500ms of closing a tab
-          if (Date.now() - lastCloseTimeRef.current < 2500) {
+          const targetKey = `${event.payload.pid}:${event.payload.hwnd ?? 0}:${event.payload.matched_rule}`;
+          // Only suppress duplicate re-triggers for the exact target just closed
+          if (
+            lastClosedTargetRef.current === targetKey &&
+            Date.now() - lastCloseTimeRef.current < 2500
+          ) {
             return;
           }
+          unblockSeqRef.current++;
+          lastClosedTargetRef.current = null;
           setBlockInfo({
             app_title: event.payload.app_title,
             matched_rule: event.payload.matched_rule,
@@ -56,6 +69,8 @@ export function BlockOverlay() {
 
         const clearBlock = () => {
           if (!active) return;
+          unblockSeqRef.current++;
+          lastClosedTargetRef.current = null;
           setBlockInfo(null);
           setClosing(false);
           setCloseError(null);
@@ -80,6 +95,11 @@ export function BlockOverlay() {
     setup();
     return () => {
       active = false;
+      activeRef.current = false;
+      if (closeCooldownTimerRef.current) {
+        clearTimeout(closeCooldownTimerRef.current);
+        closeCooldownTimerRef.current = null;
+      }
       unsubs.forEach((unsub) => {
         try {
           unsub();
@@ -91,17 +111,22 @@ export function BlockOverlay() {
   }, []);
 
   const handleClose = useCallback(async () => {
-    if (!blockInfo || closing) return;
-    const targetPid = blockInfo.pid;
-    const targetHwnd = blockInfo.hwnd;
-    const isBrowser = blockInfo.is_browser;
+    const current = blockInfoRef.current;
+    if (!current || closing) return;
+    const targetPid = current.pid;
+    const targetHwnd = current.hwnd;
+    const isBrowser = current.is_browser;
+    const targetKey = `${targetPid}:${targetHwnd ?? 0}:${current.matched_rule}`;
+    const seqAtStart = unblockSeqRef.current;
 
-    // Immediately disable button and stamp closure time
+    // Immediately disable button and stamp closure time for this target
     setClosing(true);
     setCloseError(null);
     setCloseState("busy");
     lastCloseTimeRef.current = Date.now();
+    lastClosedTargetRef.current = targetKey;
 
+    let failed = false;
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       const { getCurrentWindow } = await import("@tauri-apps/api/window");
@@ -113,36 +138,51 @@ export function BlockOverlay() {
       // Clear local block info immediately
       setBlockInfo(null);
 
-      // 2. Either close the specific browser tab or kill the desktop process
+      // 2. Either close the specific browser tab or kill the desktop process (targeting exact hwnd for UWP)
       if (isBrowser && targetHwnd) {
         await invoke("close_blocked_tab", { hwnd: targetHwnd, pid: targetPid });
         console.log("[lockdown] Closed blocked browser tab:", targetHwnd);
       } else if (targetPid > 0) {
-        await invoke("kill_blocked_process", { pid: targetPid });
+        await invoke("kill_blocked_process", {
+          pid: targetPid,
+          hwnd: targetHwnd ?? null,
+        });
         console.log("[lockdown] Killed process:", targetPid);
       }
-      setCloseState("success");
+      if (activeRef.current) setCloseState("success");
     } catch (err) {
+      failed = true;
+      lastClosedTargetRef.current = null;
       const msg = err instanceof Error ? err.message : "IPC command rejected";
       console.error("[lockdown] Close handler error:", err);
+      if (!activeRef.current || unblockSeqRef.current !== seqAtStart) return;
       setCloseState("error");
       setCloseError(
         `Could not close ${isBrowser ? "tab" : "app"} (${msg}). Switch to the window manually and close it, or retry.`
       );
-      // Restore overlay visibility if closing failed after win.hide()
-      setBlockInfo(blockInfo);
+      // Restore overlay visibility only if still mounted and not unblocked meanwhile
+      setBlockInfo(current);
       try {
         const { getCurrentWindow } = await import("@tauri-apps/api/window");
-        await getCurrentWindow().show();
+        if (activeRef.current && unblockSeqRef.current === seqAtStart) {
+          await getCurrentWindow().show();
+        }
       } catch {
         /* ignore show fallback failure */
       }
     } finally {
-      setTimeout(() => {
-        setClosing(false);
-      }, 2000);
+      if (closeCooldownTimerRef.current) clearTimeout(closeCooldownTimerRef.current);
+      if (failed) {
+        // Allow immediate retry on failure
+        if (activeRef.current) setClosing(false);
+      } else {
+        closeCooldownTimerRef.current = setTimeout(() => {
+          closeCooldownTimerRef.current = null;
+          if (activeRef.current) setClosing(false);
+        }, 2000);
+      }
     }
-  }, [blockInfo, closing]);
+  }, [closing]);
 
   if (!blockInfo) {
     return null;

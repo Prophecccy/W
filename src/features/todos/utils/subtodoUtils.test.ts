@@ -153,4 +153,36 @@ describe("subtodoUtils", () => {
       )
     ).toBe(true);
   });
+
+  it("stamps updatedAt and reports exact changedStepIds for per-step undo and LWW merge", () => {
+    const checkRes = applySubTodoToggle(
+      makeGoalTodo([false, false, false], { mode: "random" }),
+      "step-2",
+      7777
+    );
+    expect(checkRes.ok).toBe(true);
+    if (checkRes.ok) {
+      expect(checkRes.changedStepIds).toEqual(["step-2"]);
+      expect(checkRes.prevCompleted).toBe(false);
+      expect(checkRes.prevCompletedAtStep).toBeNull();
+      expect(checkRes.subtodos[1].updatedAt).toBe(7777);
+      expect(checkRes.subtodos[0].updatedAt).toBeUndefined();
+    }
+
+    const cascadeRes = applySubTodoToggle(
+      makeGoalTodo([true, true, true], {
+        mode: "sequential",
+        sequentialUncheckMode: "cascade",
+      }),
+      "step-1",
+      8888
+    );
+    expect(cascadeRes.ok).toBe(true);
+    if (cascadeRes.ok) {
+      expect(cascadeRes.changedStepIds).toEqual(["step-1", "step-2", "step-3"]);
+      expect(cascadeRes.prevCompleted).toBe(true);
+      expect(cascadeRes.prevCompletedAtStep).toBe(1000);
+      expect(cascadeRes.subtodos.every((s) => s.updatedAt === 8888)).toBe(true);
+    }
+  });
 });

@@ -1024,6 +1024,21 @@ async function buildRecoverySlot(
 
 // ─── Strict Runtime Validation for Untrusted Vault Envelopes ────
 
+function hasValidWrappedDekLengths(payload: DualEncryptedPayload): boolean {
+  try {
+    const nonce = base64ToBytes(payload.n);
+    const iv = base64ToBytes(payload.iv);
+    const ct = base64ToBytes(payload.ct);
+    return (
+      nonce.byteLength === XCHACHA_NONCE_LENGTH &&
+      iv.byteLength === AES_IV_LENGTH &&
+      ct.byteLength >= AEAD_TAG_LENGTH * 2
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function validateVaultEnvelope(raw: unknown): VaultEnvelopeV1 {
   if (!isPlainObject(raw) || hasDangerousOwnKeys(raw)) {
     throw new VaultError("INVALID_ENVELOPE", "Vault envelope must be a plain object.");
@@ -1082,7 +1097,11 @@ export function validateVaultEnvelope(raw: unknown): VaultEnvelopeV1 {
   if (pSaltBytes.byteLength !== ARGON2_SALT_LENGTH) {
     throw new VaultError("INVALID_ENVELOPE", "Passphrase slot salt must be 16 bytes.");
   }
-  if (!isDualEncryptedPayload(pSlot.wrappedDek) || pSlot.wrappedDek.dom !== "slot-passphrase") {
+  if (
+    !isDualEncryptedPayload(pSlot.wrappedDek) ||
+    pSlot.wrappedDek.dom !== "slot-passphrase" ||
+    !hasValidWrappedDekLengths(pSlot.wrappedDek)
+  ) {
     throw new VaultError("INVALID_ENVELOPE", "Invalid wrapped DEK in passphrase slot.");
   }
 
@@ -1102,7 +1121,11 @@ export function validateVaultEnvelope(raw: unknown): VaultEnvelopeV1 {
   if (rSaltBytes.byteLength !== RECOVERY_SALT_LENGTH) {
     throw new VaultError("INVALID_ENVELOPE", "Recovery slot salt must be 32 bytes.");
   }
-  if (!isDualEncryptedPayload(rSlot.wrappedDek) || rSlot.wrappedDek.dom !== "slot-recovery") {
+  if (
+    !isDualEncryptedPayload(rSlot.wrappedDek) ||
+    rSlot.wrappedDek.dom !== "slot-recovery" ||
+    !hasValidWrappedDekLengths(rSlot.wrappedDek)
+  ) {
     throw new VaultError("INVALID_ENVELOPE", "Invalid wrapped DEK in recovery slot.");
   }
 

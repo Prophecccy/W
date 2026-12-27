@@ -18,6 +18,8 @@ export type SubTodoToggleRejectionReason =
   | "sequential_locked"
   | "strict_uncheck_locked";
 
+export const MAX_SUBTODOS = 50;
+
 export type SubTodoToggleResult =
   | {
       ok: true;
@@ -25,6 +27,9 @@ export type SubTodoToggleResult =
       toggledTo: boolean;
       shouldCompleteParent: boolean;
       cascadeUncheckedCount: number;
+      changedStepIds: string[];
+      prevCompleted: boolean;
+      prevCompletedAtStep: number | null;
     }
   | {
       ok: false;
@@ -156,7 +161,7 @@ export function applySubTodoToggle(
     }
 
     const updated = ordered.map((item, idx) =>
-      idx === index ? { ...item, completed: true, completedAt: now } : item
+      idx === index ? { ...item, completed: true, completedAt: now, updatedAt: now } : item
     );
     const { allCompleted } = getSubTodoProgress(updated);
 
@@ -166,6 +171,9 @@ export function applySubTodoToggle(
       toggledTo: true,
       shouldCompleteParent: config.autoCompleteParent && allCompleted,
       cascadeUncheckedCount: 0,
+      changedStepIds: [target.id],
+      prevCompleted: false,
+      prevCompletedAtStep: target.completedAt ?? null,
     };
   }
 
@@ -175,16 +183,18 @@ export function applySubTodoToggle(
   }
 
   let cascadeUncheckedCount = 0;
+  const changedStepIds: string[] = [target.id];
   const shouldCascade =
     config.mode === "sequential" && config.sequentialUncheckMode === "cascade";
 
   const updated = ordered.map((item, idx) => {
     if (idx === index) {
-      return { ...item, completed: false, completedAt: null };
+      return { ...item, completed: false, completedAt: null, updatedAt: now };
     }
     if (shouldCascade && idx > index && item.completed) {
       cascadeUncheckedCount++;
-      return { ...item, completed: false, completedAt: null };
+      changedStepIds.push(item.id);
+      return { ...item, completed: false, completedAt: null, updatedAt: now };
     }
     return item;
   });
@@ -195,6 +205,9 @@ export function applySubTodoToggle(
     toggledTo: false,
     shouldCompleteParent: false,
     cascadeUncheckedCount,
+    changedStepIds,
+    prevCompleted: true,
+    prevCompletedAtStep: target.completedAt ?? null,
   };
 }
 

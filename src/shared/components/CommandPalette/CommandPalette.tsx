@@ -27,12 +27,15 @@ import {
   Download,
   Cloud,
   Loader2,
+  BookOpen,
+  Shield,
+  Lock,
+  Sparkles,
   type LucideIcon as LucideIconType,
 } from "lucide-react";
 import { LucideIcon } from "../IconPicker/LucideIcon";
 import type { Habit } from "../../../features/habits/types";
-import type { Todo, TodoPriority } from "../../../features/todos/types";
-import { PRIORITY_CONFIG } from "../../../features/todos/types";
+import type { Todo } from "../../../features/todos/types";
 import { parseNaturalCommand, type ParsedCommand } from "../../utils/naturalLanguageParser";
 import "./CommandPalette.css";
 
@@ -91,6 +94,7 @@ export function CommandPalette({
   const [armedDeleteKey, setArmedDeleteKey] = useState<string | null>(null);
 
   const inputRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const prevFocusRef = useRef<HTMLElement | null>(null);
   const itemRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
 
@@ -139,19 +143,25 @@ export function CommandPalette({
         switch (action.type) {
           case "CREATE_TODO": {
             const { createTodo } = await import("../../../features/todos/services/todoService");
-            const priorityKey: TodoPriority = action.priority || "p3";
-            const priorityColor = PRIORITY_CONFIG[priorityKey]?.color || "#5B8DEF";
+            const stagger = Math.floor(Math.random() * 8) * 20;
             await createTodo({
               title: action.title,
               description: "",
               type: "standard",
-              priority: priorityKey,
-              color: priorityColor,
+              color: "#5B8DEF",
               deadline: action.dueDate || null,
               future: null,
               group: null,
               order: todos.length,
+              stickyPosition: { x: 100 + stagger, y: 100 + stagger },
             });
+            if ((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) {
+              import("@tauri-apps/api/event")
+                .then(({ emit }) => emit("w:launch-sticky"))
+                .catch(() => {});
+            } else {
+              window.dispatchEvent(new CustomEvent("w:launch-sticky"));
+            }
             window.dispatchEvent(
               new CustomEvent("w:toast", {
                 detail: `[ TODO CREATED ] - ${action.title}${action.dueDateLabel ? ` (${action.dueDateLabel})` : ""}`,
@@ -269,6 +279,32 @@ export function CommandPalette({
         keywords: ["tasks", "todos", "list", "todo"],
       },
       {
+        id: "page-timetable",
+        label: "Timetable",
+        icon: Clock,
+        category: "pages",
+        action: () => { navigate("/timetable"); onClose(); },
+        keywords: ["timetable", "schedule", "calendar", "time blocks", "planner"],
+      },
+      {
+        id: "page-logbook",
+        label: "Logbook",
+        icon: BookOpen,
+        category: "pages",
+        action: () => { navigate("/logbook"); onClose(); },
+        keywords: ["logbook", "diary", "notes", "journal", "history"],
+      },
+      ...((typeof window !== "undefined" && "__TAURI_INTERNALS__" in window)
+        ? [{
+            id: "page-lockdown",
+            label: "Lockdown",
+            icon: Shield,
+            category: "pages" as CommandCategory,
+            action: () => { navigate("/lockdown"); onClose(); },
+            keywords: ["lockdown", "block", "focus", "apps", "websites", "blocker"],
+          }]
+        : []),
+      {
         id: "page-analytics",
         label: "Analytics",
         icon: BarChart3,
@@ -355,6 +391,22 @@ export function CommandPalette({
         category: "pages",
         action: () => { navigate("/settings?tab=data"); onClose(); },
         keywords: ["settings", "data", "system", "backup", "restore", "export", "groq"],
+      },
+      {
+        id: "page-settings-security",
+        label: "Settings: Security & Vault",
+        icon: Lock,
+        category: "pages",
+        action: () => { navigate("/settings?tab=security"); onClose(); },
+        keywords: ["settings", "security", "vault", "encryption", "passphrase", "recovery"],
+      },
+      {
+        id: "page-settings-gemini",
+        label: "Settings: Gemini & Tasks Inbox",
+        icon: Sparkles,
+        category: "pages",
+        action: () => { navigate("/settings?tab=gemini"); onClose(); },
+        keywords: ["settings", "gemini", "ai", "google tasks", "inbox", "whatsapp"],
       }
     );
 
@@ -564,11 +616,7 @@ export function CommandPalette({
       label: parsedAction.badgeText,
       icon: isDelete ? Trash2 : Plus,
       category: "actions",
-      accent: isDelete
-        ? "#ff4d4d"
-        : parsedAction.priority && PRIORITY_CONFIG[parsedAction.priority]
-        ? PRIORITY_CONFIG[parsedAction.priority].color
-        : "var(--accent)",
+      accent: isDelete ? "#ff4d4d" : "var(--accent)",
       action: () => handleExecuteDirectAction(parsedAction),
       keywords: [],
     };
@@ -619,11 +667,28 @@ export function CommandPalette({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
+        e.stopPropagation();
         if (armedDeleteKey) {
           setArmedDeleteKey(null);
           return;
         }
         onClose();
+      } else if (e.key === "Tab" && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(
+            'input:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter((el) => el.offsetParent !== null);
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
       } else if (e.key === "ArrowDown") {
         e.preventDefault();
         if (flatFiltered.length > 0) {
@@ -676,6 +741,7 @@ export function CommandPalette({
       transition={TRANSITION_HOT_PATH}
     >
       <motion.div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
@@ -699,7 +765,7 @@ export function CommandPalette({
             aria-label="Search commands or enter natural language command"
             className="command-palette__input t-body"
             type="text"
-            placeholder="Search or type: 'todo buy milk tomorrow p1'..."
+            placeholder="Search or type: 'todo buy milk tomorrow'..."
             value={query}
             disabled={executing}
             onChange={(e) => setQuery(e.target.value)}
@@ -791,7 +857,7 @@ export function CommandPalette({
                 Try natural language commands:
               </p>
               <div className="command-palette__empty-examples">
-                <code>todo buy milk tomorrow p1</code>
+                <code>todo buy milk tomorrow</code>
                 <code>habit meditate daily</code>
                 <code>detailed &lt;habit name&gt;</code>
               </div>

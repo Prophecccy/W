@@ -19,7 +19,7 @@ import {
   getTodos,
   completeTodo,
   completeNumberedTodoFull,
-  incrementNumberedTodo,
+  stepIncrementNumberedTodo,
   deleteTodo,
   restoreTodo,
   toggleSubTodo,
@@ -170,7 +170,10 @@ export function MobileDashboard({ userDoc }: MobileDashboardProps) {
           getTodayLog(userDoc?.settings?.dailyResetTime),
           getTodos(),
           getGroups(),
-          getLocalNote(today),
+          getLocalNote(today).catch((err) => {
+            console.warn("MobileDashboard: Failed to read local note (vault may be locked):", err);
+            return "";
+          }),
         ]);
         if (!active) return;
         fetchedLog.notes = localNote;
@@ -214,6 +217,10 @@ export function MobileDashboard({ userDoc }: MobileDashboardProps) {
   // ── Optimistic Habit Complete / Undo with Rollback ─────────────────
   const handleCompleteHabitOptimistic = useCallback(
     async (h: Habit) => {
+      if (userDoc?.freeze?.active) {
+        showToast("[ APP IS FROZEN ]");
+        return;
+      }
       const prevLog = log;
       const prevPeriodLogs = periodLogs;
       const existing = log?.habits?.[h.id];
@@ -245,7 +252,23 @@ export function MobileDashboard({ userDoc }: MobileDashboardProps) {
       if (multiDay) {
         setPeriodLogs((prev) => {
           const idx = prev.findIndex((p) => p.date === today);
-          if (idx === -1) return prev;
+          if (idx === -1) {
+            return [
+              ...prev,
+              {
+                date: today,
+                uid: log?.uid ?? h.uid,
+                habits: {
+                  [h.id]: {
+                    completed: nextCompleted,
+                    value: nextVal,
+                    target,
+                    completions: [...(existing?.completions ?? []), { timestamp: Date.now(), value: 1 }],
+                  },
+                },
+              },
+            ];
+          }
           const cur = prev[idx];
           const curEntry = cur.habits?.[h.id];
           const copy = [...prev];
@@ -676,6 +699,7 @@ export function MobileDashboard({ userDoc }: MobileDashboardProps) {
                             isCompletedToday={false}
                             doneToday={isDoneToday}
                             currentValue={hEntry?.value ?? 0}
+                            disableSwipe
                             onComplete={() => handleCompleteHabitOptimistic(h)}
                             onUndo={() => handleUndoHabitOptimistic(h)}
                             onClick={() => {
@@ -794,12 +818,16 @@ export function MobileDashboard({ userDoc }: MobileDashboardProps) {
                       transition={SPRING_LAYOUT}
                     >
                       <SwipeActionRow
-                        leftAction={{
-                          label: "DONE",
-                          icon: <Check size={16} aria-hidden="true" />,
-                          tone: "accent",
-                          onTrigger: () => handleCompleteTodo(t),
-                        }}
+                        leftAction={
+                          canCompleteParentTodo(t)
+                            ? {
+                                label: "DONE",
+                                icon: <Check size={16} aria-hidden="true" />,
+                                tone: "accent",
+                                onTrigger: () => handleCompleteTodo(t),
+                              }
+                            : undefined
+                        }
                         rightAction={{
                           label: "DELETE",
                           icon: <Trash2 size={16} aria-hidden="true" />,
@@ -809,15 +837,13 @@ export function MobileDashboard({ userDoc }: MobileDashboardProps) {
                       >
                         <TodoCard
                           todo={t}
+                          disableSwipe
                           onComplete={() => handleCompleteTodo(t)}
-                          onClick={() => {
+                          onClick={async () => {
                             if (t.type === "numbered" && t.numbered) {
+                              const prevTodos = todos;
                               const nextVal = t.numbered.current + 1;
                               if (nextVal >= t.numbered.target) {
-                                completeNumberedTodoFull(t.id, {
-                                  ...t,
-                                  numbered: { ...t.numbered, current: nextVal },
-                                });
                                 setTodos((prev) => prev.filter((item) => item.id !== t.id));
                               } else {
                                 const updated = {
@@ -827,7 +853,13 @@ export function MobileDashboard({ userDoc }: MobileDashboardProps) {
                                 setTodos((prev) =>
                                   prev.map((item) => (item.id === t.id ? updated : item))
                                 );
-                                incrementNumberedTodo(t.id, updated);
+                              }
+                              try {
+                                await stepIncrementNumberedTodo(t.id);
+                              } catch (err) {
+                                console.error("[MobileDashboard] Failed to increment numbered todo:", err);
+                                setTodos(prevTodos);
+                                showToast("[ UPDATE FAILED — REVERTED ]");
                               }
                             } else {
                               playMechanicalClick();

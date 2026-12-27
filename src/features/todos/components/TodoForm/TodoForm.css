@@ -141,7 +141,7 @@
   opacity: 0.5;
 }
 
-/* Selector buttons (Type and Priority) */
+/* Selector buttons (Type) */
 .todo-form__controls-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -491,7 +491,7 @@
 
 .todo-form__mode-card:hover {
   border-color: var(--accent);
-  background: rgba(91, 141, 239, 0.06);
+  background: rgba(var(--accent-rgb), 0.06);
   transform: translateY(-1px);
 }
 
@@ -555,7 +555,7 @@
   align-items: center;
   gap: 4px;
   padding: 0 14px;
-  background: rgba(91, 141, 239, 0.12);
+  background: rgba(var(--accent-rgb), 0.12);
   border: 1px solid var(--accent);
   border-radius: 4px;
   color: var(--accent);
@@ -569,7 +569,7 @@
 }
 
 .todo-form__subtodo-add-btn:not(:disabled):hover {
-  background: rgba(91, 141, 239, 0.22);
+  background: rgba(var(--accent-rgb), 0.22);
 }
 
 .todo-form__subtodo-empty {
@@ -603,11 +603,20 @@
 }
 
 .todo-form__subtodo-drag {
+  background: transparent;
+  border: none;
+  padding: 4px 2px;
   color: var(--text-muted);
   cursor: grab;
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
+  touch-action: none;
+}
+
+.todo-form__subtodo-drag:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 .todo-form__subtodo-drag:active {

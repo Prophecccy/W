@@ -190,6 +190,8 @@ export async function getActiveVaultDek(): Promise<VaultKeyMaterial | null> {
 }
 
 export async function clearPersistedVaultDek(): Promise<void> {
+  // Bump generation first so any in-flight loadPersistedVaultDek() cannot repopulate cachedVaultDek
+  cacheGeneration++;
   if (cachedVaultDek instanceof Uint8Array) {
     zeroBytes(cachedVaultDek);
   }
@@ -204,7 +206,7 @@ export async function clearPersistedVaultDek(): Promise<void> {
       "secure_store_delete(vault_dek)"
     );
   } else {
-    await idbDel(WEB_VAULT_KEY_STORE).catch(() => {});
+    await idbDel(WEB_VAULT_KEY_STORE);
   }
 }
 

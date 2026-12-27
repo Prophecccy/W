@@ -75,8 +75,32 @@ export function WidgetHabitCard({
     };
   }, [completions]);
 
+  const cancelHold = useCallback(() => {
+    if (holdTimeoutRef.current) {
+      clearTimeout(holdTimeoutRef.current);
+      holdTimeoutRef.current = null;
+    }
+    stopHoldHum();
+    setIsHolding(false);
+    pointerStartCoordsRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    if (disabled) {
+      cancelHold();
+    }
+  }, [disabled, cancelHold]);
+
+  useEffect(() => {
+    return () => {
+      if (holdTimeoutRef.current) clearTimeout(holdTimeoutRef.current);
+      if (undoTimeoutRef.current) clearTimeout(undoTimeoutRef.current);
+      stopHoldHum();
+    };
+  }, []);
+
   const handleUndo = useCallback(
-    (e: PointerEvent<HTMLButtonElement>) => {
+    (e: PointerEvent<HTMLButtonElement> | MouseEvent<HTMLButtonElement>) => {
       e.stopPropagation();
       if (disabled) return;
       playSubtleThud();
@@ -130,27 +154,14 @@ export function WidgetHabitCard({
     [isCompletedToday, justCompleted, habit.id, habit.type, habit.metric, currentValue, onComplete, disabled]
   );
 
-  useEffect(() => {
-    return () => {
-      if (holdTimeoutRef.current) clearTimeout(holdTimeoutRef.current);
-      stopHoldHum();
-    };
-  }, []);
-
-  const cancelHold = useCallback(() => {
-    if (holdTimeoutRef.current) {
-      clearTimeout(holdTimeoutRef.current);
-      holdTimeoutRef.current = null;
-    }
-    stopHoldHum();
-    setIsHolding(false);
-    pointerStartCoordsRef.current = null;
-  }, []);
-
   const handlePointerUp = useCallback(
     (e: PointerEvent<HTMLDivElement>) => {
       if (disabled) return;
       if (e.button !== 0) return;
+      if (e.target instanceof Element && e.target.closest(".widget-habit-card__undo")) {
+        cancelHold();
+        return;
+      }
       const isMetricLike = habit.type === "metric" || habit.type === "limiter";
       if (isHolding && holdTimeoutRef.current && !hasHeldRef.current) {
         if (isMetricLike) {
@@ -281,11 +292,15 @@ export function WidgetHabitCard({
             </span>
           )}
         </div>
-        {isDoneToday && (
+        {isExceeded ? (
+          <span className="widget-habit-card__done-today t-meta" style={{ color: "var(--strike-red)" }}>
+            ⚠ LIMIT EXCEEDED
+          </span>
+        ) : isDoneToday ? (
           <span className="widget-habit-card__done-today t-meta">
             ✓ DONE TODAY
           </span>
-        )}
+        ) : null}
       </div>
 
       <div className="widget-habit-card__streak t-meta">
@@ -298,7 +313,8 @@ export function WidgetHabitCard({
           <button
             type="button"
             className="widget-habit-card__undo"
-            onPointerDown={handleUndo}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={handleUndo}
             aria-label={`Undo completion for ${habit.title}`}
             title="Undo latest completion"
           >

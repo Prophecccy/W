@@ -17,7 +17,12 @@ function parseLocalDate(dateStr: string): Date {
  * Calculates the current streak for a single habit based on its log history.
  * Handles daily, weekly, monthly, and interval period types.
  */
-export function calculateStreak(habit: Habit, logs: HabitLog[], userResetTime?: string): number {
+export function calculateStreak(
+  habit: Habit,
+  logs: HabitLog[],
+  userResetTime?: string,
+  weeklyResetDay: number = 1
+): number {
   const rawToday = getToday(undefined, userResetTime);
   const habitEndDate = getHabitEndDate(habit);
   const today = habitEndDate && rawToday > habitEndDate ? habitEndDate : rawToday;
@@ -63,9 +68,9 @@ export function calculateStreak(habit: Habit, logs: HabitLog[], userResetTime?: 
     }
 
     if (habit.period === "weekly") {
-      const byWeek = groupLogsByISOWeek(sorted);
-      const weeks = getRecentWeeks(today, byWeek.size + 2);
-      const startWeek = getISOWeek(startLimitDate);
+      const byWeek = groupLogsByWeek(sorted, weeklyResetDay);
+      const weeks = getRecentWeekStarts(today, byWeek.size + 2, weeklyResetDay);
+      const startWeek = getWeekStart(startLimitDate, weeklyResetDay);
       for (const week of weeks) {
         if (week < startWeek) break;
         const weekLogs = byWeek.get(week) ?? [];
@@ -194,9 +199,9 @@ export function calculateStreak(habit: Habit, logs: HabitLog[], userResetTime?: 
     }
 
     case "weekly": {
-      // Count consecutive ISO weeks where the habit was completed >= frequency times
-      const byWeek = groupLogsByISOWeek(sorted);
-      const weeks = getRecentWeeks(today, byWeek.size + 2);
+      // Count consecutive user-configured weeks where the habit was completed >= frequency times
+      const byWeek = groupLogsByWeek(sorted, weeklyResetDay);
+      const weeks = getRecentWeekStarts(today, byWeek.size + 2, weeklyResetDay);
       let isFirst = true;
       for (const week of weeks) {
         const weekLogs = byWeek.get(week) ?? [];
@@ -240,9 +245,7 @@ export function calculateStreak(habit: Habit, logs: HabitLog[], userResetTime?: 
     }
 
     case "interval": {
-      if (!habit.lastCompletedDate) return 0;
-
-      // Filter and map logs to completed dates (sorted newest-first)
+      // Filter and map logs to completed dates (sorted newest-first) even if lastCompletedDate wasn't synced
       const completedDates = sorted
         .filter((l) => l.habits[habit.id]?.completed)
         .map((l) => l.date);
@@ -303,6 +306,18 @@ export function calculateGlobalStreak(
   const byWeek = groupLogsByWeek(scopedLogs, weeklyResetDay);
   const byMonth = groupLogsByMonth(scopedLogs);
 
+  // Precompute sorted-descending completed dates per interval habit so historical
+  // resting cooldowns are evaluated relative to each day instead of mutable habit.lastCompletedDate.
+  const intervalCompletedByHabit = new Map<string, string[]>();
+  for (const h of habits) {
+    if (h.period === "interval") {
+      const dates = sorted
+        .filter((l) => l.habits?.[h.id]?.completed)
+        .map((l) => l.date);
+      intervalCompletedByHabit.set(h.id, dates);
+    }
+  }
+
   const todayWeek = getWeekStart(today, weeklyResetDay);
   const todayMonth = today.slice(0, 7);
 
@@ -312,9 +327,18 @@ export function calculateGlobalStreak(
 
   while (expectedDate >= earliestDate) {
     const log = logByDate.get(expectedDate);
-    const scheduledHabits = habits.filter((h) =>
-      isHabitScheduledToday(h, expectedDate, weeklyResetDay)
-    );
+    const scheduledHabits = habits.filter((h) => {
+      if (h.period === "interval") {
+        const completedDates = intervalCompletedByHabit.get(h.id) ?? [];
+        const prevCompleted = completedDates.find((d) => d < expectedDate) ?? null;
+        return isHabitScheduledToday({ ...h, lastCompletedDate: prevCompleted }, expectedDate, weeklyResetDay);
+      }
+      if (h.period === "weekly" || h.period === "monthly") {
+        // Avoid mutable habit.lastCompletedDate hiding historical scheduled periods
+        return isHabitScheduledToday({ ...h, lastCompletedDate: null }, expectedDate, weeklyResetDay);
+      }
+      return isHabitScheduledToday(h, expectedDate, weeklyResetDay);
+    });
 
     if (scheduledHabits.length === 0) {
       // Skip unscheduled gap days without breaking the streak
@@ -340,6 +364,26 @@ export function calculateGlobalStreak(
           const monthLogs = byMonth.get(monthKey) ?? [];
           const total = monthLogs.reduce((sum, l) => sum + (l.habits?.[h.id]?.value ?? 0), 0);
           const fallbackTarget = monthLogs.find((l) => l.habits?.[h.id]?.target !== undefined)?.habits?.[h.id]?.target;
+          const target = h.metric?.targetValue ?? fallbackTarget;
+          return target === undefined || total <= target;
+        }
+        if (h.period === "interval") {
+          const startStr = getHabitStartDate(h);
+          const intervalDays = Math.max(1, h.intervalDays || 1);
+          const dayIdx = Math.round(
+            (parseLocalDate(expectedDate).getTime() - parseLocalDate(startStr).getTime()) / 86400000
+          );
+          if (dayIdx < 0) return true;
+          const segIdx = Math.floor(dayIdx / intervalDays);
+          const segStart = addDays(startStr, segIdx * intervalDays);
+          const segEndExclusive = addDays(segStart, intervalDays);
+          const segLogs = scopedLogs.filter(
+            (l) => l.date >= segStart && l.date < segEndExclusive
+          );
+          const total = segLogs.reduce((sum, l) => sum + (l.habits?.[h.id]?.value ?? 0), 0);
+          const fallbackTarget = segLogs.find(
+            (l) => l.habits?.[h.id]?.target !== undefined
+          )?.habits?.[h.id]?.target;
           const target = h.metric?.targetValue ?? fallbackTarget;
           return target === undefined || total <= target;
         }
@@ -404,37 +448,14 @@ export function calculateGlobalStreak(
   return streak;
 }
 
-function getISOWeek(dateStr: string): string {
-  const d = parseLocalDate(dateStr);
-  
-  // ISO week rules:
-  // The first week of the year is the week that contains the first Thursday of the year.
-  // Set to nearest Thursday: current date + 4 - current day number (Monday = 1, Sunday = 7)
-  const dayNum = d.getDay() || 7;
-  d.setDate(d.getDate() + 4 - dayNum);
-  
-  // Get first Thursday of the year
-  const year = d.getFullYear();
-  const firstThursday = new Date(year, 0, 4);
-  const firstThursdayDayNum = firstThursday.getDay() || 7;
-  firstThursday.setDate(firstThursday.getDate() + 4 - firstThursdayDayNum);
-  
-  // Calculate difference in weeks
-  const diffMs = d.getTime() - firstThursday.getTime();
-  const diffDays = Math.round(diffMs / 86400000);
-  const weekNum = 1 + Math.round(diffDays / 7);
-  
-  return `${year}-W${String(weekNum).padStart(2, "0")}`;
-}
-
-function groupLogsByISOWeek(logs: HabitLog[]): Map<string, HabitLog[]> {
-  const map = new Map<string, HabitLog[]>();
-  for (const log of logs) {
-    const week = getISOWeek(log.date);
-    if (!map.has(week)) map.set(week, []);
-    map.get(week)!.push(log);
+function getRecentWeekStarts(today: string, count: number, weeklyResetDay: number): string[] {
+  const weeks: string[] = [];
+  const d = parseLocalDate(getWeekStart(today, weeklyResetDay));
+  for (let i = 0; i < count; i++) {
+    weeks.push(formatDate(d));
+    d.setDate(d.getDate() - 7);
   }
-  return map;
+  return weeks;
 }
 
 function groupLogsByWeek(logs: HabitLog[], weeklyResetDay: number): Map<string, HabitLog[]> {
@@ -455,16 +476,6 @@ function groupLogsByMonth(logs: HabitLog[]): Map<string, HabitLog[]> {
     map.get(month)!.push(log);
   }
   return map;
-}
-
-function getRecentWeeks(today: string, count: number): string[] {
-  const weeks: string[] = [];
-  const d = parseLocalDate(today);
-  for (let i = 0; i < count; i++) {
-    weeks.push(getISOWeek(formatDate(d)));
-    d.setDate(d.getDate() - 7);
-  }
-  return weeks;
 }
 
 function getRecentMonths(today: string, count: number): string[] {

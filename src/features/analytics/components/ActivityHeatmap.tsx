@@ -99,7 +99,8 @@ function buildMonthData(
   targetHabit: Habit | null | undefined,
   todayStr: string,
   oldestHabitDateStr: string,
-  weeklyResetDay: number
+  weeklyResetDay: number,
+  dailyResetTime?: string
 ): MonthData {
   const mYear = m.getFullYear();
   const mMonth = m.getMonth();
@@ -203,7 +204,15 @@ function buildMonthData(
 
   const efficiency =
     targetHabit?.period === "weekly" || targetHabit?.period === "interval"
-      ? getCompletionRate(logs, [targetHabit], monthStartStr, monthEndStr, targetHabit.id, weeklyResetDay)
+      ? getCompletionRate(
+          logs,
+          [targetHabit],
+          monthStartStr,
+          monthEndStr,
+          targetHabit.id,
+          weeklyResetDay,
+          dailyResetTime
+        )
       : totalScheduled === 0
       ? 0
       : Math.round((totalCompleted / totalScheduled) * 100);
@@ -221,14 +230,15 @@ export function ActivityHeatmap({ habitId: propHabitId, habit }: Props) {
   const { user } = useAuth();
   const { userDoc } = useUserStore();
   const weeklyResetDay = userDoc?.settings?.weeklyResetDay ?? 1;
+  const dailyResetTime = userDoc?.settings?.dailyResetTime;
 
   const [monthsData, setMonthsData] = useState<MonthData[]>([]);
   const [currentViewDate, setCurrentViewDate] = useState(() => {
-    const now = new Date();
-    return new Date(now.getFullYear(), now.getMonth(), 1);
+    const [y, m] = getToday(undefined, dailyResetTime).split("-").map(Number);
+    return new Date(y, m - 1, 1);
   });
   const [isLoading, setIsLoading] = useState(false);
-  const [oldestDate, setOldestDate] = useState<string>(getToday());
+  const [oldestDate, setOldestDate] = useState<string>(() => getToday(undefined, dailyResetTime));
   const [selectedCell, setSelectedCell] = useState<Cell | null>(null);
   const [lowGraphics, setLowGraphics] = useState(
     () => typeof document !== "undefined" && document.body.classList.contains("low-graphics")
@@ -238,7 +248,7 @@ export function ActivityHeatmap({ habitId: propHabitId, habit }: Props) {
   const cacheRef = useRef<Map<string, CachedScope>>(new Map());
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
-  const scopeKey = `${habitId || "__global__"}:${weeklyResetDay}:${user?.metadata?.creationTime ?? "local"}:${
+  const scopeKey = `${habitId || "__global__"}:${weeklyResetDay}:${dailyResetTime ?? ""}:${user?.metadata?.creationTime ?? "local"}:${
     habit?.startDate ?? ""
   }:${habit?.createdAt ?? ""}`;
 
@@ -284,7 +294,7 @@ export function ActivityHeatmap({ habitId: propHabitId, habit }: Props) {
 
       let scope = cacheRef.current.get(scopeKey);
       if (!scope) {
-        scope = { months: new Map(), oldestDate: getToday() };
+        scope = { months: new Map(), oldestDate: getToday(undefined, dailyResetTime) };
         cacheRef.current.set(scopeKey, scope);
       }
 
@@ -312,7 +322,7 @@ export function ActivityHeatmap({ habitId: propHabitId, habit }: Props) {
         const logMap: Record<string, HabitLog> = {};
         for (const log of logs) logMap[log.date] = log;
 
-        const todayStr = getToday();
+        const todayStr = getToday(undefined, dailyResetTime);
         const targetHabit = habit || (habitId ? habits.find((h) => h.id === habitId) : null);
 
         let oldestHabitDateStr = scope.oldestDate;
@@ -348,7 +358,8 @@ export function ActivityHeatmap({ habitId: propHabitId, habit }: Props) {
             targetHabit,
             todayStr,
             oldestHabitDateStr,
-            weeklyResetDay
+            weeklyResetDay,
+            dailyResetTime
           );
           scope!.months.set(monthKey(data.year, data.month), data);
           return data;
@@ -367,7 +378,7 @@ export function ActivityHeatmap({ habitId: propHabitId, habit }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [currentViewDate, habitId, habit, weeklyResetDay, scopeKey, user?.metadata?.creationTime]);
+  }, [currentViewDate, habitId, habit, weeklyResetDay, dailyResetTime, scopeKey, user?.metadata?.creationTime]);
 
   const [oldestYear, oldestMonth] = oldestDate.split("-").map(Number);
 
@@ -375,10 +386,10 @@ export function ActivityHeatmap({ habitId: propHabitId, habit }: Props) {
     currentViewDate.getFullYear() < oldestYear ||
     (currentViewDate.getFullYear() === oldestYear && currentViewDate.getMonth() <= oldestMonth - 1);
 
-  const today = new Date();
+  const [todayYear, todayMonth] = getToday(undefined, dailyResetTime).split("-").map(Number);
   const isRightDisabled =
-    currentViewDate.getFullYear() > today.getFullYear() ||
-    (currentViewDate.getFullYear() === today.getFullYear() && currentViewDate.getMonth() >= today.getMonth());
+    currentViewDate.getFullYear() > todayYear ||
+    (currentViewDate.getFullYear() === todayYear && currentViewDate.getMonth() >= todayMonth - 1);
 
   const stepPrev = useCallback(() => {
     if (isLeftDisabled || isLoading) return;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { TodoForm } from "./TodoForm/TodoForm";
 import { getGroups } from "../../habits/services/groupService";
 import { HabitGroup } from "../../habits/types";
@@ -34,27 +34,34 @@ export function TodoCreatorPage() {
   const [groups, setGroups] = useState<HabitGroup[]>([]);
   const [groupsLoading, setGroupsLoading] = useState(true);
   const [dailyResetTime, setDailyResetTime] = useState("04:00");
-  const [isDragging, setIsDragging] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const closingRef = useRef(false);
 
   useEffect(() => {
+    let active = true;
     const cachedTime = localStorage.getItem("w_daily_reset_time") || "04:00";
     setDailyResetTime(cachedTime);
 
     getGroups()
       .then((res) => {
+        if (!active) return;
         setGroups(res);
         setGroupsLoading(false);
       })
       .catch((err) => {
         console.error("Failed to load groups in todo creator:", err);
-        setGroupsLoading(false);
+        if (active) setGroupsLoading(false);
       });
+    return () => { active = false; };
   }, []);
 
   const handleClose = useCallback(async () => {
+    if (closingRef.current) return;
+    closingRef.current = true;
     try {
       await safeClose();
     } catch (err) {
+      closingRef.current = false;
       console.error("Failed to close window:", err);
     }
   }, []);
@@ -71,30 +78,29 @@ export function TodoCreatorPage() {
   }, [handleClose]);
 
   useEffect(() => {
-    if (!groupsLoading) {
-      setTimeout(() => {
-        safeShowAndFocus();
-      }, 50);
-    }
+    if (groupsLoading) return;
+    const timer = setTimeout(() => {
+      safeShowAndFocus();
+    }, 50);
+    return () => clearTimeout(timer);
   }, [groupsLoading]);
 
+  // Toggle CSS class via DOM ref directly so zero React re-renders occur mid-drag
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
     if (
       target.classList.contains("todo-creator-window-container") ||
       target.classList.contains("todo-creator-window-content")
     ) {
-      setIsDragging(true);
-      safeStartDragging().catch(() => {});
+      containerRef.current?.classList.add("is-dragging");
+      safeStartDragging().catch(() => {
+        containerRef.current?.classList.remove("is-dragging");
+      });
     }
   };
 
-  const stopDragging = () => {
-    if (isDragging) setIsDragging(false);
-  };
-
   useEffect(() => {
-    const clear = () => setIsDragging(false);
+    const clear = () => containerRef.current?.classList.remove("is-dragging");
     window.addEventListener("pointerup", clear);
     window.addEventListener("pointercancel", clear);
     window.addEventListener("blur", clear);
@@ -122,15 +128,13 @@ export function TodoCreatorPage() {
 
   return (
     <div
-      className={`todo-creator-window-container ${isDragging ? "is-dragging" : ""}`}
+      ref={containerRef}
+      className="todo-creator-window-container"
       onPointerDown={handlePointerDown}
-      onPointerUp={stopDragging}
-      onPointerCancel={stopDragging}
     >
       <div className="todo-creator-window-content">
         <TodoForm
           onClose={handleClose}
-          onSuccess={handleClose}
           groups={groups}
           dailyResetTime={dailyResetTime}
         />

@@ -112,27 +112,28 @@ function isHabitScheduledOnDate(
   return true;
 }
 
-function getWeeklyHabitCompletionRate(
+function getWeeklyPeriodUnits(
   logs: HabitLog[],
   habit: Habit,
   startDateStr: string,
   endDateStr: string,
   weeklyResetDay: number = 1,
-): number {
+  dailyResetTime?: string,
+): { scheduled: number; completed: number } {
   const logMap: Record<string, HabitLog> = {};
   for (const log of logs) {
     if (log.date) logMap[log.date] = log;
   }
 
   const target = habit.type === "standard" ? (habit.frequency || 1) : (habit.metric?.targetValue ?? 1);
-  const todayStr = getToday();
+  const todayStr = getToday(undefined, dailyResetTime);
   const habitStart = getHabitStartDate(habit);
   const habitEnd = getHabitEndDate(habit);
   const upperCap = habitEnd && habitEnd < todayStr ? habitEnd : todayStr;
   const effectiveStart = startDateStr > habitStart ? startDateStr : habitStart;
   const effectiveEnd = endDateStr < upperCap ? endDateStr : upperCap;
 
-  if (effectiveStart > effectiveEnd) return 0;
+  if (effectiveStart > effectiveEnd) return { scheduled: 0, completed: 0 };
 
   // Group active days by week key
   const weekMap: Record<string, { completions: number; daysCount: number }> = {};
@@ -176,29 +177,49 @@ function getWeeklyHabitCompletionRate(
     }
   }
 
-  return totalScheduledUnits === 0 ? 0 : Math.round((totalCompletedUnits / totalScheduledUnits) * 100);
+  return { scheduled: totalScheduledUnits, completed: totalCompletedUnits };
 }
 
-function getMonthlyHabitCompletionRate(
+function getWeeklyHabitCompletionRate(
   logs: HabitLog[],
   habit: Habit,
   startDateStr: string,
   endDateStr: string,
+  weeklyResetDay: number = 1,
+  dailyResetTime?: string,
 ): number {
+  const { scheduled, completed } = getWeeklyPeriodUnits(
+    logs,
+    habit,
+    startDateStr,
+    endDateStr,
+    weeklyResetDay,
+    dailyResetTime,
+  );
+  return scheduled === 0 ? 0 : Math.round((completed / scheduled) * 100);
+}
+
+function getMonthlyPeriodUnits(
+  logs: HabitLog[],
+  habit: Habit,
+  startDateStr: string,
+  endDateStr: string,
+  dailyResetTime?: string,
+): { scheduled: number; completed: number } {
   const logMap: Record<string, HabitLog> = {};
   for (const log of logs) {
     if (log.date) logMap[log.date] = log;
   }
 
   const target = habit.type === "standard" ? (habit.frequency || 1) : (habit.metric?.targetValue ?? 1);
-  const todayStr = getToday();
+  const todayStr = getToday(undefined, dailyResetTime);
   const habitStart = getHabitStartDate(habit);
   const habitEnd = getHabitEndDate(habit);
   const upperCap = habitEnd && habitEnd < todayStr ? habitEnd : todayStr;
   const effectiveStart = startDateStr > habitStart ? startDateStr : habitStart;
   const effectiveEnd = endDateStr < upperCap ? endDateStr : upperCap;
 
-  if (effectiveStart > effectiveEnd) return 0;
+  if (effectiveStart > effectiveEnd) return { scheduled: 0, completed: 0 };
 
   const monthMap: Record<string, { completions: number; daysCount: number; daysInMonth: number }> = {};
 
@@ -244,7 +265,24 @@ function getMonthlyHabitCompletionRate(
     }
   }
 
-  return totalScheduledUnits === 0 ? 0 : Math.round((totalCompletedUnits / totalScheduledUnits) * 100);
+  return { scheduled: totalScheduledUnits, completed: totalCompletedUnits };
+}
+
+function getMonthlyHabitCompletionRate(
+  logs: HabitLog[],
+  habit: Habit,
+  startDateStr: string,
+  endDateStr: string,
+  dailyResetTime?: string,
+): number {
+  const { scheduled, completed } = getMonthlyPeriodUnits(
+    logs,
+    habit,
+    startDateStr,
+    endDateStr,
+    dailyResetTime,
+  );
+  return scheduled === 0 ? 0 : Math.round((completed / scheduled) * 100);
 }
 
 export function getIntervalHabitCompletionRate(
@@ -252,6 +290,7 @@ export function getIntervalHabitCompletionRate(
   habit: Habit,
   startDateStr: string,
   endDateStr: string,
+  dailyResetTime?: string,
 ): number {
   const logMap: Record<string, HabitLog> = {};
   for (const log of logs) {
@@ -260,7 +299,7 @@ export function getIntervalHabitCompletionRate(
 
   const habitStart = getHabitStartDate(habit);
   const habitEnd = getHabitEndDate(habit);
-  const todayStr = getToday();
+  const todayStr = getToday(undefined, dailyResetTime);
   const upperCap = habitEnd && habitEnd < todayStr ? habitEnd : todayStr;
 
   // Active start is the later of range start and habit activation date
@@ -330,17 +369,37 @@ export function getCompletionRate(
   endDateStr: string,
   habitId?: string,
   weeklyResetDay?: number,
+  dailyResetTime?: string,
 ): number {
   if (habitId) {
     const targetHabit = habits.find((h) => h.id === habitId);
     if (targetHabit?.period === "weekly") {
-      return getWeeklyHabitCompletionRate(logs, targetHabit, startDateStr, endDateStr, weeklyResetDay);
+      return getWeeklyHabitCompletionRate(
+        logs,
+        targetHabit,
+        startDateStr,
+        endDateStr,
+        weeklyResetDay,
+        dailyResetTime,
+      );
     }
     if (targetHabit?.period === "monthly") {
-      return getMonthlyHabitCompletionRate(logs, targetHabit, startDateStr, endDateStr);
+      return getMonthlyHabitCompletionRate(
+        logs,
+        targetHabit,
+        startDateStr,
+        endDateStr,
+        dailyResetTime,
+      );
     }
     if (targetHabit?.period === "interval") {
-      return getIntervalHabitCompletionRate(logs, targetHabit, startDateStr, endDateStr);
+      return getIntervalHabitCompletionRate(
+        logs,
+        targetHabit,
+        startDateStr,
+        endDateStr,
+        dailyResetTime,
+      );
     }
   }
 
@@ -354,11 +413,31 @@ export function getCompletionRate(
 
   const start = new Date(startDateStr + "T12:00:00");
   const end = new Date(endDateStr + "T12:00:00");
-  const todayStr = getToday();
+  const todayStr = getToday(undefined, dailyResetTime);
 
-  const candidateHabits = habitId
+  const nonLimiterHabits = habitId
     ? habits.filter((h) => h.id === habitId)
     : habits.filter((h) => h.type !== "limiter");
+
+  // Evaluate weekly/monthly habits by period buckets in overall rate so they aren't
+  // penalized on every uncompleted day prior to meeting their period target.
+  const candidateHabits = habitId
+    ? nonLimiterHabits
+    : nonLimiterHabits.filter((h) => h.period !== "weekly" && h.period !== "monthly");
+
+  if (!habitId) {
+    for (const h of nonLimiterHabits) {
+      if (h.period === "weekly") {
+        const units = getWeeklyPeriodUnits(logs, h, startDateStr, endDateStr, weeklyResetDay, dailyResetTime);
+        scheduled += units.scheduled;
+        completed += units.completed;
+      } else if (h.period === "monthly") {
+        const units = getMonthlyPeriodUnits(logs, h, startDateStr, endDateStr, dailyResetTime);
+        scheduled += units.scheduled;
+        completed += units.completed;
+      }
+    }
+  }
 
   let current = new Date(start);
   while (current <= end) {
@@ -406,6 +485,7 @@ export function getBestWorstDays(
   logs: HabitLog[],
   habits: Habit[],
   weeklyResetDay?: number,
+  dailyResetTime?: string,
 ): {
   best: number | null;
   worst: number | null;
@@ -430,7 +510,7 @@ export function getBestWorstDays(
       : habits.filter((h) => h.type !== "limiter");
 
   if (effectiveHabits.length > 0 && minDate) {
-    const todayStr = getToday();
+    const todayStr = getToday(undefined, dailyResetTime);
     let maxDate = maxLogDate && maxLogDate > todayStr ? maxLogDate : todayStr;
 
     const allEnded = effectiveHabits.every((h) => Boolean(getHabitEndDate(h)));
@@ -516,6 +596,7 @@ export function getMostConsistent(
   startDateStr: string,
   endDateStr: string,
   weeklyResetDay?: number,
+  dailyResetTime?: string,
 ): Habit | null {
   let highestRate = -1;
   let mostConsistent: Habit | null = null;
@@ -528,6 +609,7 @@ export function getMostConsistent(
       endDateStr,
       habit.id,
       weeklyResetDay,
+      dailyResetTime,
     );
     if (rate > highestRate && rate > 0) {
       highestRate = rate;
@@ -544,6 +626,7 @@ export function getMostImproved(
   startDateStr: string,
   endDateStr: string,
   weeklyResetDay?: number,
+  dailyResetTime?: string,
 ): Habit | null {
   const start = new Date(startDateStr + "T12:00:00");
   const end = new Date(endDateStr + "T12:00:00");
@@ -561,6 +644,7 @@ export function getMostImproved(
       midDateStr,
       habit.id,
       weeklyResetDay,
+      dailyResetTime,
     );
     const nextOfMidDateStr = addDays(midDateStr, 1);
     const rate2 = getCompletionRate(
@@ -570,6 +654,7 @@ export function getMostImproved(
       endDateStr,
       habit.id,
       weeklyResetDay,
+      dailyResetTime,
     );
     const improvement = rate2 - rate1;
 
@@ -588,6 +673,7 @@ function processDayActivities(
   startDate: string,
   endDate: string,
   weeklyResetDay?: number,
+  dailyResetTime?: string,
 ): DayActivity[] {
   const logMap: Record<string, HabitLog> = {};
   for (const log of logs) logMap[log.date] = log;
@@ -595,7 +681,7 @@ function processDayActivities(
   const result: DayActivity[] = [];
   const endD = new Date(endDate + "T12:00:00");
   const startD = new Date(startDate + "T12:00:00");
-  const todayStr = getToday();
+  const todayStr = getToday(undefined, dailyResetTime);
 
   let maxIterations = 365;
 
@@ -651,11 +737,12 @@ export async function generateWeeklySummary(
   previousEndDate: string,
   habits: Habit[],
   weeklyResetDay?: number,
+  dailyResetTime?: string,
 ): Promise<WeeklySummary> {
   const currentLogs = await getLogRange(startDate, endDate);
   const prevLogs = await getLogRange(previousStartDate, previousEndDate);
 
-  const days = processDayActivities(currentLogs, habits, startDate, endDate, weeklyResetDay);
+  const days = processDayActivities(currentLogs, habits, startDate, endDate, weeklyResetDay, dailyResetTime);
   let bestDay: DayActivity | null = null;
   let worstDay: DayActivity | null = null;
 
@@ -679,7 +766,15 @@ export async function generateWeeklySummary(
   return {
     startDate,
     endDate,
-    completionRate: getCompletionRate(currentLogs, habits, startDate, endDate, undefined, weeklyResetDay),
+    completionRate: getCompletionRate(
+      currentLogs,
+      habits,
+      startDate,
+      endDate,
+      undefined,
+      weeklyResetDay,
+      dailyResetTime,
+    ),
     previousWeekCompletionRate: getCompletionRate(
       prevLogs,
       habits,
@@ -687,6 +782,7 @@ export async function generateWeeklySummary(
       previousEndDate,
       undefined,
       weeklyResetDay,
+      dailyResetTime,
     ),
     days,
     bestDay,
@@ -701,13 +797,22 @@ export async function generateMonthlySummary(
   previousEndDate: string,
   habits: Habit[],
   weeklyResetDay?: number,
+  dailyResetTime?: string,
 ): Promise<MonthlySummary> {
   const currentLogs = await getLogRange(startDate, endDate);
   const prevLogs = await getLogRange(previousStartDate, previousEndDate);
 
   return {
     month: startDate.substring(0, 7), // YYYY-MM
-    completionRate: getCompletionRate(currentLogs, habits, startDate, endDate, undefined, weeklyResetDay),
+    completionRate: getCompletionRate(
+      currentLogs,
+      habits,
+      startDate,
+      endDate,
+      undefined,
+      weeklyResetDay,
+      dailyResetTime,
+    ),
     previousMonthCompletionRate: getCompletionRate(
       prevLogs,
       habits,
@@ -715,10 +820,11 @@ export async function generateMonthlySummary(
       previousEndDate,
       undefined,
       weeklyResetDay,
+      dailyResetTime,
     ),
-    days: processDayActivities(currentLogs, habits, startDate, endDate, weeklyResetDay),
-    mostConsistent: getMostConsistent(habits, currentLogs, startDate, endDate, weeklyResetDay),
-    mostImproved: getMostImproved(habits, currentLogs, startDate, endDate, weeklyResetDay),
+    days: processDayActivities(currentLogs, habits, startDate, endDate, weeklyResetDay, dailyResetTime),
+    mostConsistent: getMostConsistent(habits, currentLogs, startDate, endDate, weeklyResetDay, dailyResetTime),
+    mostImproved: getMostImproved(habits, currentLogs, startDate, endDate, weeklyResetDay, dailyResetTime),
   };
 }
 
@@ -726,6 +832,7 @@ export function generateHabitAnalytics(
   habit: Habit,
   logs: HabitLog[],
   weeklyResetDay?: number,
+  dailyResetTime?: string,
 ): HabitAnalytics {
   const timeOfDayDistribution = new Array(24).fill(0);
 
@@ -754,7 +861,7 @@ export function generateHabitAnalytics(
       if (log.date && log.date < habitStartStr) habitStartStr = log.date;
     }
   }
-  const todayStr = getToday();
+  const todayStr = getToday(undefined, dailyResetTime);
   const habitEndStr = getHabitEndDate(habit);
   const effectiveAllTimeEnd = habitEndStr && habitEndStr < todayStr ? habitEndStr : todayStr;
 
@@ -781,6 +888,7 @@ export function generateHabitAnalytics(
       effectiveAllTimeEnd,
       habit.id,
       weeklyResetDay,
+      dailyResetTime,
     ),
     completionRateCurrentMonth: getCompletionRate(
       logs,
@@ -789,6 +897,7 @@ export function generateHabitAnalytics(
       todayStr,
       habit.id,
       weeklyResetDay,
+      dailyResetTime,
     ),
     completionRatePreviousMonth: getCompletionRate(
       logs,
@@ -797,9 +906,10 @@ export function generateHabitAnalytics(
       prevMonthEndStr,
       habit.id,
       weeklyResetDay,
+      dailyResetTime,
     ),
     streakProximity: getStreakProximity(habit),
-    bestDayOfWeek: getBestWorstDays(logs, [habit], weeklyResetDay).best ?? 0,
+    bestDayOfWeek: getBestWorstDays(logs, [habit], weeklyResetDay, dailyResetTime).best ?? 0,
     timeOfDayDistribution,
   };
 }

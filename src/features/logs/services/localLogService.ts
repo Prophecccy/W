@@ -8,9 +8,11 @@ import {
   decryptAnyNote,
   isAnyEncryptedRecord,
   getActiveVaultDek,
+  hasActiveVaultDek,
   type AnyEncryptedPayload,
 } from "../../../shared/utils/noteCrypto";
-import { getEncryptionPolicy } from "../../../shared/utils/encryptionPolicy";
+import { getEncryptionPolicy, getStoredVaultEnvelope } from "../../../shared/utils/encryptionPolicy";
+import { isDualEncryptedPayload } from "../../../shared/utils/vaultCrypto";
 import { sanitizeText, validateIsoDate } from "../../../shared/utils/security";
 import { isTauri, withTimeout } from "../../../shared/utils/tauri";
 
@@ -168,6 +170,36 @@ export interface LocalNoteRecord {
 
 // ─── Internal Helpers ───────────────────────────────────────────
 
+let noteWriteChain: Promise<unknown> = Promise.resolve();
+
+function withNoteWriteLock<T>(fn: () => Promise<T>): Promise<T> {
+  const next = noteWriteChain.then(fn, fn);
+  noteWriteChain = next.catch(() => {});
+  return next;
+}
+
+function emitNoteEncryptionIssue(
+  type: "w:vault-unlock-required" | "w:vault-decrypt-failed",
+  date: string
+): void {
+  if (typeof window === "undefined" || typeof window.dispatchEvent !== "function") return;
+  try {
+    const uid = auth.currentUser?.uid || "local_user";
+    window.dispatchEvent(
+      new CustomEvent(type, {
+        detail: {
+          uid,
+          source: "notes",
+          date,
+          vaultEnvelope: getStoredVaultEnvelope(uid),
+        },
+      })
+    );
+  } catch {
+    // ignore minimal test window stubs
+  }
+}
+
 async function buildEncryptedRecord(
   date: string,
   content: string,
@@ -262,6 +294,11 @@ async function readAndDecryptByDate(date: string): Promise<LocalNoteRecord | nul
     if (raw.notes && raw.notes.trim() !== "") {
       return raw;
     }
+    if (isDualEncryptedPayload(raw.encrypted) && !hasActiveVaultDek()) {
+      emitNoteEncryptionIssue("w:vault-unlock-required", date);
+    } else {
+      emitNoteEncryptionIssue("w:vault-decrypt-failed", date);
+    }
     console.warn(`[localLogService] Decryption failed for ${scopedKey}. Note is unrecoverable locally.`);
     return { ...raw, notes: "" };
   }
@@ -310,24 +347,33 @@ export async function saveLocalNote(
   if (!validateIsoDate(date)) {
     throw new Error(`Invalid note date format: "${date}"`);
   }
-  const key = getScopedNoteKey(date);
-  const record = await buildEncryptedRecord(date, content, true, updatedAtMs);
+  return withNoteWriteLock(async () => {
+    const key = getScopedNoteKey(date);
+    const existingRaw = await get<LocalNoteRecord>(key);
+    if (existingRaw && isAnyEncryptedRecord(existingRaw) && (!existingRaw.notes || existingRaw.notes.trim() === "")) {
+      const existingPlain = await decryptAnyNote(existingRaw.encrypted!, getNoteAadContext(date), "notes");
+      if (existingPlain === null) {
+        throw new Error("[localLogService] Existing encrypted note could not be decrypted; refusing overwrite.");
+      }
+    }
+    const record = await buildEncryptedRecord(date, content, true, updatedAtMs);
 
-  await set(key, record);
-  saveNoteToDisk(date, record).catch(() => {});
+    await set(key, record);
+    saveNoteToDisk(date, record).catch(() => {});
 
-  try {
-    const { updateInteractionDate } = await import("../../freeze/services/freezeService");
-    updateInteractionDate(date).catch(() => {});
-  } catch {}
+    try {
+      const { updateInteractionDate } = await import("../../freeze/services/freezeService");
+      updateInteractionDate(date).catch(() => {});
+    } catch {}
 
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(
-      new CustomEvent("w:note-saved", {
-        detail: { date, notes: content, sync_pending: true },
-      })
-    );
-  }
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("w:note-saved", {
+          detail: { date, notes: content, sync_pending: true },
+        })
+      );
+    }
+  });
 }
 
 export async function saveDownloadedNote(
@@ -338,19 +384,21 @@ export async function saveDownloadedNote(
   if (!validateIsoDate(date)) {
     throw new Error(`Invalid note date format: "${date}"`);
   }
-  const key = getScopedNoteKey(date);
-  const record = await buildEncryptedRecord(date, content, false, remoteModifiedTimeMs);
+  return withNoteWriteLock(async () => {
+    const key = getScopedNoteKey(date);
+    const record = await buildEncryptedRecord(date, content, false, remoteModifiedTimeMs);
 
-  await set(key, record);
-  saveNoteToDisk(date, record).catch(() => {});
+    await set(key, record);
+    saveNoteToDisk(date, record).catch(() => {});
 
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(
-      new CustomEvent("w:note-saved", {
-        detail: { date, notes: content, sync_pending: false },
-      })
-    );
-  }
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("w:note-saved", {
+          detail: { date, notes: content, sync_pending: false },
+        })
+      );
+    }
+  });
 }
 
 export async function getLocalNote(date: string): Promise<string> {
@@ -422,35 +470,37 @@ export async function clearSyncPending(
   serverModifiedTimeMs: number
 ): Promise<void> {
   if (!validateIsoDate(date)) return;
-  const key = getScopedNoteKey(date);
-  const record = await get<LocalNoteRecord>(key);
-  if (record) {
-    if (record.updatedAt > localStartTimestamp) {
-      console.info(`[localLogService] Skipping clearSyncPending for ${date}: record was modified during sync.`);
-      return;
-    }
-    record.sync_pending = false;
-    record.updatedAt = serverModifiedTimeMs;
-    await set(key, record);
-    saveNoteToDisk(date, record).catch(() => {});
-
-    let plaintext: string | null = record.notes;
-    if (isAnyEncryptedRecord(record)) {
-      plaintext = await decryptAnyNote(record.encrypted!, getNoteAadContext(date), "notes");
-      if (plaintext === null) {
-        console.warn(`[localLogService] Decryption failed for ${key} during clearSyncPending; skipping w:note-saved dispatch.`);
+  return withNoteWriteLock(async () => {
+    const key = getScopedNoteKey(date);
+    const record = await get<LocalNoteRecord>(key);
+    if (record) {
+      if (record.updatedAt > localStartTimestamp) {
+        console.info(`[localLogService] Skipping clearSyncPending for ${date}: record was modified during sync.`);
         return;
       }
-    }
+      record.sync_pending = false;
+      record.updatedAt = serverModifiedTimeMs;
+      await set(key, record);
+      saveNoteToDisk(date, record).catch(() => {});
 
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(
-        new CustomEvent("w:note-saved", {
-          detail: { date, notes: plaintext, sync_pending: false },
-        })
-      );
+      let plaintext: string | null = record.notes;
+      if (isAnyEncryptedRecord(record)) {
+        plaintext = await decryptAnyNote(record.encrypted!, getNoteAadContext(date), "notes");
+        if (plaintext === null) {
+          console.warn(`[localLogService] Decryption failed for ${key} during clearSyncPending; skipping w:note-saved dispatch.`);
+          return;
+        }
+      }
+
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent("w:note-saved", {
+            detail: { date, notes: plaintext, sync_pending: false },
+          })
+        );
+      }
     }
-  }
+  });
 }
 
 const SYSTEM_NOTE_PATTERNS = [
@@ -613,6 +663,17 @@ export async function flushAllNotesToDisk(): Promise<void> {
   }
 }
 
+export async function getAllLocalNoteDates(): Promise<string[]> {
+  const rawRecords = await getScopedAndMigratedRawRecords();
+  const dates = new Set<string>();
+  for (const r of rawRecords) {
+    if (r && r.date && validateIsoDate(r.date)) {
+      dates.add(r.date);
+    }
+  }
+  return Array.from(dates);
+}
+
 /**
  * Migrates all local Daily Notes between v3 dual-layer cascade (AES-256-GCM + XChaCha20-Poly1305)
  * and standard v2 AES-256-GCM while preserving timestamps and `sync_pending` flags.
@@ -620,40 +681,42 @@ export async function flushAllNotesToDisk(): Promise<void> {
 export async function migrateLocalNotesEncryption(
   toDualLayer: boolean
 ): Promise<{ migratedCount: number; skippedCount: number }> {
-  if (toDualLayer) {
-    const dek = await getActiveVaultDek();
-    if (!dek) {
-      throw new Error("[localLogService] Unlock or create a Vault before enabling dual-layer note encryption.");
+  return withNoteWriteLock(async () => {
+    if (toDualLayer) {
+      const dek = await getActiveVaultDek();
+      if (!dek) {
+        throw new Error("[localLogService] Unlock or create a Vault before enabling dual-layer note encryption.");
+      }
+    } else {
+      await initEncryptionKey().catch(() => {});
     }
-  } else {
-    await initEncryptionKey().catch(() => {});
-  }
 
-  const rawRecords = await getScopedAndMigratedRawRecords();
-  let migratedCount = 0;
-  let skippedCount = 0;
+    const rawRecords = await getScopedAndMigratedRawRecords();
+    let migratedCount = 0;
+    let skippedCount = 0;
 
-  for (const raw of rawRecords) {
-    if (!raw || !validateIsoDate(raw.date)) {
-      skippedCount++;
-      continue;
+    for (const raw of rawRecords) {
+      if (!raw || !validateIsoDate(raw.date)) {
+        skippedCount++;
+        continue;
+      }
+      const resolved = await resolveNotePlaintext(raw);
+      if (!resolved.readable) {
+        skippedCount++;
+        continue;
+      }
+      const updated = await buildEncryptedRecord(
+        raw.date,
+        resolved.text,
+        Boolean(raw.sync_pending),
+        raw.updatedAt,
+        toDualLayer
+      );
+      await set(getScopedNoteKey(raw.date), updated);
+      await saveNoteToDisk(raw.date, updated).catch(() => {});
+      migratedCount++;
     }
-    const resolved = await resolveNotePlaintext(raw);
-    if (!resolved.readable) {
-      skippedCount++;
-      continue;
-    }
-    const updated = await buildEncryptedRecord(
-      raw.date,
-      resolved.text,
-      Boolean(raw.sync_pending),
-      raw.updatedAt,
-      toDualLayer
-    );
-    await set(getScopedNoteKey(raw.date), updated);
-    await saveNoteToDisk(raw.date, updated).catch(() => {});
-    migratedCount++;
-  }
 
-  return { migratedCount, skippedCount };
+    return { migratedCount, skippedCount };
+  });
 }

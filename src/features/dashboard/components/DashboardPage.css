@@ -145,13 +145,20 @@
 }
 
 .dashboard-list {
-  flex-grow: 1;
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 16px;
   overflow-y: auto;
+  overflow-x: hidden;
   padding-top: 8px;
   padding-right: 8px;
+}
+
+.dashboard-list > * {
+  flex: 0 0 auto;
 }
 
 .dashboard-list::-webkit-scrollbar {
@@ -280,7 +287,7 @@
   .dashboard-list {
     overflow-y: visible;
     height: auto;
-    flex-grow: unset;
+    flex: 0 0 auto;
   }
 }
 
@@ -440,7 +447,7 @@
     padding-right: 0;
     overflow: visible;
     height: auto;
-    flex-grow: unset;
+    flex: 0 0 auto;
   }
 
   .dashboard-column__header {

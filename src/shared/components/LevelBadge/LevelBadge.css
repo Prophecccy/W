@@ -135,13 +135,22 @@
 .level-badge.low-graphics.level-tier-7,
 .level-badge.low-graphics.level-tier-8,
 .level-badge.low-graphics.level-tier-9,
-.level-badge.low-graphics.level-tier-10 {
+.level-badge.low-graphics.level-tier-10,
+body.low-graphics .level-badge.level-tier-6,
+body.low-graphics .level-badge.level-tier-7,
+body.low-graphics .level-badge.level-tier-8,
+body.low-graphics .level-badge.level-tier-9,
+body.low-graphics .level-badge.level-tier-10 {
   background: var(--accent);
   color: #000;
   border-color: transparent;
   box-shadow: none;
   animation: none;
   backdrop-filter: none;
+}
+
+body.low-graphics .level-badge__shimmer {
+  display: none !important;
 }
 
 @keyframes shimmer {

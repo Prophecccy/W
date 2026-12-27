@@ -7,6 +7,8 @@ describe("formatAppVersion", () => {
     expect(formatAppVersion("2.0.1")).toBe("Beta.v.1.1");
     expect(formatAppVersion("2.0.2")).toBe("Beta.v.1.1.1");
     expect(formatAppVersion("2.0.2-beta.1")).toBe("Beta.v.1.1.1");
+    expect(formatAppVersion("2.0.4")).toBe("Beta.v.1.1.3");
+    expect(formatAppVersion("2.0.5")).toBe("Beta.v.1.4");
   });
 
   it("handles future versions and empty fallbacks cleanly", () => {

@@ -14,6 +14,10 @@ import {
   stopHoldHum,
 } from "../../../shared/services/tactileAudioService";
 import {
+  addPendingCompletion,
+  removePendingCompletion,
+} from "../../todos/services/todoService";
+import {
   canCompleteParentTodo,
   canCompleteSubTodo,
   canUncheckSubTodo,
@@ -176,12 +180,27 @@ export function StickyNote({
     let latestDx = 0;
     let latestDy = 0;
     let dragModeEngaged = false;
+    let regionsTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const onVisibilityTearDown = () => {
+      if (document.hidden && dragStart) {
+        onUp(new PointerEvent("pointercancel"));
+      }
+    };
+
+    const onBlurTearDown = () => {
+      if (dragStart) {
+        onUp(new PointerEvent("pointercancel"));
+      }
+    };
 
     // Detach window listeners (safe to call even if not attached)
     const detachWindowListeners = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("blur", onBlurTearDown);
+      document.removeEventListener("visibilitychange", onVisibilityTearDown);
     };
 
     const onMove = (e: PointerEvent) => {
@@ -251,7 +270,9 @@ export function StickyNote({
         onDragEndRef.current(t.id, finalPos);
 
         // Defer Rust hit-test regions update
-        setTimeout(async () => {
+        if (regionsTimer) clearTimeout(regionsTimer);
+        regionsTimer = setTimeout(async () => {
+          regionsTimer = null;
           let offsetX = 0;
           let offsetY = 0;
           try {
@@ -337,6 +358,8 @@ export function StickyNote({
       window.addEventListener("pointermove", onMove, { passive: true });
       window.addEventListener("pointerup", onUp);
       window.addEventListener("pointercancel", onUp);
+      window.addEventListener("blur", onBlurTearDown);
+      document.addEventListener("visibilitychange", onVisibilityTearDown);
 
       // Start hold-to-complete detection for standard and numbered todos
       const t = todoRef.current;
@@ -376,6 +399,10 @@ export function StickyNote({
       el.removeEventListener("pointerdown", onDown);
       detachWindowListeners();
       stopHoldHum();
+      if (regionsTimer) {
+        clearTimeout(regionsTimer);
+        regionsTimer = null;
+      }
       // Safety release: if note unmounts mid-drag (e.g. remote completion/delete), never leave OS hook locked
       if (isDraggingRef.current || dragModeEngaged) {
         isDraggingRef.current = false;
@@ -401,9 +428,7 @@ export function StickyNote({
     setCompState('completing');
 
     const t = todoRef.current;
-    import("../../todos/services/todoService").then(({ addPendingCompletion }) => {
-      addPendingCompletion(t.id, t.type === 'numbered' ? t.numbered : undefined);
-    });
+    addPendingCompletion(t.id, t.type === "numbered" ? t.numbered : undefined);
 
     if (fillTimerRef.current) clearTimeout(fillTimerRef.current);
     fillTimerRef.current = window.setTimeout(() => {
@@ -418,9 +443,7 @@ export function StickyNote({
           
           if (exitTimerRef.current) clearTimeout(exitTimerRef.current);
           exitTimerRef.current = window.setTimeout(() => {
-            import("../../todos/services/todoService").then(({ removePendingCompletion }) => {
-              removePendingCompletion(t.id);
-            });
+            removePendingCompletion(t.id);
             callback();
           }, 300); // wait for exit animation
         }
@@ -445,10 +468,7 @@ export function StickyNote({
     setCompState('idle');
 
     // Revert pending completion
-    const t = todoRef.current;
-    import("../../todos/services/todoService").then(({ removePendingCompletion }) => {
-      removePendingCompletion(t.id);
-    });
+    removePendingCompletion(todoRef.current.id);
   };
 
   useEffect(() => {
@@ -458,6 +478,9 @@ export function StickyNote({
       if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
       if (exitTimerRef.current) clearTimeout(exitTimerRef.current);
       if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+      if (completionStateRef.current !== "idle") {
+        removePendingCompletion(todoRef.current.id);
+      }
     };
   }, []);
 
@@ -486,16 +509,20 @@ export function StickyNote({
   let isOverdue = false;
 
   if (todo.deadline) {
-    const [y, m, d] = todo.deadline.split("-");
-    const formattedDeadline = `${d}-${m}-${y}`;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(todo.deadline)) {
+      const [y, m, d] = todo.deadline.split("-");
+      const formattedDeadline = `${d}-${m}-${y}`;
 
-    if (todo.deadline < today) {
-      deadlineText = `DUE: ${formattedDeadline}`;
-      isOverdue = true;
-    } else if (todo.deadline === today) {
-      deadlineText = "DUE: TODAY";
+      if (todo.deadline < today) {
+        deadlineText = `DUE: ${formattedDeadline}`;
+        isOverdue = true;
+      } else if (todo.deadline === today) {
+        deadlineText = "DUE: TODAY";
+      } else {
+        deadlineText = `DUE: ${formattedDeadline}`;
+      }
     } else {
-      deadlineText = `DUE: ${formattedDeadline}`;
+      deadlineText = `DUE: ${todo.deadline}`;
     }
   }
 
@@ -523,8 +550,16 @@ export function StickyNote({
   const isNativeDragging = noteRef.current?.classList.contains("sticky-note--dragging");
   const finalClassName = isNativeDragging ? `${baseClassName} sticky-note--dragging` : baseClassName;
 
-  const initiatedDateObj = new Date(todo.createdAt);
-  const initiatedStr = `${initiatedDateObj.getDate().toString().padStart(2, '0')}-${(initiatedDateObj.getMonth() + 1).toString().padStart(2, '0')}-${initiatedDateObj.getFullYear()}`;
+  let initiatedLabel = "INIT";
+  let initiatedStr = "";
+  if (todo.future && /^\d{4}-\d{2}-\d{2}$/.test(todo.future)) {
+    const [fy, fm, fd] = todo.future.split("-");
+    initiatedLabel = "START";
+    initiatedStr = `${fd}-${fm}-${fy}`;
+  } else {
+    const initiatedDateObj = new Date(todo.createdAt);
+    initiatedStr = `${initiatedDateObj.getDate().toString().padStart(2, '0')}-${(initiatedDateObj.getMonth() + 1).toString().padStart(2, '0')}-${initiatedDateObj.getFullYear()}`;
+  }
 
   return (
     <div
@@ -641,6 +676,8 @@ export function StickyNote({
                       <button
                         key={step.id}
                         type="button"
+                        aria-pressed={step.completed}
+                        aria-disabled={isSeqLocked || isUncheckLocked || undefined}
                         title={stepTooltip}
                         className={[
                           "sticky-note__subtodo-btn",
@@ -707,7 +744,7 @@ export function StickyNote({
 
         <div className="sticky-note__footer">
           <div className="sticky-note__footer-chip">
-            <span className="sticky-note__chip-label">INIT</span>
+            <span className="sticky-note__chip-label">{initiatedLabel}</span>
             <span className="sticky-note__chip-val">{initiatedStr}</span>
           </div>
           <div className="sticky-note__footer-divider" />
@@ -723,6 +760,7 @@ export function StickyNote({
           className="sticky-note__undo-overlay"
           onPointerDown={(e) => {
             e.stopPropagation();
+            forceInteractive();
             handleUndo();
           }}
         >

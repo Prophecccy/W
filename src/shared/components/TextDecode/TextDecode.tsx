@@ -31,9 +31,10 @@ export function TextDecode({
   const rafRef = useRef<number | null>(null);
 
   useEffect(() => {
-    const lowGraphics =
+    const isLowGraphics = () =>
       typeof document !== "undefined" && document.body.classList.contains("low-graphics");
-    if (disabled || prefersReduced || lowGraphics || !text) {
+    const safeDuration = Number.isFinite(duration) && duration > 0 ? duration : 0;
+    if (disabled || prefersReduced || isLowGraphics() || !text || safeDuration === 0) {
       setRendered(text);
       return;
     }
@@ -42,7 +43,12 @@ export function TextDecode({
     const len = text.length;
 
     const tick = (now: number) => {
-      const progress = Math.min(1, (now - start) / duration);
+      if (isLowGraphics()) {
+        setRendered(text);
+        rafRef.current = null;
+        return;
+      }
+      const progress = Math.min(1, (now - start) / safeDuration);
       const settledCount = Math.floor(progress * len);
 
       if (progress >= 1) {
@@ -76,7 +82,8 @@ export function TextDecode({
   }, [text, duration, triggerKey, disabled, prefersReduced]);
 
   return (
-    <span className={className} aria-label={text}>
+    <span className={className}>
+      <span className="sr-only">{text}</span>
       <span aria-hidden="true">{rendered}</span>
     </span>
   );

@@ -4,7 +4,7 @@
   position: fixed;
   bottom: 24px;
   right: 24px;
-  z-index: 8000;
+  z-index: var(--z-update-hud, 8000);
   width: 320px;
 
   background: var(--bg-elevated);
@@ -202,7 +202,14 @@
     left: 12px;
     right: 12px;
     width: auto;
-    bottom: calc(var(--mobile-nav-height, 56px) + var(--safe-area-bottom, 0px) + 72px);
+    bottom: calc(var(--mobile-nav-height, 64px) + var(--safe-area-bottom, 0px) + 72px);
+  }
+
+  .update-hud__dismiss,
+  .update-hud__btn {
+    min-width: 44px;
+    min-height: 44px;
+    justify-content: center;
   }
 }
 

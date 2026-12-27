@@ -42,48 +42,89 @@ export function HoldToConfirmButton({
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const firedRef = useRef(false);
+  const humActiveRef = useRef(false);
+  const mountedRef = useRef(true);
 
-  const clearHold = useCallback((playCancel: boolean) => {
-    if (timerRef.current) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-    stopHoldHum();
-    setHolding(false);
-    if (playCancel && !firedRef.current) {
-      playSubtleThud();
+  const stopHumIfOwned = useCallback(() => {
+    if (humActiveRef.current) {
+      humActiveRef.current = false;
+      stopHoldHum();
     }
   }, []);
 
+  const clearHold = useCallback(
+    (playCancel: boolean) => {
+      const wasActive = timerRef.current !== null;
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      stopHumIfOwned();
+      if (mountedRef.current) {
+        setHolding(false);
+      }
+      if (playCancel && wasActive && !firedRef.current) {
+        playSubtleThud();
+      }
+    },
+    [stopHumIfOwned]
+  );
+
   const startHold = useCallback(() => {
-    if (disabled || holding || confirmed) return;
+    if (disabled || timerRef.current !== null || firedRef.current || confirmed) return;
     firedRef.current = false;
     setHolding(true);
+    humActiveRef.current = true;
     playHoldHum();
 
     timerRef.current = setTimeout(() => {
       firedRef.current = true;
       timerRef.current = null;
-      stopHoldHum();
-      setHolding(false);
-      setConfirmed(true);
+      stopHumIfOwned();
+      if (mountedRef.current) {
+        setHolding(false);
+        setConfirmed(true);
+      }
       playLockLatch();
-      Promise.resolve(onConfirm()).finally(() => {
-        resetTimerRef.current = setTimeout(() => {
-          setConfirmed(false);
-          firedRef.current = false;
-        }, 420);
-      });
+      Promise.resolve()
+        .then(() => onConfirm())
+        .catch((err) => {
+          console.error("[HoldToConfirmButton] onConfirm failed:", err);
+        })
+        .finally(() => {
+          if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+          resetTimerRef.current = setTimeout(() => {
+            resetTimerRef.current = null;
+            firedRef.current = false;
+            if (mountedRef.current) {
+              setConfirmed(false);
+            }
+          }, 420);
+        });
     }, duration);
-  }, [disabled, holding, confirmed, duration, onConfirm]);
+  }, [disabled, confirmed, duration, onConfirm, stopHumIfOwned]);
 
   useEffect(() => {
+    if (disabled) {
+      clearHold(false);
+    }
+  }, [disabled, clearHold]);
+
+  useEffect(() => {
+    mountedRef.current = true;
     return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
-      if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
-      stopHoldHum();
+      mountedRef.current = false;
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      if (resetTimerRef.current !== null) {
+        clearTimeout(resetTimerRef.current);
+        resetTimerRef.current = null;
+      }
+      stopHumIfOwned();
     };
-  }, []);
+  }, [stopHumIfOwned]);
 
   return (
     <button
@@ -96,13 +137,10 @@ export function HoldToConfirmButton({
         if (e.button !== 0 && e.pointerType === "mouse") return;
         startHold();
       }}
-      onPointerUp={() => clearHold(holding)}
-      onPointerLeave={() => {
-        if (holding) clearHold(false);
-      }}
-      onPointerCancel={() => {
-        if (holding) clearHold(false);
-      }}
+      onPointerUp={() => clearHold(true)}
+      onPointerLeave={() => clearHold(false)}
+      onPointerCancel={() => clearHold(false)}
+      onBlur={() => clearHold(false)}
       onKeyDown={(e) => {
         if ((e.key === " " || e.key === "Enter") && !e.repeat) {
           e.preventDefault();
@@ -112,7 +150,7 @@ export function HoldToConfirmButton({
       onKeyUp={(e) => {
         if (e.key === " " || e.key === "Enter") {
           e.preventDefault();
-          if (holding) clearHold(true);
+          clearHold(true);
         }
       }}
       onContextMenu={(e) => e.preventDefault()}

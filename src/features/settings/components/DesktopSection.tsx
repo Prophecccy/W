@@ -42,10 +42,10 @@ export function DesktopSection() {
         getVersion().then(v => setAppVersion(formatAppVersion(v)))
       ).catch(() => setAppVersion(formatAppVersion(__APP_VERSION__)));
 
-      // Check actual autostart state from the plugin
+      // Check actual autostart state from the plugin (default false on error to avoid misleading UI)
       import('@tauri-apps/plugin-autostart').then(({ isEnabled }) => {
-        isEnabled().then(enabled => setAutostartEnabled(enabled)).catch(() => setAutostartEnabled(true));
-      }).catch(() => setAutostartEnabled(true));
+        isEnabled().then(enabled => setAutostartEnabled(enabled)).catch(() => setAutostartEnabled(false));
+      }).catch(() => setAutostartEnabled(false));
     }
   }, [inTauri]);
 

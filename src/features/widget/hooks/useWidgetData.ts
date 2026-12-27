@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
-import { db, collection, query, where, onSnapshot, doc, getDoc, orderBy } from '../../../shared/config/firebase';
+import { db, collection, query, where, onSnapshot, doc, getDoc, getDocs, orderBy } from '../../../shared/config/firebase';
 import { useAuthContext } from '../../auth/context';
 import { Habit, HabitLog } from '../../habits/types';
 import { User } from '../../../shared/types';
@@ -56,11 +56,14 @@ export function useWidgetData(): WidgetData {
     // 1. Direct local reconciliation function (does NOT tear down onSnapshot listeners)
     const reconcileLocalState = async () => {
       try {
-        const logRef = doc(db, 'users', currentUid, 'logs', today);
-        const snap = await getDoc(logRef);
+        const [logSnap, habitsSnap] = await Promise.all([
+          getDoc(doc(db, 'users', currentUid, 'logs', today)),
+          getDocs(query(collection(db, 'users', currentUid, 'habits'), where('isActive', '==', true))),
+        ]);
         if (!active) return;
-        if (snap.exists()) {
-          const freshLog = { date: today, uid: currentUid, ...snap.data() } as HabitLog;
+
+        if (logSnap.exists()) {
+          const freshLog = { date: today, uid: currentUid, ...logSnap.data() } as HabitLog;
           setTodayLog((prev) => {
             const prevStr = JSON.stringify(prev?.habits || {});
             const freshStr = JSON.stringify(freshLog.habits || {});
@@ -72,6 +75,16 @@ export function useWidgetData(): WidgetData {
         } else {
           setTodayLog(null);
         }
+
+        const freshHabits = habitsSnap.docs
+          .map((d: any) => ({ id: d.id, ...d.data() } as Habit))
+          .sort((a: Habit, b: Habit) => a.order - b.order)
+          .filter((h: Habit) => isHabitWithinActiveWindow(h, today));
+        setHabits((prev) => {
+          const prevKey = JSON.stringify(prev.map((h) => [h.id, h.title, h.period, h.frequency, h.daysOfWeek, h.intervalDays, h.startDate, h.duration?.endDate, h.lastCompletedDate, h.order, h.type, h.metric?.targetValue, h.color, h.icon]));
+          const nextKey = JSON.stringify(freshHabits.map((h) => [h.id, h.title, h.period, h.frequency, h.daysOfWeek, h.intervalDays, h.startDate, h.duration?.endDate, h.lastCompletedDate, h.order, h.type, h.metric?.targetValue, h.color, h.icon]));
+          return prevKey !== nextKey ? freshHabits : prev;
+        });
       } catch (err) {
         console.error("Widget local reconciliation error:", err);
       }
@@ -106,7 +119,15 @@ export function useWidgetData(): WidgetData {
           const userRoot = `users/${currentUid}`;
           const logsColPath = `users/${currentUid}/logs`;
           const todayLogPath = `users/${currentUid}/logs/${today}`;
-          if (!p || p === userRoot || p === logsColPath || p === todayLogPath) {
+          const habitsColPath = `users/${currentUid}/habits`;
+          if (
+            !p ||
+            p === userRoot ||
+            p === logsColPath ||
+            p === todayLogPath ||
+            p === habitsColPath ||
+            p.startsWith(`${habitsColPath}/`)
+          ) {
             reconcileLocalState();
           }
         });
@@ -419,6 +440,7 @@ export function useWidgetData(): WidgetData {
       }
     } catch (e) {
       console.error('Widget: Failed to complete habit', e);
+      window.dispatchEvent(new CustomEvent('w:toast', { detail: '[ FAILED TO LOG HABIT ]' }));
     }
   }, [user, userDoc]);
 
@@ -441,6 +463,7 @@ export function useWidgetData(): WidgetData {
       }
     } catch (e) {
       console.error('Widget: Failed to undo habit', e);
+      window.dispatchEvent(new CustomEvent('w:toast', { detail: '[ FAILED TO UNDO HABIT ]' }));
     }
   }, [user, userDoc]);
 

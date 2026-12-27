@@ -33,20 +33,12 @@ export function DisciplineSection({ settings, onUpdate }: DisciplineSectionProps
     }
   };
 
-  const confirmDisable = async () => {
+  const confirmDisable = () => {
     setDisableError(null);
-    try {
-      const { resetStrikes } = await import("../../strikes/services/strikeService");
-      await resetStrikes();
-      onUpdate({ strikeSystemEnabled: false });
-      setPendingDisable(false);
-      showToast("[ STRIKE SYSTEM DISABLED — STRIKES RESET ]");
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to reset active strikes";
-      console.error("[DisciplineSection] Failed to reset strikes:", err);
-      setDisableError(`${msg}. Retry when local storage or sync is ready.`);
-      showToast("[ FAILED TO DISABLE STRIKE SYSTEM ]");
-    }
+    // Stage change without wiping active strikes until Save is committed
+    onUpdate({ strikeSystemEnabled: false });
+    setPendingDisable(false);
+    showToast("[ STRIKE SYSTEM STAGED OFF — SAVE TO RESET STRIKES ]");
   };
 
   return (

@@ -292,13 +292,17 @@ export const useDictationStore = create<DictationState>((set, get) => ({
           return;
         }
 
-        // Guard against overwriting an unrecoverable encrypted note with empty text
+        // Guard against overwriting an unrecoverable encrypted note (v1/v2 or v3 dual-layer) with empty text
         if (existingRecord && existingRecord.notes === "") {
-          const { isEncryptedRecord, decryptNote } = await import("../../../shared/utils/noteCrypto");
+          const { isEncryptedRecord, decryptAnyNote } = await import("../../../shared/utils/noteCrypto");
           if (isEncryptedRecord(existingRecord)) {
             const { auth } = await import("../../../shared/config/firebase");
             const safeUid = (auth.currentUser?.uid || "local_user").replace(/[^A-Za-z0-9_-]/g, "_");
-            const decrypted = await decryptNote(existingRecord.encrypted, `note:${safeUid}:${noteDate}`);
+            const decrypted = await decryptAnyNote(
+              existingRecord.encrypted,
+              `note:${safeUid}:${noteDate}`,
+              "notes"
+            );
             if (decrypted === null) {
               emitToast("[ DICTATION ERROR: EXISTING NOTE COULD NOT BE DECRYPTED ]");
               return;

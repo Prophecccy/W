@@ -7,6 +7,7 @@ import {
   clearCookie,
   getServerOAuthConfig,
   sealPayload,
+  ServerConfigurationError,
   SESSION_COOKIE_NAME,
   shouldUseSecureCookies,
 } from "../_lib/session.js";
@@ -132,6 +133,17 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       expiresIn,
     });
   } catch (err) {
+    if (err instanceof ServerConfigurationError) {
+      logSecurityEvent({
+        owasp: "A09",
+        event: "AUTH_CONFIG_ERROR",
+        severity: "HIGH",
+        req,
+        reason: err.message,
+      });
+      sendJson(res, 500, { error: "server_configuration_error" });
+      return;
+    }
     console.error("[api/auth/refresh] Execution error:", err);
     sendJson(res, 500, { error: "internal_error" });
   } finally {

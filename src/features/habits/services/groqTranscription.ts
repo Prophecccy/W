@@ -128,11 +128,14 @@ export async function testGroqApiKey(
     return { valid: false, error: "API key is required." };
   }
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 15_000);
   try {
     const res = await fetch("https://api.groq.com/openai/v1/models", {
       headers: {
         Authorization: `Bearer ${keyToTest}`,
       },
+      signal: controller.signal,
     });
 
     if (res.ok) {
@@ -144,9 +147,14 @@ export async function testGroqApiKey(
     }
     return { valid: false, error: `Verification failed with HTTP ${res.status}.` };
   } catch (err: unknown) {
+    if (err instanceof Error && err.name === "AbortError") {
+      return { valid: false, error: "Verification timed out. Check your connection and retry." };
+    }
     return {
       valid: false,
       error: err instanceof Error ? err.message : "Network error verifying API key.",
     };
+  } finally {
+    clearTimeout(timeoutId);
   }
 }

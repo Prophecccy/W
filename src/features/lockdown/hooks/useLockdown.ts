@@ -108,6 +108,15 @@ function startCoordinator(uid: string): () => void {
               console.error("[lockdown] block-overlay window missing");
               return;
             }
+            if (
+              !Number.isFinite(x) ||
+              !Number.isFinite(y) ||
+              !Number.isFinite(width) ||
+              !Number.isFinite(height)
+            ) {
+              console.warn("[lockdown] Ignoring invalid overlay geometry:", event.payload);
+              return;
+            }
             const safeW = Math.max(200, width);
             const safeH = Math.max(100, height);
             await overlay.setPosition(new PhysicalPosition(x, y));
@@ -310,9 +319,18 @@ export function useLockdown(options?: UseLockdownOptions): UseLockdownReturn {
 
       if (currentRemainingRef.current === null) return;
 
+      // Only negative wall-clock jumps are unambiguous tampering.
+      // Positive jumps legitimately occur on OS sleep/hibernate or CPU stalls even while visible.
       const isNegativeJump = diff < -30000;
-      const isPositiveJump = diff > 30000 && !document.hidden;
-      const isTampering = isNegativeJump || isPositiveJump;
+      const isPositiveJump = diff > 30000;
+      const isTampering = isNegativeJump;
+
+      if (isPositiveJump && !isNegativeJump) {
+        // Keep counting monotonically instead of penalizing wake-from-sleep or jumping ahead
+        currentRemainingRef.current = Math.max(0, currentRemainingRef.current - 1);
+        setTimeRemaining(currentRemainingRef.current);
+        return;
+      }
 
       if (isTampering) {
         console.warn("[lockdown] System clock tampering detected!", diff);

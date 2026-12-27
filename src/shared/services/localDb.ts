@@ -1,6 +1,7 @@
 import { get as idbGet, set as idbSet } from "idb-keyval";
 import { emit, emitTo, listen } from "@tauri-apps/api/event";
 import {
+  clearPersistedVaultDek,
   decryptNote,
   getActiveVaultDek,
   resetEncryptionKeyCache,
@@ -20,6 +21,7 @@ import {
   encryptDualString,
   isDualEncryptedPayload,
   validateVaultEnvelope,
+  verifyDekMatchesVault,
   type DualEncryptedPayload,
 } from "../utils/vaultCrypto";
 import {
@@ -324,7 +326,11 @@ function shouldProxyThroughMain(path: string): boolean {
   return getEncryptionPolicy(uid).localDbEncrypted;
 }
 
-function syncRemoteCloudMetadataSafely(uid: string, rawMeta: unknown): void {
+async function syncRemoteCloudMetadataSafely(
+  uid: string,
+  rawMeta: unknown,
+  isAuthenticatedV3Envelope: boolean
+): Promise<void> {
   if (!rawMeta || typeof rawMeta !== "object" || Array.isArray(rawMeta)) return;
   const meta = rawMeta as { policy?: Record<string, unknown>; vaultEnvelope?: unknown };
   const localPolicy = getEncryptionPolicy(uid);
@@ -356,13 +362,22 @@ function syncRemoteCloudMetadataSafely(uid: string, rawMeta: unknown): void {
     return;
   }
 
-  // Existing device: propagate rotated vaultEnvelope if newer, and cloud-only Drive flags if remote policy is newer.
-  // Never flip device-local flags (localDbEncrypted / localNotesDualLayer / backupEncrypted) remotely without local migration!
-  if (meta.vaultEnvelope) {
+  // Existing device: refuse unauthenticated envelope swaps and verify vaultId / active DEK match
+  if (meta.vaultEnvelope && isAuthenticatedV3Envelope) {
     try {
       const validEnv = validateVaultEnvelope(meta.vaultEnvelope);
-      if (!localEnvelope || validEnv.updatedAt >= localEnvelope.updatedAt) {
-        saveStoredVaultEnvelope(uid, validEnv);
+      const sameVault = !localEnvelope || validEnv.vaultId === localEnvelope.vaultId;
+      const isNewerOrSame = !localEnvelope || validEnv.updatedAt >= localEnvelope.updatedAt;
+      if (sameVault && isNewerOrSame) {
+        const activeDek = await getActiveVaultDek();
+        const matchesDek = !activeDek || (await verifyDekMatchesVault(validEnv, activeDek));
+        if (matchesDek) {
+          saveStoredVaultEnvelope(uid, validEnv);
+        } else {
+          console.error("[LocalDB] SECURITY SKIP: Remote vaultEnvelope failed DEK match verification.");
+        }
+      } else if (!sameVault) {
+        console.error("[LocalDB] SECURITY SKIP: Remote vaultEnvelope vaultId does not match local vault.");
       }
     } catch {
       // ignore invalid remote vault envelope
@@ -525,11 +540,12 @@ const pendingProxyRequests = new Map<
   { resolve: (val: any) => void; reject: (err: Error) => void }
 >();
 let proxyResponseListenerReady = false;
+let proxyResponseListenerPromise: Promise<void> | null = null;
 
 async function ensureProxyResponseListener(): Promise<void> {
   if (proxyResponseListenerReady) return;
-  proxyResponseListenerReady = true;
-  await listen<VaultDbProxyResponse>("w_vault_db_res", (event) => {
+  if (proxyResponseListenerPromise) return proxyResponseListenerPromise;
+  proxyResponseListenerPromise = listen<VaultDbProxyResponse>("w_vault_db_res", (event) => {
     const payload = event.payload;
     if (!payload?.reqId) return;
     const entry = pendingProxyRequests.get(payload.reqId);
@@ -540,7 +556,14 @@ async function ensureProxyResponseListener(): Promise<void> {
     } else {
       entry.reject(new Error(payload.error || "[localDb Proxy] Operation denied or failed."));
     }
-  });
+  })
+    .then(() => {
+      proxyResponseListenerReady = true;
+    })
+    .finally(() => {
+      proxyResponseListenerPromise = null;
+    });
+  return proxyResponseListenerPromise;
 }
 
 async function callMainDbProxy<T>(
@@ -1110,13 +1133,17 @@ export function onSnapshot(
   };
 }
 
+const listenerLoadSeq = new WeakMap<ActiveListener, number>();
+
 async function triggerInitialLoad(listener: ActiveListener) {
+  const seq = (listenerLoadSeq.get(listener) ?? 0) + 1;
+  listenerLoadSeq.set(listener, seq);
   try {
     const snap = await fetchSnapshotData(listener.path, listener.isCollection, listener.queryConstraints);
-    if (!activeListeners.has(listener)) return;
+    if (!activeListeners.has(listener) || listenerLoadSeq.get(listener) !== seq) return;
     listener.callback(snap);
   } catch (err) {
-    if (!activeListeners.has(listener)) return;
+    if (!activeListeners.has(listener) || listenerLoadSeq.get(listener) !== seq) return;
     if (listener.onError) listener.onError(err as Error);
   }
 }
@@ -1499,9 +1526,38 @@ export async function signOut() {
   localStorage.removeItem("w_gdrive_state_last_sync");
   localStorage.removeItem("w_gdrive_last_poll");
   localStorage.removeItem("w_daily_reset_time");
+  // Clear Google Tasks inbox caches and reset lockdown monitor state on sign-out
+  try {
+    const gtasksKeys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith("w_gtasks_")) gtasksKeys.push(k);
+    }
+    gtasksKeys.forEach((k) => localStorage.removeItem(k));
+  } catch {}
+  try {
+    const { resetLockdownMonitorState } = await import("../../features/lockdown/services/lockdownService");
+    resetLockdownMonitorState();
+  } catch {}
+  if (pendingSyncRetryTimer !== null) {
+    clearTimeout(pendingSyncRetryTimer);
+    pendingSyncRetryTimer = null;
+  }
+  dbGeneration++;
   
-  // Clear OAuth credentials and in-memory crypto key handles
+  // Clear OAuth credentials, pending sticky completions, in-memory keys, and persisted Desktop DPAPI Vault DEK
+  try {
+    const { clearPendingCompletions } = await import("../../features/todos/services/todoService");
+    clearPendingCompletions();
+  } catch {}
+  try {
+    const { clearLocalWallpaperCache } = await import("../utils/storageUtils");
+    clearLocalWallpaperCache();
+  } catch {}
   resetEncryptionKeyCache();
+  await clearPersistedVaultDek().catch((err) => {
+    console.warn("[LocalDB] Failed to clear persisted Vault DEK on sign-out:", err);
+  });
   const { clearOAuthTokens } = await import("./googleDriveService");
   await clearOAuthTokens();
 
@@ -1524,6 +1580,7 @@ export async function deleteUser(_user: LocalUser): Promise<void> {
 
 let dbGeneration = 0;
 let syncTimeout: number | null = null;
+let pendingSyncRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let isSyncing = false;
 let hasPendingSync = false;
 let activeSyncPromise: Promise<any> | null = null;
@@ -1568,26 +1625,41 @@ export async function flushSyncNow(): Promise<void> {
   await runBackgroundSync();
 }
 
-export async function syncToGoogleDrive(options?: { purgeRevisions?: boolean }) {
+export async function syncToGoogleDrive(options?: { purgeRevisions?: boolean; throwOnError?: boolean }) {
+  const throwOnError = Boolean(options?.throwOnError);
   if (!isSyncCapableContext()) {
+    if (throwOnError) throw new Error("Google Drive sync is unavailable in this window.");
     return;
   }
   if (typeof navigator !== "undefined" && !navigator.onLine) {
+    if (throwOnError) throw new Error("You are offline. Reconnect and try again.");
     return;
   }
   if (isSyncing) {
     hasPendingSync = true;
-    return;
+    if (throwOnError && activeSyncPromise) {
+      await activeSyncPromise.catch(() => {});
+      if (isSyncing) throw new Error("Another sync is already in progress. Try again shortly.");
+    } else {
+      return;
+    }
   }
   const user = auth.currentUser;
-  if (!user) return;
+  if (!user) {
+    if (throwOnError) throw new Error("Not authenticated.");
+    return;
+  }
 
   const isLinked = localStorage.getItem("driveLinked") === "true";
-  if (!isLinked) return;
+  if (!isLinked) {
+    if (throwOnError) throw new Error("Google Drive is not linked on this device.");
+    return;
+  }
 
   const myGen = dbGeneration;
   const expectedUid = user.uid;
   isSyncing = true;
+  let capturedError: unknown = null;
 
   let currentPromise: Promise<void> | null = null;
   currentPromise = (async () => {
@@ -1603,6 +1675,7 @@ export async function syncToGoogleDrive(options?: { purgeRevisions?: boolean }) 
         }
         if (!accessToken) {
           console.warn("[LocalDB] State upload aborted: No valid access token.");
+          if (throwOnError) throw new Error("Google Drive session expired. Please re-link Drive.");
           break;
         }
 
@@ -1661,12 +1734,14 @@ export async function syncToGoogleDrive(options?: { purgeRevisions?: boolean }) 
           const normalizedOwnerEmail = (user.email || "").toLowerCase().trim();
           if (!normalizedOwnerEmail) {
             console.error("[LocalDB] SECURITY ABORT: Cannot upload encrypted v3 state without verified ownerEmail.");
+            if (throwOnError) throw new Error("Verified account email is required for encrypted Drive state upload.");
             break;
           }
           const dek = await getActiveVaultDek();
           if (!dek || !encryptionMeta?.vaultEnvelope) {
             console.warn("[LocalDB] Encrypted Drive upload aborted: Vault is locked or missing envelope.");
             emitVaultUnlockRequired(uid, "drive-state");
+            if (throwOnError) throw new Error("Vault is locked or missing its envelope.");
             break;
           }
           const encrypted = await encryptDualString(
@@ -1705,6 +1780,7 @@ export async function syncToGoogleDrive(options?: { purgeRevisions?: boolean }) 
         console.info("[LocalDB] State uploaded successfully at", new Date().toLocaleTimeString());
       } while (hasPendingSync && dbGeneration === myGen);
     } catch (err) {
+      capturedError = err;
       console.error("[LocalDB] Background state upload to Google Drive failed:", err);
     } finally {
       isSyncing = false;
@@ -1713,8 +1789,12 @@ export async function syncToGoogleDrive(options?: { purgeRevisions?: boolean }) 
       }
       if (hasPendingSync && dbGeneration === myGen) {
         hasPendingSync = false;
-        setTimeout(() => {
-          syncToGoogleDrive().catch(console.error);
+        if (pendingSyncRetryTimer !== null) clearTimeout(pendingSyncRetryTimer);
+        pendingSyncRetryTimer = setTimeout(() => {
+          pendingSyncRetryTimer = null;
+          if (dbGeneration === myGen) {
+            syncToGoogleDrive().catch(console.error);
+          }
         }, 50);
       }
     }
@@ -1722,6 +1802,9 @@ export async function syncToGoogleDrive(options?: { purgeRevisions?: boolean }) 
 
   activeSyncPromise = currentPromise;
   await currentPromise;
+  if (throwOnError && capturedError) {
+    throw capturedError;
+  }
 }
 
 /**
@@ -1730,6 +1813,7 @@ export async function syncToGoogleDrive(options?: { purgeRevisions?: boolean }) 
  */
 export async function reuploadDriveStateNow(options?: {
   purgeRevisions?: boolean;
+  throwOnError?: boolean;
 }): Promise<void> {
   if (activeSyncPromise) {
     await activeSyncPromise.catch(() => {});
@@ -1796,12 +1880,8 @@ export async function pullAndMergeFromGoogleDrive(force = false): Promise<boolea
     return false;
   }
   if (isSyncing) {
-    if (force) {
-      let waitCount = 0;
-      while (isSyncing && waitCount < 30) {
-        await new Promise((r) => setTimeout(r, 100));
-        waitCount++;
-      }
+    if (force && activeSyncPromise) {
+      await activeSyncPromise.catch(() => {});
       if (isSyncing) return false;
     } else {
       return false;
@@ -1880,19 +1960,18 @@ export async function pullAndMergeFromGoogleDrive(force = false): Promise<boolea
           return false;
         }
 
-        // Sync public vault envelope safely without overwriting device-local storage toggles
-        if (parsedEnvelope.encryptionMeta) {
-          syncRemoteCloudMetadataSafely(uid, parsedEnvelope.encryptionMeta);
-        }
-
+        // Verify keyed HMAC-SHA256 before trusting or storing any metadata
         const dek = await getActiveVaultDek();
         if (!dek) {
+          // Only adopt envelope on a fresh device with no local vault yet
+          if (parsedEnvelope.encryptionMeta) {
+            await syncRemoteCloudMetadataSafely(uid, parsedEnvelope.encryptionMeta, false);
+          }
           console.info("[LocalDB] Encrypted v3 Drive state detected; awaiting vault unlock.");
           emitVaultUnlockRequired(uid, "drive-state");
           return false;
         }
 
-        // Verify keyed HMAC-SHA256 before decrypting
         if (typeof parsedEnvelope.hmacSha256 !== "string") {
           console.error("[LocalDB] SECURITY ABORT: v3 remote state missing required hmacSha256.");
           return false;
@@ -1903,6 +1982,11 @@ export async function pullAndMergeFromGoogleDrive(force = false): Promise<boolea
         if (!hmacValid) {
           console.error("[LocalDB] SECURITY ABORT: v3 remote state hmacSha256 verification failed.");
           return false;
+        }
+
+        // Only update stored vault envelope after HMAC succeeds
+        if (parsedEnvelope.encryptionMeta) {
+          await syncRemoteCloudMetadataSafely(uid, parsedEnvelope.encryptionMeta, true);
         }
 
         try {
@@ -1978,9 +2062,9 @@ export async function pullAndMergeFromGoogleDrive(force = false): Promise<boolea
           }
         }
 
-        // Propagate valid remote vault envelope & cloud flags without overwriting device-local toggles
+        // Propagate valid remote vault envelope only on fresh devices (never swap existing vault from unkeyed JSON)
         if (parsedEnvelope?.encryptionMeta) {
-          syncRemoteCloudMetadataSafely(uid, parsedEnvelope.encryptionMeta);
+          await syncRemoteCloudMetadataSafely(uid, parsedEnvelope.encryptionMeta, false);
         }
       }
 
@@ -2088,8 +2172,12 @@ export async function pullAndMergeFromGoogleDrive(force = false): Promise<boolea
       }
       if (hasPendingSync && dbGeneration === myGen) {
         hasPendingSync = false;
-        setTimeout(() => {
-          syncToGoogleDrive().catch(console.error);
+        if (pendingSyncRetryTimer !== null) clearTimeout(pendingSyncRetryTimer);
+        pendingSyncRetryTimer = setTimeout(() => {
+          pendingSyncRetryTimer = null;
+          if (dbGeneration === myGen) {
+            syncToGoogleDrive().catch(console.error);
+          }
         }, 50);
       }
     }
@@ -2109,6 +2197,29 @@ function mergeObject(local: any, remote: any): any {
   const merged = remoteTime > localTime
     ? { ...local, ...remote }
     : { ...remote, ...local };
+
+  // Deep-merge aesthetics (desktop/mobile) and wallpapers so cross-device edits don't overwrite each other
+  if (remote.aesthetics || local.aesthetics) {
+    const baseAes = remoteTime > localTime
+      ? { ...(local.aesthetics || {}), ...(remote.aesthetics || {}) }
+      : { ...(remote.aesthetics || {}), ...(local.aesthetics || {}) };
+    if (local.aesthetics?.desktop || remote.aesthetics?.desktop) {
+      baseAes.desktop = remoteTime > localTime
+        ? { ...(local.aesthetics?.desktop || {}), ...(remote.aesthetics?.desktop || {}) }
+        : { ...(remote.aesthetics?.desktop || {}), ...(local.aesthetics?.desktop || {}) };
+    }
+    if (local.aesthetics?.mobile || remote.aesthetics?.mobile) {
+      baseAes.mobile = remoteTime > localTime
+        ? { ...(local.aesthetics?.mobile || {}), ...(remote.aesthetics?.mobile || {}) }
+        : { ...(remote.aesthetics?.mobile || {}), ...(local.aesthetics?.mobile || {}) };
+    }
+    merged.aesthetics = baseAes;
+  }
+  if (remote.wallpapers || local.wallpapers) {
+    merged.wallpapers = remoteTime > localTime
+      ? { ...(local.wallpapers || {}), ...(remote.wallpapers || {}) }
+      : { ...(remote.wallpapers || {}), ...(local.wallpapers || {}) };
+  }
 
   // Deep-merge settings so individual remote/local settings aren't wiped out by shallow object spread
   if (remote.settings || local.settings) {
@@ -2330,6 +2441,76 @@ function mergeLogsCollection(local: Record<string, any>, remote: Record<string, 
   return merged;
 }
 
+function mergeSubTodoEntries(winner: any, loser: any): any {
+  if (
+    !winner ||
+    !loser ||
+    winner.deleted ||
+    loser.deleted ||
+    !Array.isArray(winner.subtodos) ||
+    !Array.isArray(loser.subtodos)
+  ) {
+    return winner;
+  }
+
+  const loserById = new Map<string, any>();
+  for (const step of loser.subtodos) {
+    if (step && typeof step.id === "string") {
+      loserById.set(step.id, step);
+    }
+  }
+
+  let mergedAny = false;
+  let maxMergedUpdatedAt = typeof winner.updatedAt === "number" ? winner.updatedAt : 0;
+
+  const mergedSubtodos = winner.subtodos.map((step: any) => {
+    if (!step || typeof step.id !== "string") return step;
+    const loserStep = loserById.get(step.id);
+    if (!loserStep) return step;
+    const loserStepUpdatedAt =
+      typeof loserStep.updatedAt === "number" && Number.isFinite(loserStep.updatedAt)
+        ? loserStep.updatedAt
+        : 0;
+    const winnerStepUpdatedAt =
+      typeof step.updatedAt === "number" && Number.isFinite(step.updatedAt)
+        ? step.updatedAt
+        : 0;
+
+    if (loserStepUpdatedAt > winnerStepUpdatedAt) {
+      mergedAny = true;
+      if (loserStepUpdatedAt > maxMergedUpdatedAt) maxMergedUpdatedAt = loserStepUpdatedAt;
+      return {
+        ...step,
+        completed: Boolean(loserStep.completed),
+        completedAt: loserStep.completed ? (loserStep.completedAt ?? loserStepUpdatedAt) : null,
+        updatedAt: loserStepUpdatedAt,
+      };
+    }
+    return step;
+  });
+
+  if (!mergedAny) return winner;
+
+  const result = {
+    ...winner,
+    subtodos: mergedSubtodos,
+    updatedAt: maxMergedUpdatedAt,
+  };
+
+  const autoCompleteParent = winner.subtodoConfig?.autoCompleteParent ?? true;
+  if (
+    winner.status === "active" &&
+    autoCompleteParent &&
+    mergedSubtodos.length > 0 &&
+    mergedSubtodos.every((s: any) => Boolean(s?.completed))
+  ) {
+    result.status = "done";
+    result.completedAt = maxMergedUpdatedAt || Date.now();
+  }
+
+  return result;
+}
+
 export function mergeCollection(local: Record<string, any>, remote: Record<string, any>): Record<string, any> {
   const merged: Record<string, any> = { ...local };
   if (!remote) return merged;
@@ -2343,20 +2524,21 @@ export function mergeCollection(local: Record<string, any>, remote: Record<strin
       const remoteTime = remoteItem.updatedAt || remoteItem.completedAt || remoteItem.createdAt || remoteItem.timestamp || 0;
 
       if (remoteTime > localTime) {
-        // Remote is strictly newer (e.g. updated, completed, deleted, or restored on remote)
-        merged[id] = remoteItem;
+        // Remote is strictly newer; preserve newer per-subtodo toggles from local when applicable
+        merged[id] = mergeSubTodoEntries(remoteItem, localItem);
       } else if (localTime > remoteTime) {
-        // Local is strictly newer (e.g. updated, completed, deleted, or restored locally)
-        merged[id] = localItem;
+        // Local is strictly newer; preserve newer per-subtodo toggles from remote when applicable
+        merged[id] = mergeSubTodoEntries(localItem, remoteItem);
       } else {
         // Timestamps match: if either is marked deleted, tombstone wins to prevent resurrection
         const isDeleted = Boolean(localItem.deleted || remoteItem.deleted);
-        merged[id] = {
+        const base = {
           ...localItem,
           ...remoteItem,
           deleted: isDeleted,
           updatedAt: localTime,
         };
+        merged[id] = mergeSubTodoEntries(base, localItem);
       }
     }
   }
@@ -2447,7 +2629,7 @@ if (typeof window !== "undefined" && isSyncCapableContext()) {
         pullAndMergeFromGoogleDrive();
       }
     } else {
-      pollIntervalMs = 10_000;
+      pollIntervalMs = (!isSessionExpired && localStorage.getItem("driveLinked") === "true") ? 10_000 : 60_000;
     }
     scheduleNextPoll();
   });

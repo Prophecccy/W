@@ -1,5 +1,5 @@
 import { useState, CSSProperties, FormEvent } from "react";
-import { AnimatePresence, motion, Reorder } from "framer-motion";
+import { AnimatePresence, motion, Reorder, useDragControls } from "framer-motion";
 import {
   ArrowDown,
   ArrowLeft,
@@ -23,7 +23,12 @@ import {
   TodoType,
 } from "../../types";
 import { createTodo, updateTodo } from "../../services/todoService";
-import { createSubTodoItem, resolveSubTodoConfig, sortSubTodos } from "../../utils/subtodoUtils";
+import {
+  createSubTodoItem,
+  MAX_SUBTODOS,
+  resolveSubTodoConfig,
+  sortSubTodos,
+} from "../../utils/subtodoUtils";
 import { HabitGroup } from "../../../habits/types";
 import { createGroup, sanitizeGroupName } from "../../../habits/services/groupService";
 import { getToday } from "../../../../shared/utils/dateUtils";
@@ -50,9 +55,105 @@ export const TODO_STRIP_COLORS = [
 
 type CreationMode = "choose" | "single" | "goal";
 
+interface SubTodoReorderRowProps {
+  step: SubTodo;
+  index: number;
+  total: number;
+  mode: SubTodoMode;
+  isSubmitting: boolean;
+  onUpdateTitle: (id: string, value: string) => void;
+  onMove: (index: number, direction: -1 | 1) => void;
+  onRemove: (id: string) => void;
+}
+
+function SubTodoReorderRow({
+  step,
+  index,
+  total,
+  mode,
+  isSubmitting,
+  onUpdateTitle,
+  onMove,
+  onRemove,
+}: SubTodoReorderRowProps) {
+  const dragControls = useDragControls();
+  return (
+    <Reorder.Item
+      value={step}
+      dragListener={false}
+      dragControls={dragControls}
+      variants={DELETE_COLLAPSE_VARIANTS}
+      initial="initial"
+      animate="animate"
+      exit="exit"
+      whileDrag={{ scale: 1.02, zIndex: 10 }}
+      transition={SPRING_TACTILE}
+      className="todo-form__subtodo-row"
+    >
+      <button
+        type="button"
+        className="todo-form__subtodo-drag"
+        aria-label={`Drag to reorder sub-todo ${index + 1}`}
+        title="Drag to reorder"
+        disabled={isSubmitting}
+        onPointerDown={(e) => {
+          if (!isSubmitting) dragControls.start(e);
+        }}
+      >
+        <GripVertical size={13} aria-hidden="true" />
+      </button>
+      <span className="todo-form__subtodo-index t-meta">
+        {mode === "sequential" ? String(index + 1).padStart(2, "0") : "::"}
+      </span>
+      <input
+        type="text"
+        maxLength={200}
+        className={`todo-form__subtodo-edit-input t-body ${step.completed ? "is-done" : ""}`}
+        value={step.title}
+        onChange={(e) => onUpdateTitle(step.id, e.target.value)}
+        disabled={isSubmitting}
+        aria-label={`Sub-todo ${index + 1}`}
+      />
+      <div className="todo-form__subtodo-row-actions">
+        <button
+          type="button"
+          className="todo-form__subtodo-icon-btn"
+          onClick={() => onMove(index, -1)}
+          disabled={index === 0 || isSubmitting}
+          title="Move up"
+          aria-label={`Move sub-todo ${index + 1} up`}
+        >
+          <ArrowUp size={12} />
+        </button>
+        <button
+          type="button"
+          className="todo-form__subtodo-icon-btn"
+          onClick={() => onMove(index, 1)}
+          disabled={index === total - 1 || isSubmitting}
+          title="Move down"
+          aria-label={`Move sub-todo ${index + 1} down`}
+        >
+          <ArrowDown size={12} />
+        </button>
+        <span className="todo-form__subtodo-divider" aria-hidden="true" />
+        <button
+          type="button"
+          className="todo-form__subtodo-icon-btn todo-form__subtodo-icon-btn--delete"
+          onClick={() => onRemove(step.id)}
+          disabled={isSubmitting}
+          title="Remove sub-todo"
+          aria-label={`Remove sub-todo ${index + 1}`}
+        >
+          <Trash2 size={12} />
+        </button>
+      </div>
+    </Reorder.Item>
+  );
+}
+
 interface TodoFormProps {
   onClose: () => void;
-  onSuccess?: () => void;
+  onSuccess?: () => void | Promise<void>;
   groups?: HabitGroup[];
   dailyResetTime?: string;
   todoToEdit?: Todo;
@@ -132,6 +233,11 @@ export function TodoForm({ onClose, onSuccess, groups = [], dailyResetTime, todo
   const handleAddSubTodo = () => {
     const cleaned = sanitizeText(newStepTitle, 200);
     if (!cleaned) return;
+    if (subtodos.length >= MAX_SUBTODOS) {
+      playSubtleThud();
+      setSubmitError(`Maximum of ${MAX_SUBTODOS} sub-todos reached.`);
+      return;
+    }
     playMechanicalClick();
     setSubtodos((prev) => [...prev, createSubTodoItem(cleaned, prev.length)]);
     setNewStepTitle("");
@@ -145,7 +251,17 @@ export function TodoForm({ onClose, onSuccess, groups = [], dailyResetTime, todo
   };
 
   const handleReorderSubTodos = (reordered: SubTodo[]) => {
-    setSubtodos(reordered.map((item, idx) => ({ ...item, order: idx })));
+    setSubtodos((prev) => {
+      if (
+        prev.length === reordered.length &&
+        prev.every((item, idx) => item.id === reordered[idx]?.id && item.order === idx)
+      ) {
+        return prev;
+      }
+      return reordered.map((item, idx) =>
+        item.order === idx ? item : { ...item, order: idx }
+      );
+    });
   };
 
   const handleMoveSubTodo = (index: number, direction: -1 | 1) => {
@@ -177,15 +293,32 @@ export function TodoForm({ onClose, onSuccess, groups = [], dailyResetTime, todo
     }))
     .filter((item) => item.title.length > 0);
 
+  const resolvedDeadlineForValidation =
+    deadlineMode === "today" ? todayStr : deadlineMode === "custom" ? customDeadline : null;
+  const parsedTargetForValidation = parseInt(targetInput, 10);
+  const clampedTargetForValidation = isNaN(parsedTargetForValidation)
+    ? 5
+    : Math.max(2, Math.min(999, parsedTargetForValidation));
+
   const disabledReason = !title.trim()
     ? `Enter a ${isGoalMode ? "goal" : "todo"} title to continue.`
     : deadlineMode === "custom" && !customDeadline
       ? "Select a custom deadline date."
       : hasFutureDate && !futureDate
         ? "Select a future start date."
-        : isGoalMode && sanitizedGoalSteps.length === 0
-          ? "Add at least 1 sub-todo step."
-          : null;
+        : hasFutureDate &&
+            futureDate &&
+            resolvedDeadlineForValidation &&
+            resolvedDeadlineForValidation < futureDate
+          ? "Deadline cannot be earlier than the start date."
+          : !isGoalMode &&
+              singleType === "numbered" &&
+              todoToEdit?.numbered &&
+              clampedTargetForValidation < todoToEdit.numbered.current
+            ? `Target cannot be below current progress (${todoToEdit.numbered.current}).`
+            : isGoalMode && sanitizedGoalSteps.length === 0
+              ? "Add at least 1 sub-todo step."
+              : null;
 
   const canSubmit = disabledReason === null && !isSubmitting;
 
@@ -244,7 +377,9 @@ export function TodoForm({ onClose, onSuccess, groups = [], dailyResetTime, todo
         const parsed = parseInt(targetInput, 10);
         const clampedTarget = isNaN(parsed) ? 5 : Math.max(2, Math.min(999, parsed));
         todoData.numbered = {
-          current: todoToEdit?.numbered ? todoToEdit.numbered.current : 0,
+          current: todoToEdit?.numbered
+            ? Math.min(todoToEdit.numbered.current, clampedTarget)
+            : 0,
           target: clampedTarget,
         };
       }
@@ -269,14 +404,16 @@ export function TodoForm({ onClose, onSuccess, groups = [], dailyResetTime, todo
         const stagger = Math.floor(Math.random() * 8) * 20;
         todoData.stickyPosition = { x: 100 + stagger, y: 100 + stagger };
         await createTodo(todoData);
-        window.dispatchEvent(new CustomEvent("w:launch-sticky"));
         if ((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) {
           import("@tauri-apps/api/event")
             .then(({ emit }) => emit("w:launch-sticky"))
             .catch(() => {});
+        } else {
+          window.dispatchEvent(new CustomEvent("w:launch-sticky"));
         }
       }
 
+      if (onSuccess) await onSuccess();
       setTitle("");
       setDescription("");
       setColor("#5B8DEF");
@@ -291,9 +428,9 @@ export function TodoForm({ onClose, onSuccess, groups = [], dailyResetTime, todo
       setAllowEarlyParentCompletion(DEFAULT_SUBTODO_CONFIG.allowEarlyParentCompletion);
       setSequentialUncheckMode(DEFAULT_SUBTODO_CONFIG.sequentialUncheckMode);
 
-      if (onSuccess) onSuccess();
       onClose();
     } catch (err) {
+      window.dispatchEvent(new CustomEvent("w:reset-todo-refresh"));
       console.error("Failed to save todo:", err);
       playSubtleThud();
       setSubmitError("Failed to save todo: " + (err instanceof Error ? err.message : String(err)));
@@ -471,7 +608,7 @@ export function TodoForm({ onClose, onSuccess, groups = [], dailyResetTime, todo
                   <div className="todo-form__field">
                     <div className="todo-form__goal-header">
                       <label htmlFor="todo-form-subtodo-new" className="t-meta">
-                        SUB-TODOS ({sanitizedGoalSteps.length})
+                        SUB-TODOS ({sanitizedGoalSteps.length}/{MAX_SUBTODOS})
                       </label>
                       <span className="t-meta" style={{ color: "var(--text-muted)" }}>
                         {subtodoMode === "sequential" ? "ORDERED 1 → N" : "ANY ORDER"}
@@ -499,16 +636,18 @@ export function TodoForm({ onClose, onSuccess, groups = [], dailyResetTime, todo
                         type="button"
                         className="todo-form__subtodo-add-btn t-meta"
                         onClick={handleAddSubTodo}
-                        disabled={isSubmitting || !newStepTitle.trim()}
-                        aria-describedby={!newStepTitle.trim() ? "todo-subtodo-add-hint" : undefined}
+                        disabled={isSubmitting || !newStepTitle.trim() || subtodos.length >= MAX_SUBTODOS}
+                        aria-describedby={!newStepTitle.trim() || subtodos.length >= MAX_SUBTODOS ? "todo-subtodo-add-hint" : undefined}
                       >
                         <Plus size={14} aria-hidden="true" />
                         <span>ADD</span>
                       </button>
                     </div>
-                    {!newStepTitle.trim() && (
+                    {(!newStepTitle.trim() || subtodos.length >= MAX_SUBTODOS) && (
                       <span id="todo-subtodo-add-hint" className="todo-form__hint t-meta">
-                        Type a step title to enable ADD.
+                        {subtodos.length >= MAX_SUBTODOS
+                          ? `Limit of ${MAX_SUBTODOS} sub-todos reached.`
+                          : "Type a step title to enable ADD."}
                       </span>
                     )}
 
@@ -523,69 +662,19 @@ export function TodoForm({ onClose, onSuccess, groups = [], dailyResetTime, todo
                         onReorder={handleReorderSubTodos}
                         className="todo-form__subtodo-list"
                       >
-                        <AnimatePresence mode="popLayout" initial={false}>
+                        <AnimatePresence initial={false}>
                           {subtodos.map((step, index) => (
-                            <Reorder.Item
+                            <SubTodoReorderRow
                               key={step.id}
-                              value={step}
-                              variants={DELETE_COLLAPSE_VARIANTS}
-                              initial="initial"
-                              animate="animate"
-                              exit="exit"
-                              whileDrag={{ scale: 1.02, zIndex: 10 }}
-                              transition={SPRING_TACTILE}
-                              className="todo-form__subtodo-row"
-                            >
-                              <span className="todo-form__subtodo-drag" aria-hidden="true">
-                                <GripVertical size={13} />
-                              </span>
-                              <span className="todo-form__subtodo-index t-meta">
-                                {subtodoMode === "sequential"
-                                  ? String(index + 1).padStart(2, "0")
-                                  : "::"}
-                              </span>
-                              <input
-                                type="text"
-                                className={`todo-form__subtodo-edit-input t-body ${step.completed ? "is-done" : ""}`}
-                                value={step.title}
-                                onChange={(e) => handleUpdateSubTodoTitle(step.id, e.target.value)}
-                                disabled={isSubmitting}
-                                aria-label={`Sub-todo ${index + 1}`}
-                              />
-                              <div className="todo-form__subtodo-row-actions">
-                                <button
-                                  type="button"
-                                  className="todo-form__subtodo-icon-btn"
-                                  onClick={() => handleMoveSubTodo(index, -1)}
-                                  disabled={index === 0 || isSubmitting}
-                                  title="Move up"
-                                  aria-label={`Move sub-todo ${index + 1} up`}
-                                >
-                                  <ArrowUp size={12} />
-                                </button>
-                                <button
-                                  type="button"
-                                  className="todo-form__subtodo-icon-btn"
-                                  onClick={() => handleMoveSubTodo(index, 1)}
-                                  disabled={index === subtodos.length - 1 || isSubmitting}
-                                  title="Move down"
-                                  aria-label={`Move sub-todo ${index + 1} down`}
-                                >
-                                  <ArrowDown size={12} />
-                                </button>
-                                <span className="todo-form__subtodo-divider" aria-hidden="true" />
-                                <button
-                                  type="button"
-                                  className="todo-form__subtodo-icon-btn todo-form__subtodo-icon-btn--delete"
-                                  onClick={() => handleRemoveSubTodo(step.id)}
-                                  disabled={isSubmitting}
-                                  title="Remove sub-todo"
-                                  aria-label={`Remove sub-todo ${index + 1}`}
-                                >
-                                  <Trash2 size={12} />
-                                </button>
-                              </div>
-                            </Reorder.Item>
+                              step={step}
+                              index={index}
+                              total={subtodos.length}
+                              mode={subtodoMode}
+                              isSubmitting={isSubmitting}
+                              onUpdateTitle={handleUpdateSubTodoTitle}
+                              onMove={handleMoveSubTodo}
+                              onRemove={handleRemoveSubTodo}
+                            />
                           ))}
                         </AnimatePresence>
                       </Reorder.Group>
@@ -1049,12 +1138,15 @@ export function TodoForm({ onClose, onSuccess, groups = [], dailyResetTime, todo
                   <input
                     id="todo-form-new-group"
                     type="text"
+                    maxLength={40}
                     className="todo-form__new-group-input t-body"
                     placeholder="Type new group name..."
                     value={newGroupName}
                     onChange={(e) => {
-                      setNewGroupName(e.target.value);
-                      setGroup(`new_${e.target.value.toLowerCase().replace(/\s+/g, "_")}`);
+                      const val = e.target.value;
+                      setNewGroupName(val);
+                      const cleaned = sanitizeGroupName(val);
+                      setGroup(cleaned ? `new_${cleaned.toLowerCase().replace(/\s+/g, "_")}` : null);
                     }}
                     autoFocus
                     disabled={isSubmitting}
